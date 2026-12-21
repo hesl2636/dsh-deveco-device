@@ -53,14 +53,39 @@ export type ParallelWorkerMode = 'readonly' | 'scoped_write';
 
 export type ParallelWorkerStatus = 'queued' | 'running' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'timed_out';
 
+export type ParallelWorkerPhase =
+  | 'queued'
+  | 'reading'
+  | 'scanning'
+  | 'mapping'
+  | 'rewriting'
+  | 'reporting'
+  | 'done'
+  | 'failed';
+
+export interface ParallelWorkerActivityEntry {
+  time: string;
+  tool: string;
+  summary: string;
+  path?: string;
+  denied?: boolean;
+}
+
 export interface ParallelWorkerSnapshot {
   shardId: string;
   label: string;
   childSessionId?: string;
   status: ParallelWorkerStatus;
+  phase?: ParallelWorkerPhase;
+  phaseLabel?: string;
   drivers: string[];
   writePaths: string[];
   elapsedSec: number;
+  toolCalls?: number;
+  editedFiles?: string[];
+  lastAction?: string;
+  lastFile?: string;
+  activities?: ParallelWorkerActivityEntry[];
   guardDenials: number;
   lastDenialReason?: string;
   summary?: string;
@@ -139,6 +164,67 @@ export interface ParallelControlResponse {
   message: string;
 }
 
+export type DriverLifecycleStage =
+  | 'pending'
+  | 'scan'
+  | 'map'
+  | 'rewrite'
+  | 'verify_static'
+  | 'built'
+  | 'verified'
+  | 'blocked';
+
+export type DriverClassId = 'C0' | 'C1' | 'C2' | 'C3' | 'other';
+export type DriverVerifyLayer = 'T1' | 'T2' | 'T3' | 'unknown';
+
+export interface DriverMatrixItem {
+  name: string;
+  driverClass: DriverClassId;
+  verifyLayer: DriverVerifyLayer;
+  batchOrder: number;
+  batchLabel: string;
+  stage: DriverLifecycleStage;
+  stageIndex: number;
+  files?: number;
+  loc?: number;
+  rtRefs?: number;
+  nativeFiles?: string[];
+  purityPass?: boolean;
+  halSeqPass?: boolean;
+  boardPass?: boolean;
+  activeShardId?: string;
+  activeShardStatus?: ParallelWorkerStatus;
+  activeShardPhase?: string;
+  note?: string;
+}
+
+export interface DriverBatchSummary {
+  driverClass: DriverClassId;
+  label: string;
+  order: number;
+  total: number;
+  pending: number;
+  inProgress: number;
+  staticPassed: number;
+  built: number;
+  verified: number;
+  blocked: number;
+  activeWorkers: number;
+}
+
+export interface DriverMatrixState {
+  source: 'inventory' | 'platform-master' | 'none';
+  total: number;
+  verified: number;
+  built: number;
+  staticPassed: number;
+  inProgress: number;
+  blocked: number;
+  pending: number;
+  batches: DriverBatchSummary[];
+  drivers: DriverMatrixItem[];
+}
+
 export interface DashboardSnapshot {
   generatedAt: string;
   sessionId: string;
@@ -214,6 +300,7 @@ export interface DashboardSnapshot {
     error?: string;
   };
   parallel?: ParallelPanelState;
+  driverMatrix?: DriverMatrixState;
 }
 
 export type PanelActionRequest =
@@ -251,4 +338,11 @@ export interface PanelActionResponse {
 export type PanelWatchFrame =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'open-panel'; sessionId: string; reason: 'hm2b-run' | 'hm2b-ui' }
-  | { kind: 'refresh'; sessionId: string; reason?: string };
+  | { kind: 'refresh'; sessionId: string; reason?: string }
+  | {
+      kind: 'command-result';
+      sessionId: string;
+      commandName: string;
+      resultKind: 'success' | 'error';
+      text: string;
+    };

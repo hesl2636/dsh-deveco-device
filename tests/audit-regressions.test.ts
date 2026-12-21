@@ -14,6 +14,7 @@ import { findJLinkToolset } from '../src/tools/shared/jlink.js';
 import { listSerialPorts } from '../src/native-tools/oh_serial.js';
 import { guardToolCall, defaultRuntime } from '../src/drvport/hooks.js';
 import { installDrvportPack } from '../src/drvport/installer.js';
+import { parseSubcommandBatch, stripInlineComment } from '../src/drvport/register-drvport.js';
 
 describe('Plugin audit & self-containment regressions', () => {
   const tempDirs: string[] = [];
@@ -291,9 +292,16 @@ describe('Plugin audit & self-containment regressions', () => {
     });
 
     const registeredSlots: any[] = [];
+    const eventListeners = new Map<string, Array<(...args: any[]) => void>>();
     const mockCtx = {
       effect: (fn: () => void) => fn(),
       inject: (_deps: string[], _cb: (s: any) => void) => {},
+      on: (event: string, fn: (...args: any[]) => void) => {
+        const list = eventListeners.get(event) ?? [];
+        list.push(fn);
+        eventListeners.set(event, list);
+        return () => {};
+      },
       remote: { $mount: () => Promise.resolve(() => {}) },
       sidebarRightTabs: { register: () => () => {} },
       sidebarRight: { openTab: () => {}, mounted: { getSnapshot: () => 'fallback-sess' } },
@@ -307,9 +315,57 @@ describe('Plugin audit & self-containment regressions', () => {
     };
 
     mod.apply(mockCtx);
-    expect(registeredSlots.length).toBe(1);
-    expect(typeof registeredSlots[0].meta.inject).toBe('function');
-    expect(registeredSlots[0].meta.inject('real-session-42')).toEqual({ sessionId: 'real-session-42' });
+    const sidebarSlot = registeredSlots.find((s) => s.meta.name === 'sidebar.right.pane.tab');
+    expect(sidebarSlot).toBeDefined();
+    expect(typeof sidebarSlot.meta.inject).toBe('function');
+    expect(sidebarSlot.meta.inject('real-session-42')).toEqual({ sessionId: 'real-session-42' });
+
+    // Verify blank-session command feedback dock captures `command/executed` and renders output on blank sessions
+    const dockSlot = registeredSlots.find((s) => s.meta.name === 'conversation.input.dock');
+    expect(dockSlot).toBeDefined();
+    expect(dockSlot.meta.inject('sess-blank-1')).toEqual({ sessionId: 'sess-blank-1' });
+    const execListeners = eventListeners.get('command/executed') ?? [];
+    expect(execListeners.length).toBe(1);
+    execListeners[0]('sess-blank-1', 'hm2b-wsl', { kind: 'success', text: 'WSL: Ubuntu-24.04\n/root/work/d21x' });
+    const dockRenderedBlank = dockSlot.component({
+      sessionId: 'sess-blank-1',
+      session: { sessionId: 'sess-blank-1', blank: true },
+    });
+    expect(dockRenderedBlank).not.toBeNull();
+    expect(JSON.stringify(dockRenderedBlank)).toContain('Ubuntu-24.04');
+    // Automatically hides once session leaves blank state (chat timeline takes over via commandview)
+    const dockRenderedActive = dockSlot.component({
+      sessionId: 'sess-blank-1',
+      session: { sessionId: 'sess-blank-1', blank: false },
+    });
+    expect(dockRenderedActive).toBeNull();
+
+    // Verify expanded-by-default command card slot for hm2b-wsl
+    const wslCardSlot = registeredSlots.find(
+      (s) => s.meta.name === 'conversation.chat.commandview' && s.meta.key === 'hm2b-wsl',
+    );
+    expect(wslCardSlot).toBeDefined();
+    const cardTree = wslCardSlot.component({
+      node: { name: 'hm2b-wsl', outcome: { kind: 'success', text: 'line1\nline2' } },
+    });
+    expect(JSON.stringify(cardTree)).toContain('line1\\nline2');
+  });
+
+  it('strips inline comments and parses multi-line pasted /hm2b-wsl blocks cleanly', () => {
+    expect(stripInlineComment('status   # 查看当前解析')).toBe('status');
+    expect(stripInlineComment('https://gitcode.com/a/b#frag # comment')).toBe('https://gitcode.com/a/b#frag');
+    const pasted = [
+      ' status                         # 查看当前解析的 WSL 发行版与 Linux 目录',
+      '/hm2b-wsl list                           # 列出本机可用 WSL 发行版',
+      '/hm2b-wsl set Ubuntu-24.04 ~/work/d21x   # 持久化绑定指定发行版与 Linux ext4 目录',
+      '/hm2b-wsl check                          # 一键检测 Node / Git / Python / SCons 与 d21x 就绪状态',
+    ].join('\r\n');
+    expect(parseSubcommandBatch('hm2b-wsl', pasted)).toEqual([
+      ['status'],
+      ['list'],
+      ['set', 'Ubuntu-24.04', '~/work/d21x'],
+      ['check'],
+    ]);
   });
 
   it('has zero third-party runtime imports in `lib/index.js` and `lib/client.js` (fully self-contained)', () => {

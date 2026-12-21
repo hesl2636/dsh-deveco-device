@@ -54,6 +54,9 @@ export function apply(ctx: Context, config?: PluginConfig): void {
   injectOrImmediate(ctx, ['commands'], (child) =>
     registerAllCommands(child, {
       onOpenPanel: (sessionId, reason) => panelHost.service.notifyOpenPanelAsync(sessionId, reason),
+      onRefreshPanel: (sessionId, reason) => panelHost.service.notifyRefresh(sessionId, reason),
+      onCommandResult: (sessionId, commandName, result) =>
+        panelHost.service.notifyCommandResult(sessionId, commandName, result),
     }),
   );
 

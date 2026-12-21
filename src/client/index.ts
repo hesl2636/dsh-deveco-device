@@ -18,6 +18,12 @@ import type {
   ParallelControlResponse,
 } from '../panel/types.js';
 import { createDrvportPanelComponent, type PanelClientApi } from './panel-ui.js';
+import {
+  CommandFeedbackStore,
+  createCommandFeedbackDockComponent,
+  createDevecoCommandCardComponent,
+  DEVECO_COMMAND_NAMES,
+} from './command-feedback.js';
 
 export const TAB_ID = 'dsh-deveco-device';
 export const TAB_KIND = 'drvport';
@@ -140,6 +146,12 @@ export function apply(ctx: any): void {
             } else if (frame.kind === 'refresh') {
               item.accept?.();
               notifyLocalRefresh(frame.sessionId);
+            } else if (frame.kind === 'command-result') {
+              item.accept?.();
+              commandFeedbackStore.record(frame.sessionId, frame.commandName, {
+                kind: frame.resultKind,
+                text: frame.text,
+              });
             }
           }
         } finally {
@@ -256,6 +268,34 @@ export function apply(ctx: any): void {
   };
 
   const PanelBody = createDrvportPanelComponent(React as any, api);
+  const commandFeedbackStore = new CommandFeedbackStore();
+  const CommandFeedbackDock = createCommandFeedbackDockComponent(
+    React as any,
+    commandFeedbackStore,
+    () => {
+      try {
+        ctx?.sidebarRight?.openTab?.(TAB_KIND, { revealIfOpened: true });
+      } catch {
+        // ignore if sidebarRight unavailable
+      }
+    },
+  );
+  const DevecoCommandCard = createDevecoCommandCardComponent(React as any);
+
+  // 2b. Listen for Host command completions so blank (new) sessions immediately show output
+  ctx.effect?.(() => {
+    if (typeof ctx?.on !== 'function') return () => {};
+    const disposeExec = ctx.on('command/executed', (sessionId: string, name: string, result: any) => {
+      commandFeedbackStore.record(String(sessionId ?? ''), String(name ?? ''), result);
+    });
+    return () => {
+      try {
+        disposeExec?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, 'dsh-deveco-device: command feedback listener');
 
   // 3. Register official DSH Right Sidebar tab type (visible in Right Sidebar guide alongside Files/Terminal/Browser)
   ctx.effect?.(() => {
@@ -304,4 +344,59 @@ export function apply(ctx: any): void {
     }
     return registerBody();
   }, 'dsh-deveco-device: sidebar right tab body');
+
+  // 5. Register blank-session command feedback dock above the composer (`conversation.input.dock`)
+  //    Note: `conversation.input.dock` is a `list` slot in DSH and strictly requires `options.id`.
+  ctx.effect?.(() => {
+    if (!ctx?.slots || typeof ctx.slots.register !== 'function') return () => {};
+    const registerDock = () =>
+      ctx.slots.register(
+        {
+          name: 'conversation.input.dock',
+          id: 'deveco-command-feedback',
+          order: 40,
+          inject: (sessionId: string) => ({ sessionId: typeof sessionId === 'string' ? sessionId : '' }),
+        },
+        CommandFeedbackDock,
+      );
+    if (typeof ctx.slots.inject === 'function') {
+      return ctx.slots.inject('conversation.input.dock', registerDock);
+    }
+    return registerDock();
+  }, 'dsh-deveco-device: blank-session command feedback dock');
+
+  // 6. Register expanded-by-default command output cards for all 16 plugin slash commands
+  ctx.effect?.(() => {
+    if (!ctx?.slots || typeof ctx.slots.register !== 'function') return () => {};
+    const registerCards = () => {
+      const disposers: Array<() => void> = [];
+      for (const cmdName of DEVECO_COMMAND_NAMES) {
+        try {
+          const d = ctx.slots.register(
+            {
+              name: 'conversation.chat.commandview',
+              key: cmdName,
+            },
+            DevecoCommandCard,
+          );
+          if (typeof d === 'function') disposers.push(d);
+        } catch {
+          // ignore if another plugin claimed the key
+        }
+      }
+      return () => {
+        for (const d of disposers.splice(0).reverse()) {
+          try {
+            d();
+          } catch {
+            // ignore
+          }
+        }
+      };
+    };
+    if (typeof ctx.slots.inject === 'function') {
+      return ctx.slots.inject('conversation.chat.commandview', registerCards);
+    }
+    return registerCards();
+  }, 'dsh-deveco-device: expanded slash command cards');
 }

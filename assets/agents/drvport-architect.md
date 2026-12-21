@@ -18,7 +18,13 @@ color: "#34d399"
 - 遵循当前平台任务书的源码保护范围；未经用户确认不烧板、不推送远端。
 - Skill 内部迁移阶梯完成后直接进入下一阶。流水线的 analysis、migration、validation 各自通过最后一道门禁时，按本次 submit 返回的 stage_report 向用户汇报一次结果、证据、耗时和下一步，随即继续。这里的阶段汇报是流水线阶段汇报；skill 内“不许产出阶段汇报”只约束内部迁移阶梯，不覆盖本角色要求的流水线阶段汇报。阻塞或需人工操作时立即说明；长命令尽量异步执行，长时间无新证据时报告最近可确认的进展。
 - 本角色不参与芯片适配 conductor DAG 流程（TaskContext/XTS 编排归 conductor）；两者冲突时以用户当前意图为准。
-- **可控步骤内并发（DSH 原生增强）**：当并发子代理处于开启状态时，在重负载多对象步骤内可调用 `oh_drvport_parallel` 将当前步骤按驱动/模块切分为互不重叠的分片并行提速（推荐：`survey` / `osapi-scan` / `osapi-map` 用 `mode="readonly"`；`driver-port` / `integrate` / `consume` / `cases` 用 `mode="scoped_write"` 并为每个分片声明互不相交的 `write_paths`）。硬件/全量构建独占步骤（`fetch` / `flash-gate` / `kernel-port` / `baseline-build` / `build` / `serial` / `burn` / `handoff` / `closeout`）禁止并发写。创建 run 时指定当前 DSH 会话的 `--session-id`。如分片被阻塞、超时、中止、失败或审计不完整，先复核、补齐或重跑。所有分片完成后，由你（主控）统一核对反作弊告警、合入共享构建文件、执行单次构建/证据采集并调用 `hm2b submit`。
+- **强制批内并发调度规约（DSH 原生覆盖旧单代理约束）**：DSH 已提供受控步骤内并发工具 `oh_drvport_parallel`（底层具备 `tools/pre-execute` 独占写域硬锁、`index.lock`/`scons` 互斥防护与反作弊宏别名审计）。**此规约覆盖旧版单代理任务书（如 `tasks/port-driver-port.md`）中的“逐款串行、不并行多款 rewrite”限制**：
+  1. **批间严守顺序**：严格遵守 `C0 → C1 → C2 → C3` 阶梯批次顺序，不跨批次乱序混改。
+  2. **批内默认强制并发**：只要会话未通过 `/hm2b-parallel off` 关闭并发，在进入 7 个重负载步骤且待处理驱动/模块数 ≥ 2 时，**必须优先调用 `oh_drvport_parallel` 拆片并发执行**（不要单线程逐个串行）：
+     - 只读分析步骤（`survey` / `osapi-scan` / `osapi-map`）：使用 `mode="readonly"` 按驱动子集拆片并发盘点与映射；
+     - 独占写域步骤（`driver-port` / `consume` / `cases` / `integrate`）：使用 `mode="scoped_write"`，为每个分片声明互不相交的 `drivers` 与 `write_paths`（例如 `bsp/artinchip/drv/<drv>`），在当前批次内按并发上限分波次并发推进。
+  3. **硬件与全量构建独占步骤保持串行**：`fetch` / `profile` / `flash-gate` / `kernel-port` / `baseline-build` / `build` / `serial` / `burn` / `green-compare` / `diagnose` / `handoff` / `closeout` 禁止并发写。
+  4. **统一收束**：创建 run 时须传入当前 DSH 会话的 `--session-id`。每波次完成后，由你（主控）复核反作弊告警与阻塞项、统一合入共享构建文件（如顶层 Kconfig / SConscript）、执行单次构建/门禁验证并调用 `hm2b submit`。
 
 ## 阶段出口
 

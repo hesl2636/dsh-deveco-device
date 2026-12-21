@@ -47,7 +47,9 @@ import type {
   ParallelControlResponse,
   ParallelPanelState,
   ParallelWaveSnapshot,
+  ParallelWorkerActivityEntry,
   ParallelWorkerMode,
+  ParallelWorkerPhase,
   ParallelWorkerSnapshot,
   ParallelWorkerStatus,
 } from '../panel/types.js';
@@ -178,8 +180,15 @@ interface ActiveWorkerRecord {
   target: DrvportExecutionTarget;
   childSessionId?: string;
   status: ParallelWorkerStatus;
+  phase: ParallelWorkerPhase;
   startedAt: number;
   finishedAt?: number;
+  toolCalls: number;
+  editedFiles: Set<string>;
+  lastAction?: string;
+  lastFile?: string;
+  activities: ParallelWorkerActivityEntry[];
+  lastTelemetryEmitAt: number;
   guardDenials: number;
   lastDenialReason?: string;
   summary?: string;
@@ -192,6 +201,97 @@ interface ActiveWorkerRecord {
   activation?: SubagentActivation;
   disposal?: Promise<void>;
   cancelReason?: 'user' | 'timeout' | 'parent_abort';
+}
+
+const MAX_WORKER_ACTIVITIES = 10;
+const TELEMETRY_EMIT_THROTTLE_MS = 600;
+
+export function workerPhaseLabel(phase: ParallelWorkerPhase): string {
+  switch (phase) {
+    case 'queued':
+      return '排队等待';
+    case 'reading':
+      return '读源码/分析';
+    case 'scanning':
+      return '① 扫描引用';
+    case 'mapping':
+      return '② 符号映射';
+    case 'rewriting':
+      return '③ 改写实现';
+    case 'reporting':
+      return '④ 汇总提交';
+    case 'done':
+      return '已完成';
+    case 'failed':
+      return '异常结束';
+  }
+}
+
+function summarizeWorkerToolCall(
+  toolName: string,
+  toolInput: unknown,
+  relativePath?: string,
+): { summary: string; path?: string; isWrite: boolean; op?: string } {
+  const normTool = toolName.trim().toLowerCase();
+  const args = toolInput && typeof toolInput === 'object' ? (toolInput as Record<string, unknown>) : {};
+  const rawPath =
+    relativePath ||
+    (typeof args.file_path === 'string'
+      ? args.file_path
+      : typeof args.path === 'string'
+        ? args.path
+        : undefined);
+  const shortPath = rawPath ? rawPath.replace(/^.*\/(bsp|src|logs|\.drvport|knowledge-base|drivers)\//, '$1/') : undefined;
+
+  if (normTool === 'oh_wsl_fs') {
+    const op = typeof args.op === 'string' ? args.op : 'fs';
+    const isWrite = op === 'write' || op === 'edit';
+    const pat = typeof args.pattern === 'string' && args.pattern.trim() ? ` "${args.pattern.trim().slice(0, 32)}"` : '';
+    return {
+      op,
+      isWrite,
+      path: shortPath,
+      summary: `${op}${shortPath ? ` ${shortPath}` : ''}${pat}`,
+    };
+  }
+  if (normTool === 'structured_output') {
+    return { op: 'structured_output', isWrite: false, summary: '提交结构化分片结果' };
+  }
+  if (normTool === 'skill' || normTool === 'load_skill') {
+    const skillName = typeof args.name === 'string' ? args.name : typeof args.skill === 'string' ? args.skill : '';
+    return { op: 'skill', isWrite: false, summary: `加载技能${skillName ? ` ${skillName}` : ''}` };
+  }
+  return {
+    op: normTool,
+    isWrite: false,
+    path: shortPath,
+    summary: `${normTool}${shortPath ? ` ${shortPath}` : ''}`,
+  };
+}
+
+function inferWorkerPhase(
+  prevPhase: ParallelWorkerPhase,
+  stepId: string,
+  toolName: string,
+  info: { op?: string; isWrite: boolean; path?: string },
+): ParallelWorkerPhase {
+  const normTool = toolName.trim().toLowerCase();
+  if (normTool === 'structured_output') return 'reporting';
+  if (info.isWrite) return 'rewriting';
+  if (prevPhase === 'rewriting') return 'rewriting';
+  const p = (info.path ?? '').toLowerCase();
+  if (info.op === 'grep' || p.includes('logs/scan') || stepId === 'osapi-scan') {
+    return 'scanning';
+  }
+  if (
+    p.includes('native-mapping') ||
+    p.includes('osapi-map') ||
+    p.includes('knowledge-base') ||
+    stepId === 'osapi-map'
+  ) {
+    return 'mapping';
+  }
+  return 'reading';
 }
 
 interface WaveRecord {
@@ -627,10 +727,41 @@ export class DrvportParallelManager {
     if (!worker) return { blocked: false };
 
     const verdict = checkWorkerTool(worker, toolName, toolInput);
+    const info = summarizeWorkerToolCall(
+      toolName,
+      toolInput,
+      verdict.blocked ? undefined : verdict.relativePath,
+    );
+    worker.toolCalls += 1;
+    worker.lastAction = verdict.blocked ? `拦截: ${info.summary}` : info.summary;
+    if (info.path) worker.lastFile = info.path;
+    worker.activities.push({
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      tool: toolName,
+      summary: info.summary,
+      ...(info.path ? { path: info.path } : {}),
+      ...(verdict.blocked ? { denied: true } : {}),
+    });
+    if (worker.activities.length > MAX_WORKER_ACTIVITIES) {
+      worker.activities.splice(0, worker.activities.length - MAX_WORKER_ACTIVITIES);
+    }
+
     if (verdict.blocked) {
       worker.guardDenials += 1;
       worker.lastDenialReason = verdict.reason;
+      worker.lastTelemetryEmitAt = Date.now();
       this.emitChange(worker.parentSessionId, `worker-guard-denied:${worker.shardId}`);
+    } else {
+      const prevPhase = worker.phase;
+      worker.phase = inferWorkerPhase(worker.phase, worker.stepId, toolName, info);
+      if (info.isWrite && verdict.relativePath) {
+        worker.editedFiles.add(verdict.relativePath);
+      }
+      const now = Date.now();
+      if (worker.phase !== prevPhase || info.isWrite || now - worker.lastTelemetryEmitAt >= TELEMETRY_EMIT_THROTTLE_MS) {
+        worker.lastTelemetryEmitAt = now;
+        this.emitChange(worker.parentSessionId, `worker-activity:${worker.shardId}`);
+      }
     }
     return verdict;
   }
@@ -721,7 +852,12 @@ export class DrvportParallelManager {
       writePaths: shard.writePaths,
       target,
       status: 'queued',
+      phase: 'queued',
       startedAt: now,
+      toolCalls: 0,
+      editedFiles: new Set<string>(),
+      activities: [],
+      lastTelemetryEmitAt: 0,
       guardDenials: 0,
       changedFiles: [],
       blockers: [],
@@ -762,6 +898,7 @@ export class DrvportParallelManager {
       }
 
       worker.status = 'running';
+      worker.phase = 'reading';
       worker.startedAt = Date.now();
       this.emitChange(parentSessionId, `worker-running:${worker.shardId}`);
 
@@ -824,6 +961,7 @@ export class DrvportParallelManager {
           worker.error = worker.cancelReason === 'user' ? '已由用户手动中止' : '父任务已取消';
         }
         worker.finishedAt = Date.now();
+        worker.phase = (worker.status as ParallelWorkerStatus) === 'completed' ? 'done' : 'failed';
         this.activeByChildId.delete(childId);
         worker.activation = undefined;
         worker.disposal = undefined;
@@ -1039,20 +1177,33 @@ export class DrvportParallelManager {
 
     const toWaveSnapshot = (w: WaveRecord): ParallelWaveSnapshot => {
       const now = Date.now();
-      const workers: ParallelWorkerSnapshot[] = w.workers.map((item) => ({
-        shardId: item.shardId,
-        label: item.label,
-        ...(item.childSessionId ? { childSessionId: item.childSessionId } : {}),
-        status: item.status,
-        drivers: item.drivers,
-        writePaths: item.writePaths,
-        elapsedSec: Math.max(0, Math.round(((item.finishedAt ?? now) - item.startedAt) / 1000)),
-        guardDenials: item.guardDenials,
-        ...(item.lastDenialReason ? { lastDenialReason: item.lastDenialReason } : {}),
-        ...(item.summary ? { summary: item.summary.slice(0, 240) } : {}),
-        ...(item.error ? { error: item.error.slice(0, 240) } : {}),
-        ...(item.warnings.length > 0 ? { warnings: item.warnings } : {}),
-      }));
+      const workers: ParallelWorkerSnapshot[] = w.workers.map((item) => {
+        const edited = [...item.editedFiles];
+        if (edited.length === 0 && item.changedFiles.length > 0) {
+          edited.push(...item.changedFiles);
+        }
+        return {
+          shardId: item.shardId,
+          label: item.label,
+          ...(item.childSessionId ? { childSessionId: item.childSessionId } : {}),
+          status: item.status,
+          phase: item.phase,
+          phaseLabel: workerPhaseLabel(item.phase),
+          drivers: item.drivers,
+          writePaths: item.writePaths,
+          elapsedSec: Math.max(0, Math.round(((item.finishedAt ?? now) - item.startedAt) / 1000)),
+          toolCalls: item.toolCalls,
+          ...(edited.length > 0 ? { editedFiles: edited } : {}),
+          ...(item.lastAction ? { lastAction: item.lastAction } : {}),
+          ...(item.lastFile ? { lastFile: item.lastFile } : {}),
+          ...(item.activities.length > 0 ? { activities: [...item.activities] } : {}),
+          guardDenials: item.guardDenials,
+          ...(item.lastDenialReason ? { lastDenialReason: item.lastDenialReason } : {}),
+          ...(item.summary ? { summary: item.summary.slice(0, 240) } : {}),
+          ...(item.error ? { error: item.error.slice(0, 240) } : {}),
+          ...(item.warnings.length > 0 ? { warnings: item.warnings } : {}),
+        };
+      });
       return {
         waveId: w.waveId,
         stepId: w.stepId,

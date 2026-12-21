@@ -249,7 +249,16 @@ describe('WSL transparent bridge & native DSH Right Sidebar Panel', () => {
         inject(_name: string, fn: () => unknown) {
           return fn();
         },
-        register(meta: unknown, component: unknown) {
+        register(meta: any, component: unknown) {
+          if (meta?.name === 'conversation.input.dock' && !meta?.id) {
+            throw new Error('list slot "conversation.input.dock" requires options.id');
+          }
+          if (
+            (meta?.name === 'sidebar.right.pane.tab' || meta?.name === 'conversation.chat.commandview') &&
+            !meta?.key
+          ) {
+            throw new Error(`keyed slot "${meta?.name}" requires options.key`);
+          }
           registeredSlots.push({ meta, component });
           return () => {};
         },
@@ -265,9 +274,58 @@ describe('WSL transparent bridge & native DSH Right Sidebar Panel', () => {
     expect(registeredTabs[0].id).toBe('dsh-deveco-device');
     expect(registeredTabs[0].kind).toBe('drvport');
     expect(registeredTabs[0].guide?.[0]?.title()).toContain('驱动迁移');
-    expect(registeredSlots.length).toBe(1);
-    expect(registeredSlots[0].meta.name).toBe('sidebar.right.pane.tab');
-    expect(registeredSlots[0].meta.key).toBe('dsh-deveco-device');
-    expect(typeof registeredSlots[0].component).toBe('function');
+    const sidebarSlot = registeredSlots.find((s) => s.meta.name === 'sidebar.right.pane.tab');
+    expect(sidebarSlot).toBeDefined();
+    expect(sidebarSlot.meta.key).toBe('dsh-deveco-device');
+    expect(typeof sidebarSlot.component).toBe('function');
+    const dockSlot = registeredSlots.find((s) => s.meta.name === 'conversation.input.dock');
+    expect(dockSlot).toBeDefined();
+    expect(dockSlot.meta.id).toBe('deveco-command-feedback');
+    expect(typeof dockSlot.component).toBe('function');
+    const cmdViewSlots = registeredSlots.filter((s) => s.meta.name === 'conversation.chat.commandview');
+    expect(cmdViewSlots.length).toBe(16);
+  });
+
+  it('DevecoPanelService.notifyCommandResult pushes command-result frames on watch() and CommandFeedbackStore dedupes receipts', async () => {
+    const { DevecoPanelService } = await import('../src/panel/service.js');
+    const { CommandFeedbackStore } = await import('../src/client/command-feedback.js');
+
+    const svc = new DevecoPanelService({} as never);
+    const ac = new AbortController();
+    const iter = svc.watch('', ac.signal)[Symbol.asyncIterator]();
+
+    const first = await iter.next();
+    expect(first.value).toEqual({ kind: 'ready', sessionId: '' });
+
+    svc.notifyCommandResult('sess-blank-1', 'hm2b-wsl', {
+      kind: 'success',
+      text: '当前驱动迁移执行目标：WSL (Ubuntu-24.04)',
+    });
+
+    const second = await iter.next();
+    expect(second.value).toEqual({
+      kind: 'command-result',
+      sessionId: 'sess-blank-1',
+      commandName: 'hm2b-wsl',
+      resultKind: 'success',
+      text: '当前驱动迁移执行目标：WSL (Ubuntu-24.04)',
+    });
+
+    ac.abort();
+    svc.dispose();
+
+    // Verify CommandFeedbackStore records and deduplicates identical back-to-back receipts
+    const store = new CommandFeedbackStore();
+    let notifications = 0;
+    store.subscribe(() => {
+      notifications += 1;
+    });
+    store.record('sess-blank-1', 'hm2b-wsl', { kind: 'success', text: 'WSL ok' });
+    store.record('sess-blank-1', 'hm2b-wsl', { kind: 'success', text: 'WSL ok' });
+    expect(notifications).toBe(1);
+    expect(store.get('sess-blank-1')?.text).toBe('WSL ok');
+
+    store.dismiss('sess-blank-1');
+    expect(store.get('sess-blank-1')).toBeUndefined();
   });
 });

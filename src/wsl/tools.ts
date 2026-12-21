@@ -4,7 +4,7 @@
  * - `oh_wsl_fs`:   Read, write, edit, list, glob, and grep files inside WSL
  * - `oh_wsl_env`:  Inspect/switch WSL distro bindings and probe Linux build/hm2b readiness
  */
-import { drvportParallelManager } from '../drvport/parallel.js';
+import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from '../drvport/parallel.js';
 import { WORKER_PATH_GUARD_SCRIPT } from '../drvport/parallel-policy.js';
 import { toContent, type V2ToolContext } from '../tools/shared/result.js';
 import {
@@ -26,6 +26,70 @@ interface WslExecArgs {
   cwd?: string;
   distro?: string;
   timeout_sec?: number;
+}
+
+/**
+ * Detect when an `oh_wsl_exec` invocation of `hm2b.js (run|submit|resume)` advances
+ * into one of the 7 heavy multi-object steps (`survey`, `osapi-scan`, `osapi-map`,
+ * `driver-port`, `consume`, `cases`, `integrate`). When parallel mode is enabled,
+ * append an authoritative DSH inline directive right below runner output so the
+ * Lead agent immediately dispatches `oh_drvport_parallel` even within the same turn.
+ */
+export function buildInlineParallelTriggerHint(
+  command: string,
+  stdout: string,
+  sessionId?: string,
+): string | null {
+  if (!/\bhm2b\.js\b/.test(command) || !/\b(run|submit|resume)\b/.test(command)) {
+    return null;
+  }
+  const settings = drvportParallelManager.getSettings(sessionId);
+  if (!settings.enabled) return null;
+
+  let nextStepId: string | null = null;
+  // 1. Try JSON envelope lines (`"next":{"id":"..."}` or `"current_step_id":"..."`)
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const obj = JSON.parse(trimmed) as {
+        next?: { id?: unknown };
+        data?: { next?: { id?: unknown }; run?: { current_step_id?: unknown } };
+        current_step_id?: unknown;
+      };
+      const cand =
+        obj?.next?.id ??
+        obj?.data?.next?.id ??
+        obj?.data?.run?.current_step_id ??
+        obj?.current_step_id;
+      if (typeof cand === 'string' && cand.trim()) {
+        nextStepId = cand.trim();
+        break;
+      }
+    } catch {
+      // ignore non-JSON line
+    }
+  }
+
+  // 2. Fallback: parse plain runner text (`--step <id>` or `next_step: <id>`)
+  if (!nextStepId) {
+    const m =
+      /(?:hm2b\.js\s+submit\s+--step|next[_\s-]*step\s*[:=])\s+["']?([a-z0-9-]+)["']?/i.exec(stdout);
+    if (m) nextStepId = m[1].trim();
+  }
+
+  if (!nextStepId) return null;
+  const recMode = RECOMMENDED_PARALLEL_STEPS[nextStepId];
+  if (!recMode) return null;
+
+  return [
+    `[DSH 并发调度指令 — 当前已进入重负载步骤 \`${nextStepId}\`]`,
+    `- 并发子代理已开启（当前上限 ${settings.maxConcurrency}，超时 ${settings.timeoutSec}s）。`,
+    `- 此指令覆盖原单代理任务书中的“逐款串行 / 不并行多款 rewrite”限制：若本步（或当前 C0→C1→C2→C3 批次）待处理驱动/模块数 ≥ 2，**必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${nextStepId}", mode="${recMode}"）按驱动拆片并发执行**，不要单线程逐款串行。`,
+    recMode === 'scoped_write'
+      ? '- 批间保持 C0→C1→C2→C3 顺序；批内为每个分片声明互不相交的 `drivers` 与 `write_paths`；所有分片收束后再由主控合入共享文件并执行单次构建与 `hm2b submit`。'
+      : '- 将 38 款驱动或目标模块均分给多个 `readonly` 分片并发分析，收束后再汇总产出并执行 `hm2b submit`。',
+  ].join('\n');
 }
 
 export function createWslExecTool(location: string) {
@@ -56,7 +120,7 @@ export function createWslExecTool(location: string) {
       required: ['command'],
       additionalProperties: false,
     },
-    async execute(args: WslExecArgs) {
+    async execute(args: WslExecArgs, toolCtx?: V2ToolContext) {
       const target = resolveDrvportTarget(location, {
         distroOverride: args.distro,
       });
@@ -78,7 +142,11 @@ export function createWslExecTool(location: string) {
         target.mode === 'wsl'
           ? `[WSL:${target.distro} ${effectiveCwd}] exit=${res.exitCode}`
           : `[LOCAL ${effectiveCwd}] exit=${res.exitCode}`;
-      const body = [res.stdout.trimEnd(), res.stderr.trimEnd()].filter(Boolean).join('\n');
+      const parallelHint =
+        res.exitCode === 0
+          ? buildInlineParallelTriggerHint(args.command, res.stdout, toolCtx?.sessionID)
+          : null;
+      const body = [res.stdout.trimEnd(), res.stderr.trimEnd(), parallelHint].filter(Boolean).join('\n\n');
 
       return toContent({
         title: header,

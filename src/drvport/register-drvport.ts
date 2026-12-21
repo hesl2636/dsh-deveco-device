@@ -43,12 +43,101 @@ function createUserMessage(text: string): AgentUserMessage {
   }) as unknown as AgentUserMessage;
 }
 
-function wakeAgent(agent: Agent | undefined, prompt: string): CommandResult {
+function createContextMessage(text: string, summary: string): AgentUserMessage {
+  return Object.freeze({
+    id: crypto.randomUUID(),
+    role: 'user',
+    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    source: Object.freeze({
+      kind: 'dsh-deveco-device',
+      form: 'notice',
+      summary,
+    }),
+  }) as unknown as AgentUserMessage;
+}
+
+function wakeAgent(
+  agent: Agent | undefined,
+  opts: {
+    displayLine: string;
+    instructions: string;
+    contextSummary: string;
+    receiptText?: string;
+  },
+): CommandResult {
   if (!agent || typeof agent.followup !== 'function') {
     return { kind: 'error', text: '当前 DSH 会话不支持自动继续对话，请直接把指令发给 Agent。' };
   }
-  agent.followup(createUserMessage(prompt));
-  return { kind: 'success' };
+  const agentWithInject = agent as Agent & {
+    inject?: (msg: AgentUserMessage) => void;
+    status?: string;
+  };
+  const canInjectSeparately =
+    typeof agentWithInject.inject === 'function' &&
+    (agentWithInject.status === undefined || agentWithInject.status === 'idle');
+
+  if (canInjectSeparately) {
+    // Inject internal workflow instructions as a collapsed context notice (hidden from user bubble),
+    // and wake the turn with the user's clean slash command line as the visible user bubble.
+    agentWithInject.inject!(createContextMessage(opts.instructions, opts.contextSummary));
+    agent.followup(createUserMessage(opts.displayLine));
+  } else {
+    agent.followup(createUserMessage(`${opts.displayLine}\n\n${opts.instructions}`));
+  }
+  return opts.receiptText ? { kind: 'success', text: opts.receiptText } : { kind: 'success' };
+}
+
+/**
+ * Strip shell-style inline `# ...` comments outside single/double quotes and URLs (`://...#anchor`).
+ */
+export function stripInlineComment(line: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '#' && !inSingle && !inDouble) {
+      if (i === 0 || /\s/.test(line[i - 1])) {
+        return line.slice(0, i).trim();
+      }
+    }
+  }
+  return line.trim();
+}
+
+/**
+ * Parse single- or multi-line input for zero-LLM subcommand handlers (e.g. when a user
+ * pastes an entire README code block containing multiple `/hm2b-wsl ... # comment` lines).
+ */
+export function parseSubcommandBatch(commandName: string, rawInput: string): string[][] {
+  const prefixRe = new RegExp(`^/${commandName}(?:\\s+|$)`, 'i');
+  const lines = rawInput.split(/\r?\n/);
+  const batch: string[][] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const cleaned = stripInlineComment(lines[i]);
+    if (!cleaned) continue;
+    let body = cleaned;
+    if (i > 0) {
+      if (prefixRe.test(cleaned)) {
+        body = cleaned.replace(prefixRe, '').trim();
+      } else if (cleaned.startsWith('/')) {
+        continue;
+      }
+    } else if (prefixRe.test(cleaned)) {
+      body = cleaned.replace(prefixRe, '').trim();
+    }
+    batch.push(body.split(/\s+/).filter(Boolean));
+  }
+
+  return batch.length > 0 ? batch : [[]];
 }
 
 export const HM2B_RUN_USAGE = [
@@ -85,6 +174,10 @@ export interface RegisterDrvportCommandsOptions {
     sessionId: string,
     reason: 'hm2b-run' | 'hm2b-ui',
   ) => Promise<{ fallbackUrl?: string } | void> | { fallbackUrl?: string } | void;
+  /** Called when `/hm2b-wsl` updates bindings or finishes checks so the Right Sidebar Panel refreshes immediately. */
+  onRefreshPanel?: (sessionId: string, reason: string) => void;
+  /** Called whenever a plugin slash command finishes so the Client can display immediate feedback on blank sessions. */
+  onCommandResult?: (sessionId: string, commandName: string, result: CommandResult) => void;
 }
 
 function formatTargetHint(target: DrvportExecutionTarget): string[] {
@@ -113,7 +206,22 @@ export function registerDrvportCommands(
 
   const safeRegister = (def: Parameters<CommandRuntime['register']>[0]) => {
     try {
-      const dispose = commands.register(def);
+      const wrapped: Parameters<CommandRuntime['register']>[0] = options?.onCommandResult
+        ? {
+            ...def,
+            async handler(invocation) {
+              const res = await def.handler(invocation);
+              try {
+                const sid = invocation.agent?.id ? String(invocation.agent.id) : '';
+                options.onCommandResult?.(sid, def.name, res);
+              } catch {
+                // ignore feedback dispatch errors
+              }
+              return res;
+            },
+          }
+        : def;
+      const dispose = commands.register(wrapped);
       if (typeof dispose === 'function') disposers.push(dispose);
     } catch (error) {
       ctx.logger?.warn?.(
@@ -160,9 +268,10 @@ export function registerDrvportCommands(
         }
       }
 
-      return wakeAgent(
-        agent,
-        [
+      return wakeAgent(agent, {
+        displayLine: `/hm2b-run ${argsText}`,
+        contextSummary: `/hm2b-run 23 步驱动迁移指令规约（${target.mode === 'wsl' ? `WSL:${target.distro}` : target.linuxWorkdir}）`,
+        instructions: [
           '# /hm2b-run 命令：驱动迁移流水线入口',
           '',
           `请加载角色 skill "oh-role-drvport-architect"，按 23 步驱动迁移流水线（analysis → migration → validation）执行本次调用。`,
@@ -179,11 +288,12 @@ export function registerDrvportCommands(
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',
           '5. 启动成功后，由 DSH drvport 自动续推钩子接管步骤推进：每步严格按 runner 下发的任务书执行，完成后执行 `node .hm2b/bin/hm2b.js submit --step <id>`，直至 validation 阶段收尾。',
-          '6. 若当前步骤属于重负载多对象步骤（如 `survey` / `osapi-scan` / `osapi-map` / `driver-port` / `consume` / `cases`）且会话未关闭并发模式，可调用工具 `oh_drvport_parallel` 按驱动/模块切分互不重叠分片并发执行（插件自动实施写域隔离、防 `index.lock`/`scons` 互踩与反作弊检查），最终仍由主控代理统一合入并执行 `hm2b submit`。',
+          '6. **批内强制并发调度（覆盖旧单代理任务书串行限制）**：批间严格保持 `C0 → C1 → C2 → C3` 阶梯顺序；但当进入 `survey` / `osapi-scan` / `osapi-map`（`mode="readonly"`）或 `driver-port` / `consume` / `cases` / `integrate`（`mode="scoped_write"`）且待处理驱动/模块数 ≥ 2、并发未关闭时，**必须优先调用工具 `oh_drvport_parallel`** 按驱动切分互不重叠分片并发执行（插件自动实施写域硬锁、防 `index.lock`/`scons` 互踩与反作弊检查），收束后由主控代理统一合入共享文件并执行单次构建与 `hm2b submit`。',
         ]
           .filter(Boolean)
           .join('\n'),
-      );
+        receiptText: `已启动 /hm2b-run（${target.mode === 'wsl' ? `WSL:${target.distro} ${target.linuxWorkdir}` : target.linuxWorkdir}），已交由 drvport-architect 执行。`,
+      });
     },
   });
 
@@ -196,8 +306,8 @@ export function registerDrvportCommands(
       const cwd = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(cwd);
       const installedState = await isDrvportInstalledInTarget(target);
+      const where = target.mode === 'wsl' ? `WSL (${target.distro}) \`${target.linuxWorkdir}\`` : `\`${target.linuxWorkdir}\``;
       if (!installedState.installed) {
-        const where = target.mode === 'wsl' ? `WSL (${target.distro}) \`${target.linuxWorkdir}\`` : `\`${target.linuxWorkdir}\``;
         return {
           kind: 'success',
           text: [
@@ -207,13 +317,25 @@ export function registerDrvportCommands(
         };
       }
 
-      const extraArgs = rawInput
-        .trim()
+      const cleanedInput = stripInlineComment(rawInput);
+      const extraArgs = cleanedInput
         .split(/\s+/)
         .filter((part) => part.length > 0);
       const res = await runHm2bInTarget(target, ['status', ...extraArgs], { timeoutMs: 20_000 });
       const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
       const prefix = target.mode === 'wsl' ? `[WSL:${target.distro} ${target.linuxWorkdir}]\n` : '';
+      if (res.exitCode !== 0 && /no active run/i.test(combined)) {
+        return {
+          kind: 'success',
+          text: [
+            `${prefix}当前会话暂无运行中的驱动迁移 run（drvport 能力包已就绪）。`,
+            '',
+            '下一步：',
+            '- 启动新迁移：`/hm2b-run d21x <厂商源码> <目标 LiteOS 源码>`',
+            '- 查看环境与目录绑定：`/hm2b-wsl check` | 打开侧边栏：`/hm2b-ui`',
+          ].join('\n'),
+        };
+      }
       if (res.exitCode !== 0 && !combined) {
         return { kind: 'error', text: `${prefix}执行 \`node .hm2b/bin/hm2b.js status\` 失败（exit=${res.exitCode}）。` };
       }
@@ -240,9 +362,10 @@ export function registerDrvportCommands(
       }
       const extra = rawInput.trim();
       const execHint = target.mode === 'wsl' ? '（通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
-      return wakeAgent(
-        agent,
-        [
+      return wakeAgent(agent, {
+        displayLine: extra ? `/hm2b-pause ${extra}` : '/hm2b-pause',
+        contextSummary: '/hm2b-pause 暂停执行指令',
+        instructions: [
           '# /hm2b-pause 命令',
           '',
           `请执行 \`node .hm2b/bin/hm2b.js pause\`${execHint}暂停当前 run，并向用户转述 runner 输出。`,
@@ -251,7 +374,8 @@ export function registerDrvportCommands(
         ]
           .filter(Boolean)
           .join('\n'),
-      );
+        receiptText: '已下发 /hm2b-pause 暂停指令。',
+      });
     },
   });
 
@@ -271,9 +395,10 @@ export function registerDrvportCommands(
       }
       const extra = rawInput.trim();
       const execHint = target.mode === 'wsl' ? '（所有命令均通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
-      return wakeAgent(
-        agent,
-        [
+      return wakeAgent(agent, {
+        displayLine: extra ? `/hm2b-resume ${extra}` : '/hm2b-resume',
+        contextSummary: '/hm2b-resume 恢复执行指令',
+        instructions: [
           '# /hm2b-resume 命令',
           '',
           `请加载角色 skill "oh-role-drvport-architect"${execHint}：`,
@@ -285,7 +410,8 @@ export function registerDrvportCommands(
         ]
           .filter(Boolean)
           .join('\n'),
-      );
+        receiptText: '已下发 /hm2b-resume 恢复指令。',
+      });
     },
   });
 
@@ -304,9 +430,10 @@ export function registerDrvportCommands(
       }
       const extra = rawInput.trim();
       const execHint = target.mode === 'wsl' ? '（通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
-      return wakeAgent(
-        agent,
-        [
+      return wakeAgent(agent, {
+        displayLine: extra ? `/hm2b-cancel ${extra}` : '/hm2b-cancel',
+        contextSummary: '/hm2b-cancel 取消确认指令',
+        instructions: [
           '# /hm2b-cancel 命令',
           '',
           '取消前必须先使用 `ask_user_question` 工具向用户确认一次（取消后 run 进入终态不可恢复）。',
@@ -315,7 +442,8 @@ export function registerDrvportCommands(
         ]
           .filter(Boolean)
           .join('\n'),
-      );
+        receiptText: '已下发 /hm2b-cancel（等待确认）。',
+      });
     },
   });
 
@@ -326,90 +454,120 @@ export function registerDrvportCommands(
     input: { hint: '[status | list | set <distro> <linux-dir> | clear | check]' },
     async handler({ agent, rawInput }) {
       const cwd = resolveSessionDirectory(ctx, agent);
-      const parts = rawInput.trim().split(/\s+/).filter(Boolean);
-      const sub = (parts[0] ?? 'status').toLowerCase();
+      const sessionId = agent?.id ? String(agent.id) : '';
+      const batch = parseSubcommandBatch('hm2b-wsl', rawInput);
 
-      if (sub === 'list') {
-        const distros = listWslDistros({ bypassCache: true });
-        if (distros.length === 0) {
-          return { kind: 'success', text: '未检测到 WSL 发行版（或在非 Windows 环境运行）。' };
-        }
-        return {
-          kind: 'success',
-          text: [
-            '本机 WSL 发行版：',
-            ...distros.map((d) => `- ${d.isDefault ? '★ ' : '  '}\`${d.name}\`（${d.state}，WSL${d.version}）`),
-            '',
-            '切换命令：`/hm2b-wsl set <发行版> <Linux工作目录>`（例如 `/hm2b-wsl set Ubuntu-24.04 ~/work/d21x`）',
-          ].join('\n'),
-        };
-      }
+      const runOne = async (parts: string[]): Promise<CommandResult> => {
+        const sub = (parts[0] ?? 'status').toLowerCase();
 
-      if (sub === 'set') {
-        const distro = parts[1];
-        const linuxDir = parts[2];
-        if (!distro || !linuxDir) {
+        if (sub === 'list') {
+          const distros = listWslDistros({ bypassCache: true });
+          if (distros.length === 0) {
+            return { kind: 'success', text: '未检测到 WSL 发行版（或在非 Windows 环境运行）。' };
+          }
           return {
-            kind: 'error',
-            text: '用法：`/hm2b-wsl set <发行版> <Linux工作目录>`（例如 `/hm2b-wsl set Ubuntu-24.04 ~/work/d21x`）',
+            kind: 'success',
+            text: [
+              '本机 WSL 发行版：',
+              ...distros.map((d) => `- ${d.isDefault ? '★ ' : '  '}\`${d.name}\`（${d.state}，WSL${d.version}）`),
+              '',
+              '切换命令：`/hm2b-wsl set <发行版> <Linux工作目录>`（例如 `/hm2b-wsl set Ubuntu-24.04 ~/work/d21x`）',
+            ].join('\n'),
           };
         }
-        const saved = saveWslBinding(cwd, distro, linuxDir);
-        return {
-          kind: 'success',
-          text: `已保存当前工作区的 WSL 桥接绑定：\n- 发行版：\`${saved.distro}\`\n- Linux 工作目录：\`${saved.linuxWorkdir}\``,
-        };
-      }
 
-      if (sub === 'clear') {
-        const cleared = clearWslBinding(cwd);
-        return {
-          kind: 'success',
-          text: cleared ? '已清除当前工作区的自定义 WSL 绑定，恢复三级自动解析。' : '当前工作区没有自定义 WSL 绑定。',
-        };
-      }
-
-      const target = resolveDrvportTarget(cwd);
-
-      if (sub === 'check') {
-        const report = await probeWslEnvironment(target, { runPlatformCheck: true, platform: 'd21x' });
-        const lines = [
-          `WSL 环境自检（${report.ok ? '就绪' : '存在缺失项'}）：`,
-          `- 目标：${target.mode === 'wsl' ? `WSL \`${target.distro}\` → \`${target.linuxWorkdir}\`` : `本地 \`${target.linuxWorkdir}\``}`,
-          `- OS：${report.os ?? '未知'} (${report.kernel ?? '-'})`,
-          `- Node.js：${report.node ?? '未安装（必需 >= 20）'}`,
-          `- Git：${report.git ?? '未安装'}`,
-          `- Python2 / Python3：${report.python2 ?? '未检测到'} / ${report.python3 ?? '未检测到'}`,
-          `- SCons：${report.scons ?? '未检测到'}`,
-          `- drvport 能力包：${report.drvportInstalled ? '已安装' : '未安装（运行 /hm2b-run 时自动安装）'}`,
-        ];
-        if (report.platformCheckD21x) {
-          lines.push(
-            `- \`hm2b platform check d21x\`：${report.platformCheckD21x.ok ? 'PASS' : `FAIL (exit=${report.platformCheckD21x.exitCode})`}`,
-          );
+        if (sub === 'set') {
+          const distro = parts[1];
+          const linuxDir = parts[2];
+          if (!distro || !linuxDir) {
+            return {
+              kind: 'error',
+              text: '用法：`/hm2b-wsl set <发行版> <Linux工作目录>`（例如 `/hm2b-wsl set Ubuntu-24.04 ~/work/d21x`）',
+            };
+          }
+          const saved = saveWslBinding(cwd, distro, linuxDir);
+          options?.onRefreshPanel?.(sessionId, 'wsl-binding-updated');
+          return {
+            kind: 'success',
+            text: `已保存当前工作区的 WSL 桥接绑定：\n- 发行版：\`${saved.distro}\`\n- Linux 工作目录：\`${saved.linuxWorkdir}\``,
+          };
         }
-        if (report.error) lines.push(`- 错误：${report.error}`);
-        return { kind: report.ok ? 'success' : 'error', text: lines.join('\n') };
+
+        if (sub === 'clear') {
+          const cleared = clearWslBinding(cwd);
+          if (cleared) options?.onRefreshPanel?.(sessionId, 'wsl-binding-cleared');
+          return {
+            kind: 'success',
+            text: cleared ? '已清除当前工作区的自定义 WSL 绑定，恢复三级自动解析。' : '当前工作区没有自定义 WSL 绑定。',
+          };
+        }
+
+        if (sub === 'check') {
+          const target = resolveDrvportTarget(cwd);
+          const report = await probeWslEnvironment(target, { runPlatformCheck: true, platform: 'd21x' });
+          options?.onRefreshPanel?.(sessionId, 'wsl-env-checked');
+          const lines = [
+            `WSL 环境自检（${report.ok ? '就绪' : '存在缺失项'}）：`,
+            `- 目标：${target.mode === 'wsl' ? `WSL \`${target.distro}\` → \`${target.linuxWorkdir}\`` : `本地 \`${target.linuxWorkdir}\``}`,
+            `- OS：${report.os ?? '未知'} (${report.kernel ?? '-'})`,
+            `- Node.js：${report.node ?? '未安装（必需 >= 20）'}`,
+            `- Git：${report.git ?? '未安装'}`,
+            `- Python2 / Python3：${report.python2 ?? '未检测到'} / ${report.python3 ?? '未检测到'}`,
+            `- SCons：${report.scons ?? '未检测到'}`,
+            `- drvport 能力包：${report.drvportInstalled ? '已安装' : '未安装（运行 /hm2b-run 时自动安装）'}`,
+          ];
+          if (report.platformCheckD21x) {
+            lines.push(
+              `- \`hm2b platform check d21x\`：${report.platformCheckD21x.ok ? 'PASS' : `FAIL (exit=${report.platformCheckD21x.exitCode})`}`,
+            );
+          }
+          if (report.error) lines.push(`- 错误：${report.error}`);
+          return { kind: report.ok ? 'success' : 'error', text: lines.join('\n') };
+        }
+
+        if (sub !== 'status') {
+          return {
+            kind: 'error',
+            text: `未知子命令 \`${sub}\`。可用子命令：\`/hm2b-wsl status\` | \`/hm2b-wsl list\` | \`/hm2b-wsl set <distro> <linux-dir>\` | \`/hm2b-wsl clear\` | \`/hm2b-wsl check\``,
+          };
+        }
+
+        const target = resolveDrvportTarget(cwd);
+        const distros = listWslDistros();
+        const lines = [
+          `当前驱动迁移执行目标：**${target.mode === 'wsl' ? `WSL (${target.distro})` : '本地直接执行'}**`,
+          ...(target.mode === 'wsl'
+            ? [
+                `- 解析来源：\`${target.source}\``,
+                `- Linux 工作目录：\`${target.linuxWorkdir}\``,
+                `- Windows UNC 路径：\`${target.uncPath}\``,
+              ]
+            : [`- 工作目录：\`${target.linuxWorkdir}\``]),
+          ...(distros.length > 0
+            ? [`- 本机可用发行版：${distros.map((d) => `${d.isDefault ? '*' : ''}${d.name}`).join(', ')}`]
+            : []),
+          '',
+          '常用子命令：`/hm2b-wsl list` | `/hm2b-wsl set <distro> <linux-dir>` | `/hm2b-wsl check`',
+        ];
+        return { kind: 'success', text: lines.join('\n') };
+      };
+
+      if (batch.length === 1) {
+        return runOne(batch[0]);
       }
 
-      // default: status
-      const distros = listWslDistros();
-      const lines = [
-        `当前驱动迁移执行目标：**${target.mode === 'wsl' ? `WSL (${target.distro})` : '本地直接执行'}**`,
-        ...(target.mode === 'wsl'
-          ? [
-              `- 解析来源：\`${target.source}\``,
-              `- Linux 工作目录：\`${target.linuxWorkdir}\``,
-              `- Windows UNC 路径：\`${target.uncPath}\``,
-            ]
-          : [`- 工作目录：\`${target.linuxWorkdir}\``]),
-        ...(distros.length > 0
-          ? [`- 本机可用发行版：${distros.map((d) => `${d.isDefault ? '*' : ''}${d.name}`).join(', ')}`]
-          : []),
-        '',
-        '常用子命令：`/hm2b-wsl list` | `/hm2b-wsl set <distro> <linux-dir>` | `/hm2b-wsl check`',
-      ];
-      return { kind: 'success', text: lines.join('\n') };
+      const sections: string[] = [];
+      let anyError = false;
+      for (const parts of batch) {
+        const res = await runOne(parts);
+        if (res.kind === 'error') anyError = true;
+        const label = parts.length > 0 ? `/hm2b-wsl ${parts.join(' ')}` : '/hm2b-wsl status';
+        sections.push(`▶ ${label}\n${res.text ?? ''}`);
+      }
+      return {
+        kind: anyError ? 'error' : 'success',
+        text: sections.join('\n\n'),
+      };
     },
   });
 
@@ -438,90 +596,116 @@ export function registerDrvportCommands(
     input: { hint: '[status | on | off | max <1-8> | timeout <60-1800> | stop [shard_id]]' },
     async handler({ agent, rawInput }) {
       const sessionId = agent?.id ? String(agent.id) : '';
-      const tokens = rawInput.trim().split(/\s+/).filter(Boolean);
-      const sub = (tokens[0] ?? 'status').toLowerCase();
+      const batch = parseSubcommandBatch('hm2b-parallel', rawInput);
 
-      if (sub === 'on' || sub === 'enable') {
-        const updated = drvportParallelManager.updateSettings(sessionId, { enabled: true });
-        return {
-          kind: 'success',
-          text: `已开启 drvport 步骤内并发子代理（当前最大并发：${updated.maxConcurrency}，单分片超时：${updated.timeoutSec}s）。`,
-        };
-      }
+      const runOne = async (tokens: string[]): Promise<CommandResult> => {
+        const sub = (tokens[0] ?? 'status').toLowerCase();
 
-      if (sub === 'off' || sub === 'disable') {
-        const updated = drvportParallelManager.updateSettings(sessionId, { enabled: false });
-        return {
-          kind: 'success',
-          text: `已关闭 drvport 步骤内并发子代理（后续步骤将纯串行执行；当前保留参数 max=${updated.maxConcurrency}）。`,
-        };
-      }
-
-      if (sub === 'max' || sub === 'concurrency') {
-        const n = Number(tokens[1]);
-        if (!Number.isInteger(n) || n < 1 || n > 8) {
-          return { kind: 'error', text: '用法：`/hm2b-parallel max <1-8>`（整数，范围 1 到 8）。' };
+        if (sub === 'on' || sub === 'enable') {
+          const updated = drvportParallelManager.updateSettings(sessionId, { enabled: true });
+          return {
+            kind: 'success',
+            text: `已开启 drvport 步骤内并发子代理（当前最大并发：${updated.maxConcurrency}，单分片超时：${updated.timeoutSec}s）。`,
+          };
         }
-        const updated = drvportParallelManager.updateSettings(sessionId, { maxConcurrency: n });
-        return {
-          kind: 'success',
-          text: `已设置 drvport 并发上限为 **${updated.maxConcurrency}**（实际运行时会自动不超过 DSH 宿主 maxActiveSubagents）。`,
-        };
-      }
 
-      if (sub === 'timeout') {
-        const sec = Number(tokens[1]);
-        if (!Number.isInteger(sec) || sec < 60 || sec > 1800) {
-          return { kind: 'error', text: '用法：`/hm2b-parallel timeout <60-1800>`（单分片超时秒数，范围 60 到 1800）。' };
+        if (sub === 'off' || sub === 'disable') {
+          const updated = drvportParallelManager.updateSettings(sessionId, { enabled: false });
+          return {
+            kind: 'success',
+            text: `已关闭 drvport 步骤内并发子代理（后续步骤将纯串行执行；当前保留参数 max=${updated.maxConcurrency}）。`,
+          };
         }
-        const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec });
-        return {
-          kind: 'success',
-          text: `已设置 drvport 并发单分片超时为 **${updated.timeoutSec}s**。`,
-        };
-      }
 
-      if (sub === 'stop' || sub === 'cancel') {
-        const shardId = tokens[1]?.trim() || undefined;
-        const res = await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId, shardId);
-        return { kind: res.ok ? 'success' : 'error', text: res.message };
-      }
+        if (sub === 'max' || sub === 'concurrency') {
+          const n = Number(tokens[1]);
+          if (!Number.isInteger(n) || n < 1 || n > 8) {
+            return { kind: 'error', text: '用法：`/hm2b-parallel max <1-8>`（整数，范围 1 到 8）。' };
+          }
+          const updated = drvportParallelManager.updateSettings(sessionId, { maxConcurrency: n });
+          return {
+            kind: 'success',
+            text: `已设置 drvport 并发上限为 **${updated.maxConcurrency}**（实际运行时会自动不超过 DSH 宿主 maxActiveSubagents）。`,
+          };
+        }
 
-      // default: status
-      const state = drvportParallelManager.getPanelState(ctx, sessionId);
-      const recSteps = Object.entries(RECOMMENDED_PARALLEL_STEPS)
-        .map(([k, m]) => `\`${k}\`(${m})`)
-        .join('、');
-      const lines = [
-        `drvport 步骤内并发子代理：**${state.enabled ? '已开启' : '已关闭'}**`,
-        `- 并发上限：\`${state.maxConcurrency}\`（DSH 宿主上限 \`${state.hostMaxConcurrency}\`，实际生效 \`${state.effectiveMaxConcurrency}\`）`,
-        `- 单分片超时：\`${state.timeoutSec}s\` | 局部失败策略：\`collect_all\``,
-        `- DSH 子代理运行时：${state.subagentsAvailable ? `就绪（provider: \`${state.providerName}\`）` : '未检测到活跃 provider'}`,
-        `- 推荐并发步骤：${recSteps}`,
-      ];
-      if (state.activeWave) {
-        const w = state.activeWave;
-        lines.push(
-          '',
-          `当前活跃波次 \`${w.waveId}\`（step=\`${w.stepId}\`, mode=\`${w.mode}\`, 进度 ${w.completed}/${w.total}，运行中 ${w.running}，护栏拦截 ${w.totalGuardDenials} 次）：`,
-        );
-        for (const item of w.workers) {
+        if (sub === 'timeout') {
+          const sec = Number(tokens[1]);
+          if (!Number.isInteger(sec) || sec < 60 || sec > 1800) {
+            return { kind: 'error', text: '用法：`/hm2b-parallel timeout <60-1800>`（单分片超时秒数，范围 60 到 1800）。' };
+          }
+          const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec });
+          return {
+            kind: 'success',
+            text: `已设置 drvport 并发单分片超时为 **${updated.timeoutSec}s**。`,
+          };
+        }
+
+        if (sub === 'stop' || sub === 'cancel') {
+          const shardId = tokens[1]?.trim() || undefined;
+          const res = await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId, shardId);
+          return { kind: res.ok ? 'success' : 'error', text: res.message };
+        }
+
+        if (sub !== 'status') {
+          return {
+            kind: 'error',
+            text: `未知子命令 \`${sub}\`。可用子命令：\`/hm2b-parallel status\` | \`on\` | \`off\` | \`max <1-8>\` | \`timeout <60-1800>\` | \`stop [shard_id]\``,
+          };
+        }
+
+        const state = drvportParallelManager.getPanelState(ctx, sessionId);
+        const recSteps = Object.entries(RECOMMENDED_PARALLEL_STEPS)
+          .map(([k, m]) => `\`${k}\`(${m})`)
+          .join('、');
+        const lines = [
+          `drvport 步骤内并发子代理：**${state.enabled ? '已开启' : '已关闭'}**`,
+          `- 并发上限：\`${state.maxConcurrency}\`（DSH 宿主上限 \`${state.hostMaxConcurrency}\`，实际生效 \`${state.effectiveMaxConcurrency}\`）`,
+          `- 单分片超时：\`${state.timeoutSec}s\` | 局部失败策略：\`collect_all\``,
+          `- DSH 子代理运行时：${state.subagentsAvailable ? `就绪（provider: \`${state.providerName}\`）` : '未检测到活跃 provider'}`,
+          `- 推荐并发步骤：${recSteps}`,
+        ];
+        if (state.activeWave) {
+          const w = state.activeWave;
           lines.push(
-            `- \`${item.shardId}\` [${item.status}] ${item.elapsedSec}s${item.drivers.length ? ` | 驱动: ${item.drivers.join(',')}` : ''}${item.writePaths.length ? ` | 写域: ${item.writePaths.join(',')}` : ''}${item.guardDenials ? ` | 拦截: ${item.guardDenials}` : ''}`,
+            '',
+            `当前活跃波次 \`${w.waveId}\`（step=\`${w.stepId}\`, mode=\`${w.mode}\`, 进度 ${w.completed}/${w.total}，运行中 ${w.running}，护栏拦截 ${w.totalGuardDenials} 次）：`,
+          );
+          for (const item of w.workers) {
+            lines.push(
+              `- \`${item.shardId}\` [${item.status}] ${item.elapsedSec}s${item.drivers.length ? ` | 驱动: ${item.drivers.join(',')}` : ''}${item.writePaths.length ? ` | 写域: ${item.writePaths.join(',')}` : ''}${item.guardDenials ? ` | 拦截: ${item.guardDenials}` : ''}`,
+            );
+          }
+        } else if (state.recentWaves.length > 0) {
+          const last = state.recentWaves[0];
+          lines.push(
+            '',
+            `最近波次 \`${last.waveId}\`（step=\`${last.stepId}\`, ${last.completed}/${last.total} 完成, 阻塞 ${last.blocked}, 失败 ${last.failed}, 护栏拦截 ${last.totalGuardDenials} 次）。`,
           );
         }
-      } else if (state.recentWaves.length > 0) {
-        const last = state.recentWaves[0];
         lines.push(
           '',
-          `最近波次 \`${last.waveId}\`（step=\`${last.stepId}\`, ${last.completed}/${last.total} 完成, 阻塞 ${last.blocked}, 失败 ${last.failed}, 护栏拦截 ${last.totalGuardDenials} 次）。`,
+          '常用子命令：`/hm2b-parallel on` | `/hm2b-parallel off` | `/hm2b-parallel max <1-8>` | `/hm2b-parallel stop [shard_id]`',
         );
+        return { kind: 'success', text: lines.join('\n') };
+      };
+
+      if (batch.length === 1) {
+        return runOne(batch[0]);
       }
-      lines.push(
-        '',
-        '常用子命令：`/hm2b-parallel on` | `/hm2b-parallel off` | `/hm2b-parallel max <1-8>` | `/hm2b-parallel stop [shard_id]`',
-      );
-      return { kind: 'success', text: lines.join('\n') };
+
+      const sections: string[] = [];
+      let anyError = false;
+      for (const tokens of batch) {
+        const res = await runOne(tokens);
+        if (res.kind === 'error') anyError = true;
+        const label = tokens.length > 0 ? `/hm2b-parallel ${tokens.join(' ')}` : '/hm2b-parallel status';
+        sections.push(`▶ ${label}\n${res.text ?? ''}`);
+      }
+      return {
+        kind: anyError ? 'error' : 'success',
+        text: sections.join('\n\n'),
+      };
     },
   });
 
