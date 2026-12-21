@@ -1,0 +1,61 @@
+{
+  "description": [
+    "作用域守卫守护面配置（conductor_dispatch complete 门禁读取；每次校验时读取，改后即时生效）。",
+    "守护范围 = OpenHarmony 底座目录（kernel/liteos_m、third_party/musl porting）+ XTS 测试代码（test/xts）。",
+    "字段：",
+    "  dir       = 守护目录（worktree 相对路径）。",
+    "  untracked = 是否扫描未跟踪项（??）。kernel/musl/hctest 设 true：新增 porting 文件（los_dispatch.S 等）在",
+    "              BUILD.gn 注册前为 ?? 状态，须全扫防底座绕过；扫描方式为 git status -uno + git ls-files --others，",
+    "              避免整树 git status -u 的遍历抖动。acts 设 false：18 万文件大仓遍历抖动过大（1.2s~149s），",
+    "              且 acts 新文件须 BUILD.gn 注册才进镜像，?? 检测属伪覆盖。",
+    "  note      = 人读说明（代码不消费）。",
+    "白名单（allow）硬编码在 tools/shared/write-scope.ts 的 SCOPE_GUARD_ALLOW；触发节点（tasks）硬编码在 conductor_dispatch.ts 的 SCOPE_GUARD_TASKS，",
+    "不在此文件——防止部署层 JSON 就地放宽白名单；改白名单须改 TS 常量并重新部署（走规则评审）。",
+    "文件缺失/损坏时工具用内置兜底（与本文件初始内容一致），守卫不会静默失效。",
+    "依据：skills/oh-chipadapt-l0/references/kernel_porting/import_kernel.md 步骤1、kernel_init.md §5.1、cases/_generic/oh/xts.md。"
+  ],
+  "areas": [
+    {
+      "dir": "test/xts/acts",
+      "untracked": false,
+      "note": "XTS 用例源。大仓（18万文件）走 -uno：未跟踪遍历时长不稳定（实测 1.2s~149s）；新文件须 BUILD.gn 注册才进镜像，?? 检测属伪覆盖"
+    },
+    {
+      "dir": "test/xts/tools/lite/hctest",
+      "untracked": true,
+      "note": "L0 测试框架（hctest 库 force_link 进镜像）。小 subtree，含未跟踪全扫（?? 一律拦）。白名单仅 hctest_service.c（TaskConfig 栈档位）"
+    },
+    {
+      "dir": "kernel/liteos_m",
+      "untracked": true,
+      "note": "cortex-m in-tree-first：树内缺该变体才补 porting 四件套 + 挂 arch/arm/BUILD.gn；m0 另把 cortex-m0 加进 arch/BUILD.gn gate 名单。riscv32 SDK-first 应零改动。untracked=true：新增 porting 文件（注册前为 ??）须纳入白名单校验，防底座绕过。"
+    },
+    {
+      "dir": "third_party/musl/porting/liteos_m",
+      "untracked": true,
+      "note": "仅 cortex-m0 + musl 触发：BUILD.gn 加 armv6-m 排除守卫 + memcpy.c 首行守卫加 __ARM_ARCH_6M__。其余 musl 源码禁改。untracked=true：新增 musl porting 文件须纳入白名单校验。"
+    }
+  ],
+  "write_scope": {
+    "note": [
+      "负向白名单（默认生效）：只允许 allow 前缀 + allow_files 根文件 + 受控底座路径，其余路径一律在 complete 时拦截。",
+      "受控底座路径复用 tools/shared/write-scope.ts 的 SCOPE_GUARD_ALLOW（kernel/liteos_m 的 cortex-m porting 路径、",
+      "third_party/musl/porting/liteos_m 的 4 个受控文件、test/xts 的 **/BUILD.gn 与 hctest_service.c）；",
+      "覆盖范围：base/ foundation/ commonlibrary/ third_party/ test/ kernel/ build/ 等全部非白名单路径。"
+    ],
+    "allow": ["device/soc/", "device/board/", "vendor/", "out/"],
+    "allow_files": ["PROJECT.md", "flash_config.json"],
+    "allow_controlled_base": [
+      "kernel/liteos_m/arch/arm/<variant>/gcc/**",
+      "kernel/liteos_m/arch/arm/BUILD.gn",
+      "kernel/liteos_m/arch/arm/Kconfig",
+      "kernel/liteos_m/arch/BUILD.gn",
+      "third_party/musl/porting/liteos_m/kernel/BUILD.gn",
+      "third_party/musl/porting/liteos_m/kernel/src/string/{memcpy,memcmp,memset}.c",
+      "test/xts/**/BUILD.gn",
+      "test/xts/tools/lite/hctest/src/hctest_service.c",
+      "base/hiviewdfx/hiview_lite/KAL/liteos_m/BUILD.gn"
+    ],
+    "exclude": [".git", ".repo", ".conductor", ".opencode", "oh_venv", "prebuilts", "node_modules", "out"]
+  }
+}

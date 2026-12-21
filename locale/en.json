@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DevEco Device (OpenHarmony)",
+    "description": "OpenHarmony L1-AI-Adapter 23-step driver migration (/hm2b-run drvport), L0 LiteOS-M chip adaptation, XTS verification, JLink/UART debugging, and Keil MDK conversion for DeepSeek Harness.",
+    "detail": "README.md"
+  }
+}

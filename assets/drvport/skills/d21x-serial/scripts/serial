@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# serial — D21x 串口独占通道客户端（serialhub 的 WSL 侧壳）。
+#
+#   serial doctor                 环境自检（wps / 脚本安装 / 端口 / hub 心跳）
+#   serial start [COMx] [baud]    启动 hub 并连带起网页查看器
+#   serial stop                   停 hub，释放 COM 口
+#   serial status                 心跳：open=1 bytes=N lastrx=HH:MM:SS
+#   serial send <cmd> [cmd...]    每个参数一行，由 hub 写串口
+#   serial tail [行数]            实时日志
+#   serial web [端口]             网页查看器（默认 8765）
+#   serial web-stop               停网页
+#   serial log                    打印日志路径
+#
+# 为什么必须走 hub：Windows COM 口是排他的，一个进程开住别的进程就打不开。
+# hub 常驻持口，人和 agent 都只能通过它收发，谁也不会把谁顶掉。
+#
+# 环境变量：BOARD_PORT（默认 COM5）/ BOARD_BAUD / WINPUB / UART_HUB_DIR
+set -uo pipefail
+SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WPS=${WPS:-$SELF/wps}
+WINPUB=${WINPUB:-/mnt/c/Users/Public}
+HUB_DIR=${UART_HUB_DIR:-$WINPUB/uartlog}
+PORT_DEFAULT=${BOARD_PORT:-${SERIAL_COM:-COM5}}
+BAUD_DEFAULT=${BOARD_BAUD:-115200}
+STATUS=$HUB_DIR/status.txt
+LOG=$HUB_DIR/live.log
+
+# /mnt/c/... → C:\...：powershell.exe 是 Windows 侧进程，-File 只认 Windows 路径（F-B）
+winpath() {
+  local p="$1" d r
+  case "$p" in
+    /mnt/?/*) d=${p:5:1}; r=${p:7}; printf '%s:%s%s\n' "${d^^}" '\' "${r//\//\\}" ;;
+    *) printf '%s\n' "$p" ;;
+  esac
+}
+
+hub_pid() { tr -dc '0-9' < "$HUB_DIR/hub.pid" 2>/dev/null; }
+alive() {
+  local p age=999
+  p=$(hub_pid); [ -n "$p" ] || return 1
+  [ -f "$STATUS" ] || return 1
+  age=$(( $(date +%s) - $(stat -c %Y "$STATUS") ))
+  [ "$age" -le 15 ]
+}
+ensure_installed() {
+  local f
+  for f in serialhub.ps1 uarthub_task.ps1; do
+    if [ ! -f "$WINPUB/$f" ]; then
+      cp "$SELF/$f" "$WINPUB/$f" && echo "已安装 $WINPUB/$f"
+    fi
+  done
+}
+
+case "${1:-status}" in
+  doctor)
+    rc=0
+    printf 'wps           : '; [ -x "$WPS" ] && echo "ok ($WPS)" || { echo "缺失"; rc=1; }
+    printf 'windows public: '; [ -d "$WINPUB" ] && echo "ok ($WINPUB)" || { echo "不可达"; rc=1; }
+    printf 'hub 脚本      : '; [ -f "$WINPUB/serialhub.ps1" ] && echo "已安装" || echo "未安装（start 会自动拷）"
+    printf '端口枚举      : '
+    timeout 60 "$WPS" -Command 'Get-PnpDevice -PresentOnly -Class Ports | Select-Object -ExpandProperty FriendlyName' 2>/dev/null \
+      | tr -d '\r' | grep -Ei 'COM[0-9]+' | tr '\n' ' ' || true
+    echo
+    printf 'hub 心跳      : '; alive && echo "alive $(cat "$STATUS" | tr '\n' ' ')" || { echo "未运行"; rc=1; }
+    exit $rc
+    ;;
+  start)
+    COM=${2:-$PORT_DEFAULT}; BAUD=${3:-$BAUD_DEFAULT}
+    ensure_installed
+    if alive; then echo "hub 已在跑 (pid $(hub_pid))"; exit 0; fi
+    rm -f "$HUB_DIR"/queue/*.cmd "$HUB_DIR/hub.pid" 2>/dev/null
+    mkdir -p "$HUB_DIR/queue"
+    "$WPS" -File "$(winpath "$WINPUB/uarthub_task.ps1")" -Com "$COM" -Baud "$BAUD" -Action run >"$HUB_DIR/hub.out" 2>&1
+    for _ in $(seq 1 40); do
+      sleep 0.5
+      if alive && grep -q 'open=1' "$STATUS" 2>/dev/null; then
+        echo "hub 已启动 pid=$(hub_pid) $COM $BAUD  log=$LOG"
+        [ "${NO_WEB:-0}" = "1" ] || "${BASH_SOURCE[0]}" web "${WEB_PORT:-8765}" | tail -1
+        exit 0
+      fi
+    done
+    if [ -f "$STATUS" ] && [ $(( $(date +%s) - $(stat -c %Y "$STATUS") )) -le 15 ]; then
+      echo "hub 在跑但串口没连上（open=0）：$COM 不存在或被占用，插好后会自动接上" >&2
+      exit 0
+    fi
+    echo "启动超时，看 $HUB_DIR/hub.out 与 $STATUS" >&2; tail -5 "$HUB_DIR/hub.out" 2>/dev/null >&2; exit 1
+    ;;
+  stop)
+    "$WPS" -File "$(winpath "$WINPUB/uarthub_task.ps1")" -Action end >/dev/null 2>&1
+    p=$(hub_pid)
+    if [ -n "$p" ]; then
+      "$WPS" -Command "Stop-Process -Id $p -Force -ErrorAction SilentlyContinue; 'stopped'" 2>/dev/null | tail -1
+    else
+      echo "没有 hub.pid"
+    fi
+    rm -f "$HUB_DIR/hub.pid"
+    ;;
+  status)
+    if [ ! -f "$STATUS" ]; then echo "hub 未运行（没有 status.txt）"; exit 1; fi
+    cat "$STATUS"
+    age=$(( $(date +%s) - $(stat -c %Y "$STATUS") ))
+    if [ "$age" -gt 15 ]; then echo "alive=0  心跳已停 ${age}s（hub 死了）"; exit 1; fi
+    echo "alive=1  心跳 ${age}s 前"
+    ;;
+  send)
+    shift
+    [ $# -eq 0 ] && { echo "usage: serial send <cmd...>" >&2; exit 2; }
+    if ! alive; then
+      echo "hub 没在跑，命令不会发出。先 serial start $PORT_DEFAULT" >&2; exit 1
+    fi
+    grep -q 'open=1' "$STATUS" 2>/dev/null || echo "提醒：hub 开着但串口没连上（open=0），命令会排队等端口回来" >&2
+    tmp="$HUB_DIR/queue/.t$$.tmp"
+    printf '%s\n' "$@" > "$tmp"
+    mv "$tmp" "$HUB_DIR/queue/c$(date +%s%N).cmd"
+    ;;
+  tail)
+    tail -n "${2:-100}" -F "$LOG"
+    ;;
+  web)
+    port=${2:-8765}
+    if [ -f /tmp/uart_web.pid ] && kill -0 "$(cat /tmp/uart_web.pid)" 2>/dev/null; then
+      echo "网页已在跑: http://localhost:$port/"; exit 0
+    fi
+    nohup python3 "$SELF/uart_web.py" --port "$port" >/tmp/uart_web.log 2>&1 &
+    echo $! > /tmp/uart_web.pid
+    sleep 1
+    if kill -0 "$(cat /tmp/uart_web.pid)" 2>/dev/null; then
+      echo "网页已启动: http://localhost:$port/"
+    else
+      echo "启动失败"; tail -5 /tmp/uart_web.log >&2; exit 1
+    fi
+    ;;
+  web-stop)
+    [ -f /tmp/uart_web.pid ] && kill "$(cat /tmp/uart_web.pid)" 2>/dev/null
+    rm -f /tmp/uart_web.pid
+    echo "网页已停"
+    ;;
+  log) echo "$LOG" ;;
+  *) echo "usage: serial {doctor|start|stop|status|send|tail|web|web-stop|log}" >&2; exit 2 ;;
+esac

@@ -1,0 +1,12 @@
+# nrf52832 config.gni cflags 片段快照（提取自适配实测跑通值）
+# 完整语境：../adaptation/kernel_init.md §config.gni 平台宏
+cflags_common = [
+  "-DNRF52832_XXAA",
+  "-DCONFIG_NFILE_DESCRIPTORS=16",           # 默认 64 撑爆 bss
+  "-DCONFIG_NQUEUE_DESCRIPTORS=16",
+  "-DCoreDebug=DCB",                          # OH CMSIS 兼容（也可在 nrfx_config.h 定义）
+  "-DCoreDebug_DEMCR_TRCENA_Msk=DCB_DEMCR_TRCENA_Msk",
+  "-fdata-sections",
+  "-ffunction-sections",
+]
+# 🚨 不加 -DNRFX_LOG_ENABLED=0（nrfx_config.h 已定义）；不加 -lc（newlib 陷阱，见 issues/runtime-newlib-libc-invstate.md）

@@ -1,0 +1,345 @@
+# CST92F42 SDK 分析结果参考示例
+# 芯片: CST92F42 (Chipsea Technologies)
+# 架构: Cortex-M4F, 512K Flash @ 0x00403000, 61K RAM @ 0x20000000
+# 特征: SPI flash + UART 日志 + ROM 函数(190个) + 厂商向量表字段 + .c 启动 + weak 机制 + .ld 复杂
+# 适配模式: merge（SDK-first，edit SDK .ld 注入 OH 段）
+#
+# 本示例展示"SDK 复杂、有厂商特殊依赖"场景的分析结果。
+# 决策路径: SDK 启动可用 → 有 weak 机制 → 有硬依赖段 → merge → RAM 紧张清空性能段
+# 修订: 2026-09-11 按全量实测（XTS 18 套件 139 用例全过）校正 tick/低功耗/堆策略/printf 缓冲
+
+chip: cst92f42
+vendor: chipsea
+sdk_path: <SDK 路径>/CST92F42_SDK_V1.0
+analyzed_at: 2026-08-03
+
+# ============================================================
+# 步骤 1：sdk_index
+# ============================================================
+sdk_index:
+  base_path: <SDK 路径>/CST92F42_SDK_V1.0
+  toolchain: mixed
+  toolchain_libc: newlib
+  scheme_source: "Software/sw/examples/ble_app_uart/gcc/Makefile"
+  # SDK 同时提供 GCC（lib/gcc/）和 Keil（lib/keil/）两套启动代码
+  modules:
+    startup:
+      description: "启动代码与链接脚本（GCC + Keil 双版本）"
+      files:
+        - { path: "Software/sw/lib/gcc/sys_vectors.c", type: "c", purpose: "GCC版向量表+reset_handler+weak handler", source: true }
+        - { path: "Software/sw/lib/gcc/cst92f42_flash.ld", type: "ld", purpose: "GCC版链接脚本", source: true }
+        - { path: "Software/sw/lib/gcc/cst92f42_rom.ld", type: "ld", purpose: "ROM符号表(190个函数)", source: true }
+        - { path: "Software/sw/lib/gcc/cst92f42_rom_peripheral.ld", type: "ld", purpose: "ROM外设符号表", source: true }
+        - { path: "Software/sw/lib/keil/startup_cst92f42_flash.s", type: "asm", purpose: "Keil版启动（ARM汇编语法）", source: true }
+    system_init:
+      description: "SystemInit 实现（预编译库，源码不可用）"
+      functions: ["system_init", "system_init_run2sf", "system_init_submain"]
+      source_available: false
+      # system_init: cpm_init + pmu_xtal32m_startup + sfs_xip_set + FPU + errata
+      # system_init_run2sf: RUN2SF 模式切换（ROM bootloader 验证路径）
+      precompiled_libs:
+        - { name: "cst92f42_lib", path: "Software/sw/lib/gcc/ble", files: ["cst92f42_lib.a"], link_method: "libs" }
+        - { name: "cst92f42_rom_peripheral_ext", path: "Software/sw/lib/gcc/ble", files: ["cst92f42_rom_peripheral_ext.a"], link_method: "libs" }
+    clock:
+      description: "时钟驱动（CPM）"
+      files:
+        - { path: "Software/sw/hardware/peripheral/cpm.c", type: "c", purpose: "时钟配置（cpm_set_clock等）", source: true }
+        - { path: "Software/sw/hardware/peripheral/cpm.h", type: "h", purpose: "时钟API + cpm_clock_cfg_table", source: true }
+      source_available: true
+    peripheral:
+      description: "外设驱动"
+      files:
+        - { path: "Software/sw/hardware/peripheral/uart.c", type: "c", purpose: "UART驱动（uart_open/uart_send_block）", source: true }
+        - { path: "Software/sw/hardware/peripheral/pinmux.c", type: "c", purpose: "引脚复用配置", source: true }
+        - { path: "Software/sw/hardware/peripheral/gpio.c", type: "c", purpose: "GPIO驱动", source: true }
+        - { path: "Software/sw/hardware/peripheral/spi.c", type: "c", purpose: "SPI驱动", source: true }
+        - { path: "Software/sw/hardware/peripheral/sf.c", type: "c", purpose: "SPI Flash驱动（XIP相关）", source: true }
+      source_available: true
+    ble:
+      description: "BLE协议栈（预编译库 cst92f42_lib.lib，含 rwble/lld/sch/ke 等模块）"
+      source_available: false
+      depends_on: "SDK启动代码的完整路径（system_init_run2sf 等）"
+    rom:
+      description: "ROM函数库（190个函数）"
+      symbol_file: "Software/sw/lib/gcc/cst92f42_rom.ld"
+      function_count: 190
+      # 启动相关的 ROM 函数地址见 xip.rom_func / clock.rom_func
+      # 完整列表见 cst92f42_rom.ld 文件
+    log:
+      description: "日志输出（UART）"
+      files:
+        - { path: "Software/sw/hardware/peripheral/uart.c", type: "c", purpose: "uart_send_block（日志输出底层）", source: true }
+    toolchain:
+      description: "工具链配置"
+      files:
+        - { path: "Software/sw/examples/ble_app_dfu/gcc/Makefile", type: "makefile", purpose: "GCC编译配置", source: true }
+        - { path: "Software/sw/examples/ble_app_dfu/keil/Project.uvprojx", type: "keil", purpose: "Keil工程文件", source: true }
+    misc:
+      description: "其他"
+      files:
+        - { path: "Software/sw/coroutine/", type: "dir", purpose: "协程框架（co_port_cst92f42.c等）", source: true }
+        - { path: "Software/sw/examples/", type: "dir", purpose: "示例工程（ble_app_*系列）", source: true }
+
+# ============================================================
+# 步骤 2：启动特性（flash/xip/vtor/clock/log）
+# ============================================================
+flash:
+  origin: 0x00403000
+  length: 512K
+  mapped_at_zero: false
+  type: spi_external
+  reason: "Flash @ 0x00403000（不在0x0），ROM bootloader 映射到0x0执行。外部SPI flash，需XIP控制器"
+
+xip:
+  needed: true
+  rom_func: sfs_xip_set
+  rom_addr: 0x0010a109
+  call_timing: after_data_copy
+  # SDK reset_handler: system_init() 先调 sfs_xip_set，之后才拷 .data
+  # 但 system_init 在 reset_handler 第一步调用，此时 ROM bootloader 临时 XIP 仍有效
+  # .data 拷贝在 system_init 之后，XIP 已永久启用
+  reason: "SPI flash 需 XIP 控制器，ROM bootloader 临时启用，system_init() 中 sfs_xip_set(1) 永久生效"
+
+vtor:
+  needed: true
+  set_timing: before_data_copy
+  target: flash_vector_table
+  reason: |
+    ROM bootloader 设 VTOR→RAM(0x20000000)，.data 从同一地址开始。
+    SDK reset_handler 拷贝向量表到 RAM 后，VTOR 应指向 RAM 向量表。
+    但在 .data 拷贝之前，VTOR 仍指向 RAM，若此时异常会读 .data 覆盖的垃圾地址。
+    OH 重写模式（generate）需在 Reset_Handler 中提前设 VTOR→FLASH。
+    merge 模式由 SDK reset_handler 的向量表拷贝+system_init_run2sf 处理。
+
+clock:
+  default_source: rc32m
+  target_source: xtal32m
+  needs_startup: true
+  rom_func: pmu_xtal32m_startup
+  rom_addr: 0x001049f5
+  top_clock: 32000000
+  os_sys_clock: 32768
+  # 注意：OS_SYS_CLOCK 驱动内核 tick 周期计算。tick_source=custom（PMU 定时器）时
+  # 必须设为 PMU 定时器硬件频率 32768Hz（los_pmutimer.c: .freq = OS_SYS_CLOCK），
+  # 不是 XTAL32M 的 32MHz！TICK_PER_SECOND 取 512（32768/64 整除；1000 不整除会漂移）。
+  reason: "RC32M 未校准(±10%)，需启动 XTAL32M(±20ppm) 获得精确 UART 波特率。system_init() 中调用。tick 用 PMU 定时器 32K 域，OS_SYS_CLOCK=32768 匹配"
+
+log:
+  channel: uart
+  uart_instance: CS_UART0
+  uart_base: 0x40030000
+  baudrate: 115200
+  tx_pin: 5
+  rx_pin: 6
+  tx_pinmux_func: 12
+  rx_pinmux_func: 11
+  tx_pin_mode: pp
+  rx_pin_mode: pu
+  printf_needs_mutex_guard: false
+  printf_guard_symbol: null
+  printf_guard_condition: null
+  printf_bypass_func: BoardUartPuts
+  printf_buffer_placement: static_global
+  # 红线：printf 重定向的格式化缓冲必须 static/全局（如 g_dprintfBuf[256]），禁止函数内 char buf[N]。
+  # 格式化链跑在 hiview(2K)/测试服务(1.6K) 小栈任务上，栈缓冲会溢出踩堆元数据（cst92f42 实证）；
+  # 实现优先 securec vsnprintf_s（浅栈）。
+  reason: |
+    newlib 方案：printf 由方案 C 库/securec 提供，无 musl pthread mutex 链；格式化缓冲放全局
+    （printf_buffer_placement: static_global）。
+
+# ============================================================
+# 步骤 3：startup_code
+# ============================================================
+startup_code:
+  sdk_file: "Software/sw/lib/gcc/sys_vectors.c"
+  language: c
+  # GCC 版本是 .c（C语言），Keil 版本是 .s（汇编）
+  # 适配用 GCC 工具链，分析 .c 版本
+
+  reset_handler:
+    function_name: "reset_handler"
+    # 注意小写！OH 内核引用 Reset_Handler（大写），需别名
+    reusable: true
+    naked: true                    # __attribute__((naked,noinline))，在 .data 初始化前执行
+    special_steps:
+      - { name: "vector_table_copy", desc: "向量表拷贝 flash→RAM", symbols: ["_vectors_loadaddr", "_vectors", "_evectors"] }
+      - { name: "ramtext_copy", desc: ".ramtext段拷贝 flash→RAM", symbols: ["_ramtext_loadaddr", "_ramtext", "_eramtext"] }
+      - { name: "system_init_run2sf", desc: "RUN2SF模式切换（ROM bootloader验证路径）", symbols: [] }
+      - { name: "co_ram_reset_handler_patch", desc: "写co_ram_reset_handler到_evectors位置", symbols: [], ram_side_effect: true }
+    oh_required_steps:
+      - { name: "set_msp", present: true, note: "__set_MSP(&_estack)" }
+      - { name: "copy_data", present: true, note: "引用 _data_loadaddr/_data/_edata" }
+      - { name: "zero_bss", present: true, note: "从 _edata 接着清到 _ebss（无独立 _sbss）" }
+      - { name: "enable_fpu", present: false, note: "system_init() 内做" }
+      - { name: "call_system_init", present: true, note: "" }
+      - { name: "call_main", present: true, note: "" }
+
+  weak_mechanism:
+    type: pragma_weak
+    # 同时使用 #pragma weak 和 __attribute__((weak))，双保险
+    coverage: full
+    handlers:
+      - { name: "PendSV_Handler", sdk_default: "null_handler", needs_override: true, oh_target: "HalPendSV" }
+      - { name: "SysTick_Handler", sdk_default: "null_handler", needs_override: true, oh_target: "OsTickHandler" }
+      - { name: "hard_fault_handler", sdk_default: "while(1)", needs_override: true, oh_target: "HalExcHardFault" }
+      # 注意：SDK 用 hard_fault_handler（小写+下划线），不是 HardFault_Handler
+      - { name: "nmi_handler", sdk_default: "null_handler", needs_override: true, oh_target: "HalExcNMI" }
+      - { name: "mem_manage_handler", sdk_default: "blocking_handler", needs_override: true, oh_target: "HalExcMemFault" }
+      - { name: "bus_fault_handler", sdk_default: "blocking_handler", needs_override: true, oh_target: "HalExcBusFault" }
+      - { name: "usage_fault_handler", sdk_default: "blocking_handler", needs_override: true, oh_target: "HalExcUsageFault" }
+      - { name: "SVC_Handler", sdk_default: "null_handler", needs_override: true, oh_target: "HalExcSvcCall" }
+
+  exception_handlers:
+    reusable: false
+    override_method: weak_override
+    reason: |
+      SDK handler 是 while(1)/null_handler，需跳转 LiteOS-M Hal* 函数。
+      有 pragma weak + attribute weak 双机制，可用非 weak 版本覆盖。
+      只需创建 oh_exception_handlers.c，提供 8 个 naked 函数（ldr+bx）。
+
+  vector_table:
+    reusable: true
+    section_name: ".vectors"
+    sdk_vma: ram
+    # SDK 向量表 .vectors 段 VMA=ramtext（0x20000000），AT>flash
+    # reset_handler 运行时拷贝到 RAM
+    irq_count: 52
+    special_fields:
+      - { offset: 0x1C, value: "SoftFault_Handler", desc: "Chipsea专用异常（非标准Reserved）" }
+      - { offset: 0x24, value: "&_vectors_loadaddr", desc: "Flash向量表基地址（XIP）" }
+      - { offset: 0x28, value: "0x46533252", desc: "RUN2SF magic flag（ROM bootloader验证）" }
+      - { offset: 0x34, value: "0x6621CC20", desc: "CST92F42 rom_id（ROM bootloader验证）" }
+    preserve_special_fields: true
+    # 4个厂商字段必须保留：SoftFault/RUN2SF magic/rom_id/flash base
+    # 手动重写极易遗漏 → SDK 原版保留是唯一安全选择
+    reason: "向量表含4个ROM bootloader验证字段，必须保留SDK原版"
+
+  compile_compatibility:
+    stack_protector_conflict: true
+    # reset_handler 是 naked 函数，在 .data 初始化前执行
+    # OH 全局 -fstack-protector-all 会插入 canary → __stack_chk_fail
+    # 修复：编译启动文件的 kernel_module 加 cflags = ["-fno-stack-protector"]
+    # （不要 configs -= ["...stack_protector"]——set_defaults 列表无此项，-= 报 Item not found）
+    precompiled_lib_needed: true
+    # reset_handler 调用 system_init / system_init_run2sf（在 cst92f42_lib.a 中）
+    # 需链接预编译库到 libs 列表（进 --start-group）
+    precompiled_lib_symbols_to_stub:
+      - "calib_flash_restore"      # system_init_submain 依赖
+      - "adc_temperature_read"
+      - "adc_calibrate_setup"
+      - "adc_set_calibarate_param"
+      - "calib_repiar_sys_voltage_set"
+      - "audio_set_calibarate_param"
+
+# ============================================================
+# 步骤 4：linker_script
+# ============================================================
+linker_script:
+  sdk_file: "Software/sw/lib/gcc/cst92f42_flash.ld"
+  reusable: partial
+
+  memory_regions:
+    flash: { origin: 0x00403000, length: 512K }
+    ram: { origin: 0x20000000, length: 62512 }
+    # SDK 还有 ramtext 区域（0x20000000, 62512），与 ram 是同一物理内存的两个别名
+    # ramtext 用于 .vectors + .ramtext 段的 VMA（AT>flash 拷贝到 RAM）
+
+  hard_dependent_sections:
+    # SDK reset_handler 的拷贝循环引用的段，缺了链接报 undefined reference
+    - { name: ".vectors", vma: "ramtext", lma: "flash", symbols: ["_vectors_loadaddr", "_vectors", "_evectors"], ram_cost: 272, content: "vector_table_t结构体（含厂商字段）" }
+    - { name: ".ramtext", vma: "ramtext", lma: "flash", symbols: ["_ramtext_loadaddr", "_ramtext", "_eramtext"], ram_cost: 0, content: "空（merge模式清空）" }
+
+  performance_sections:
+    - { name: ".ramtext", original_content: "*main.o (.text* .rodata*)", ram_cost_if_kept: 3072, oh_benefit: "main在RAM执行（L0性能收益极小）", recommendation: "清空内容（61K RAM紧张）" }
+
+  oh_required_sections:
+    - { name: ".zinitcall", action: "inject", reason: "OHOS_SystemInit注册表（10类×5级KEEP）" }
+    - { name: ".ARM.exidx", action: "inject", reason: "SDK无此段，需单独段+__exidx_start/end" }
+    - { name: ".heap", action: "modify", reason: "SDK heap size=0 保持；bss 后 override __heap_base/__heap_limit（ALIGN(0x40)→RAM顶，厂商原生设计），保留 __heap_start/__heap_end 别名" }
+    - { name: "/DISCARD/", action: "inject", reason: "SDK无，需丢弃.comment/.note/.debug" }
+
+  symbol_aliases:
+    - { sdk: "_data_loadaddr", oh: "_sidata", reason: ".data加载地址符号名不同" }
+    - { sdk: "_data", oh: "_sdata", reason: ".data起点符号名不同" }
+    - { sdk: "无_sbss", oh: "_sbss", reason: "SDK从_edata接着清.bss，OH需独立_sbss" }
+    - { sdk: "__heap_base", oh: "__heap_start", reason: "heap符号名不同" }
+    - { sdk: "__heap_limit", oh: "__heap_end", reason: "heap符号名不同" }
+    - { sdk: "reset_handler", oh: "Reset_Handler", reason: "函数名大小写不同（OH内核hwiForm[1]引用Reset_Handler）" }
+
+  rom_symbol_files:
+    - { path: "Software/sw/lib/gcc/cst92f42_rom.ld", link_flag: "-T", purpose: "ROM函数符号表(190个函数)" }
+    - { path: "Software/sw/lib/gcc/cst92f42_rom_peripheral.ld", link_flag: "-T", purpose: "ROM外设符号表" }
+
+  sdk_heap_config:
+    size: 0
+    # 策略（实测验证）：SDK _system_heap_size 保持 0，bss 后全 RAM 作堆——
+    # 厂商原生设计（plf_flash.ld 的 __cst92f4x_los_heap_addr_start__/__heap_limit__=RAM顶 同款）。
+    # __heap_base = bss 尾 ALIGN(0x40)，__heap_limit = ORIGIN(ram)+LENGTH(ram)。
+    # XTS 堆下限（61K RAM）：带 test 补丁（hctest 栈调档）38-40K 够 / 零 test 修改 ≥~47K。
+    oh_heap_strategy: "bss后全RAM"
+    oh_required_size: 40960            # heap 下限（>32K 档）；实测余量 48432 ≥ 它
+    oh_heap_floor_xts_patched: 38912
+    oh_heap_floor_xts_zero_patch: 47000
+
+  ram_budget:
+    total_ram: 62512
+    # 实测分配（139/139 全过固件，map 验证）：
+    # .vectors(320) + .stack(2048) + .data/.bss(~12K) + heap(48432, 0x20003700→0x2000F430)
+    # _system_stack_size 用厂商原生 0x800(2K)——MSP 只跑调度器前初始化链+ISR；
+    # 砍 4K→2K 为 XTS 腾 2K 堆（hctest 6144B 栈单次连续分配需要）。
+    hard_dependent_overhead: 272
+    # .vectors 段的 RAM 开销（向量表 RAM 副本）
+    performance_overhead_if_kept: 3072
+    # .ramtext 段如果保留 main.o 内容的 RAM 开销（merge 模式清空内容省 3KB）
+
+# ============================================================
+# 步骤 5：mode_decision
+# ============================================================
+mode_decision:
+  startup_mode: merge
+  linker_mode: merge
+  conflicts: none
+  reason: "SDK 启动代码可用 + weak 机制 full coverage + 有硬依赖段(.vectors/.ramtext) → merge。61K RAM 紧张，清空 .ramtext 性能段内容省 3KB，剩余 6.2K（安全）"
+
+# ============================================================
+# 步骤 6：porting_decision
+# ============================================================
+porting_decision:
+  libc: newlib
+  newlib_variant: full
+  libc_source: sdk
+  libc_reason: "GCC 构建方案可用（gcc/Makefile + 官方芯海设备仓均用 newlib）；--specs=nosys.specs + 7 个 --wrap + libs c/m"
+
+  tick_source: custom
+  tick_api: LOS_PmuTimerTickInit
+  tick_frequency: 32768
+  tick_per_second: 512
+  tick_reason: "SDK 存在 third_party/kernel_liteos_m/porting/pmu_timer/los_pmutimer.c（LOS_TickTimerRegister 注册 PMU 定时器）。BLE 深睡 SoC 的 SysTick 与 ROM 电源管理框架冲突（实测 LOAD=633036 垃圾值，调度器启动后死寂）——porting tick 资产优先于主线默认 SysTick。main.c 须在 osKernelInitialize 前调 LOS_PmuTimerTickInit()；TICK_RESPONSE_MAX=0x7FFFFFFF（32 位 PMU 定时器防回绕）"
+
+  low_power:
+    sdk_rom_state_machine: true
+    must_disable: true
+    reason: "SDK ROM 电源状态机 ultra-sleep 与 LiteOS-M idle(WFI) 叠加 → 调度器启动后整机死寂。修复：sdk_config.h CFG_SLEEP_ENABLE=0 + CFG_SLEEP_MODE=0；LOSCFG_KERNEL_PM 不开（los_lowpower.c include 移入 #if 保护空编译）"
+
+  needs_compile_summary:
+    skip_files: []
+    # newlib 方案下驱动源码全部编译；仅与 OH 冲突的源文件才进 skip_files。
+    # 其余外设驱动源码可用且不与预编译库重复；system_init 在预编译库中无源码（不需 skip）
+
+  ble_rtos_api: true
+  ble_rtos_schedule_func: "rwip_schedule_rtos"
+  # SDK BLE 协议栈提供 RTOS 适配版调度函数（ROM 地址 0x00101979）
+
+  heap_symbols:
+    addr_symbol: "__heap_base"
+    size_symbol: null
+    limit_symbol: "__heap_limit"
+
+  cmsis_rtos2: true
+  cmsis_rtos2_reason: "SDK 的 third_party/kernel_liteos_m/kal/cmsis/ 有 cmsis_liteos2.c（主线 kal/cmsis/ 为准，SDK 版仅参考）"
+
+  third_party_modules:
+    - { name: "kernel_liteos_m_porting_pmu_timer", path: "Software/sw/third_party/kernel_liteos_m/porting/pmu_timer", needs_copy: true }
+    - { name: "kernel_liteos_m_porting_low_power", path: "Software/sw/third_party/kernel_liteos_m/porting/low_power", needs_copy: true }
+    # PMU timer tick + 低功耗 porting 代码需集成进 OH 构建；
+    # SDK third_party/*/porting/ 目录 = 厂商已做过 OH 适配的标志，其 tick 源/低功耗资产优先级高于主线默认

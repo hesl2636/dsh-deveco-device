@@ -1,0 +1,12 @@
+device {{jlink_device}}
+si SWD
+speed {{speed}}
+connect
+loadbin C:\Temp\{{firmware_name}} {{flash_base}}
+r
+g
+exit
+// {{firmware_name}} = 拷到 C:\Temp 的固件文件名；{{flash_base}} = FLASH ORIGIN（零基址填 0x0）
+// 烧 .hex 时把上面 loadbin 行换成：loadfile C:\Temp\{{firmware_name}}（hex 自带地址，无需基址）
+// 擦除：loadbin/loadfile 会按需擦除被镜像覆盖的扇区，无需 erase 行。
+// 整片擦除（需要空片时）在 connect 之后加一行 erase——部分板卡整片擦除会 RAMCode 超时（HC32L190 实测）。

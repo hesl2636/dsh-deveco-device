@@ -1,0 +1,39 @@
+# import_kernel — SDK 导入节点契约
+# 对应文档: references/kernel_porting/import_kernel.md "## 怎么校验"
+# 调用方式: --task import_kernel
+#
+# 契约只放两类东西：
+#   ① 路径能由 vars 拼出来的存在性断言（快、无依赖、便于早期失败）
+#   ② 调本节点的语义检查脚本
+# 其余语义一律进 scripts/import_kernel_check.sh（检查按步骤分组 IK<步骤>-<序号>）。
+#
+# 本节点：SDK 落盘层数因厂商而异，没有可写死的确定路径 → ① 为空，只调脚本。
+#
+# ⚠ 调用方必须在 --vars 里带 `glue`（步骤 3a 查出的胶水层文件名，不含 .h）——它是节点
+#   运行中才发现的中间产出，dispatch 不会自动注入；未传时该项降级为 ⚠（不报 ✗）：
+#     --vars '{"vendor":"…","chip":"…","board":"…","glue":"sdk_config"}'
+#
+# 单独复跑（调试用；正常只需跑本契约）：
+#   bash .opencode/skills/oh-chipadapt-l0/scripts/import_kernel_check.sh \
+#     --vendor {{vendor}} --chip {{chip}} --board {{board}} --glue {{glue}}
+name: import_kernel
+apply_to: import_kernel
+description: SDK 导入节点静态校验（复制层数 / 编译集 / include 链 / 胶水层 / -T 归属）
+
+post:
+  # 底座改动范围：kernel/liteos_m 仅限 cortex-m 补 porting（四件套 + arch/arm/BUILD.gn 挂接 + m0 gate 名单）。
+  # riscv32 SDK-first 应零改动——任何越界 kernel/liteos_m 变更即拦截（含 ?? 未跟踪新增文件，untracked=true 全扫）。
+  - name: 底座改动范围（kernel/liteos_m 白名单外改动）
+    type: changed_files_within
+    paths: ["kernel/liteos_m"]
+    untracked: true
+    allow:
+      - '^kernel/liteos_m/arch/arm/[^/]+/gcc/.*$'
+      - '^kernel/liteos_m/arch/arm/BUILD\.gn$'
+      - '^kernel/liteos_m/arch/arm/Kconfig$'
+      - '^kernel/liteos_m/arch/BUILD\.gn$'
+    severity: critical
+  - name: 语义检查脚本（IK1~IK6 + 跨步骤）
+    type: command_succeeds
+    command: bash .opencode/skills/oh-chipadapt-l0/scripts/import_kernel_check.sh --vendor {{vendor}} --chip {{chip}} --board {{board}} --glue {{glue}}
+    severity: critical

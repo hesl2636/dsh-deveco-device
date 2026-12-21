@@ -1,0 +1,30 @@
+{
+  "type": "task-template",
+  "name": "chip-adapt-l0",
+  "skill": "oh-chipadapt-l0",
+  "description": "OpenHarmony L0 (LiteOS-M) 芯片全流程适配模板。适用于 MCU 类芯片（Cortex-M0/M3/M4/M33），内存 <1MB，无 MMU。参考 nrf52832 实现。",
+  "applicable_when": "任务包含'适配'且系统层级为 L0（mini/liteos_m），需要从环境检查到内核启动的全流程",
+  "system_level": ["L0"],
+  "scenarios": ["适配", "芯片", "芯片适配", "全流程适配", "移植", "bring up", "liteos_m", "mcu", "cortex-m", "risc-v", "rv32"],
+  "nodes": [
+    { "id": "CE1", "name": "环境检查", "task": "check_environment", "executor": "conductor-direct", "priority": "blocker", "eta": 60, "risk": "L0", "params": { "toolchain": "{{toolchain}}" }, "phase": "chip-adapt" },
+    { "id": "CP1", "name": "工程创建", "task": "create_project", "executor": "conductor-direct", "priority": "high", "eta": 600, "risk": "L1", "params": { "soc": "{{chip}}", "board": "{{board_name}}", "product": "{{product_name}}", "kernel_type": "liteos_m" }, "phase": "chip-adapt" },
+    { "id": "SA", "name": "SDK分析", "task": "sdk_analysis", "executor": "code-agent", "priority": "high", "eta": 900, "risk": "L1", "params": { "chip_sdk_source": "{{chip_sdk_source}}" }, "phase": "chip-adapt" },
+    { "id": "IK", "name": "内核导入(liteos_m)", "task": "import_kernel", "executor": "code-agent", "priority": "high", "eta": 1200, "risk": "L1", "params": { "kernel_type": "liteos_m", "arch": "{{arch}}" }, "phase": "chip-adapt" },
+    { "id": "GLS", "name": "链接脚本生成", "task": "generate_linker_script", "executor": "code-agent", "priority": "high", "eta": 600, "risk": "L1", "params": { "flash_size": "{{flash_size}}", "ram_size": "{{ram_size}}" }, "phase": "chip-adapt" },
+    { "id": "GIV", "name": "中断向量生成", "task": "generate_interrupt_vector", "executor": "code-agent", "priority": "high", "eta": 600, "risk": "L1", "params": { "arch": "{{arch}}" }, "phase": "chip-adapt" },
+    { "id": "GKI", "name": "内核初始化", "task": "generate_kernel_init", "executor": "code-agent", "priority": "high", "eta": 900, "risk": "L1", "params": { "mode": "SystemInitTask", "stack_size": 4096 }, "phase": "chip-adapt" },
+    { "id": "VC", "name": "编译验证", "task": "validate_compile", "executor": "conductor-direct", "priority": "blocker", "eta": 120, "risk": "L0", "params": {}, "phase": "chip-adapt" },
+    { "id": "VF", "name": "烧录验证", "task": "validate_flash", "executor": "conductor-direct", "priority": "blocker", "eta": 600, "risk": "L3", "retryable": true, "rollbackable": true, "params": { "flash_method": "{{flash_method}}" }, "resources": [ { "kind": "board", "id": "default", "exclusive": true } ], "phase": "chip-adapt" }
+  ],
+  "edges": [
+    { "from": "CE1", "to": "CP1", "type": "hard" },
+    { "from": "CP1", "to": "SA", "type": "hard" },
+    { "from": "SA", "to": "IK", "type": "hard" },
+    { "from": "IK", "to": "GLS", "type": "hard" },
+    { "from": "GLS", "to": "GIV", "type": "hard" },
+    { "from": "GIV", "to": "GKI", "type": "hard" },
+    { "from": "GKI", "to": "VC", "type": "hard" },
+    { "from": "VC", "to": "VF", "type": "hard" }
+  ]
+}

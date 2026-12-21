@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DevEco Device（OpenHarmony 驱动迁移与南向开发）",
+    "description": "面向 OpenHarmony L1-AI-Adapter 的 23 步驱动迁移流水线（/hm2b-run drvport）、L0 芯片适配、XTS 验证、JLink/串口调测与 Keil MDK 工程转换 DSH 原生插件。",
+    "detail": "README.md"
+  }
+}

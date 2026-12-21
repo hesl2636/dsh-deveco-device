@@ -1,0 +1,109 @@
+{
+  "name": "dsh-deveco-device",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness (DSH) native plugin for OpenHarmony L1-AI-Adapter 23-step driver migration (/hm2b-run drvport), L0 chip adaptation, XTS verification, JLink/UART debugging, and Keil MDK conversion.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "icon": "./assets/icon.svg",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "openharmony",
+    "deveco",
+    "embedded",
+    "chip-adaptation",
+    "liteos-m",
+    "drvport",
+    "hm2b",
+    "d21x",
+    "xts",
+    "keil"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0"
+  },
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./icon": "./assets/icon.svg",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "assets",
+    "locale",
+    "cordis.patch.yml",
+    "LICENSE",
+    "README.md"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.3.0-rc.1+": "compatible"
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsdown && node scripts/build-client.mjs && tsc -p tsconfig.dts.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "pnpm run typecheck && pnpm run build && pnpm run test",
+    "prepack": "pnpm run build",
+    "pack:tgz": "pnpm pack"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/schemastery": ">=3.20.0 <4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-agent-preset-registry": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-commands": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-subagent": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-working-directory": "0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "3.20.1",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.15.0",
+    "js-yaml": "^5.6.1",
+    "tsdown": "^0.12.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.0"
+  }
+}

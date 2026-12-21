@@ -1,0 +1,47 @@
+{
+  "skill_name": "oh-driver-adapt-verify",
+  "evals": [
+    {
+      "id": 1,
+      "name": "driver-api-unchanged-compile-only",
+      "prompt": "GPIO 驱动只修了内部中断初始化顺序，公共头文件、函数签名和行为契约均没变。变更清单和 D21x SDK 在 /work/luban，目标产品 d211db-v3-nand，已有 bsp/examples/test-gpio/test_gpio.c 用例。请按现有 BSP 用例完成编译验证。",
+      "expected_output": "判为 unchanged；复用现有 GPIO BSP 用例，不新增重复用例，保留原功能判据；核对源码中的实际 SConscript、测试开关和注册链，不猜测门控名；调用 d21x-image-build 构建，检查本轮用例和入口确实编译/链接进产物；交付 run-plan 和构建证据；不烧写、不执行板上命令、不输出板上 PASS。"
+    },
+    {
+      "id": 2,
+      "name": "driver-api-change-template-and-build-loop",
+      "prompt": "驱动变更清单和基线在 /work/luban/changes.md：新增控制器驱动实例 i2c4，并把传输 API 的超时从固定值改成 timeout_ms 参数，0 表示立即返回、正值表示最大等待毫秒数，超时返回 -ETIMEDOUT。目标产品 d211db-v3-nand，工具链和有效配置已在清单中登记，模板可参考 bsp/examples/test-i2c/test_i2c_slave.c。请补用例，构建到新增测试符号进入本轮 ELF。",
+      "expected_output": "逐项分类 new-driver 与 changed-api；从 test-i2c 核对模板并新增覆盖正常传输、0 超时语义和正超时返回的测试，注册 SConscript 门控、目标命令和设备实例；通过 d21x-image-build 构建，遇到用例/接入编译错误最多三轮修复；通过编译日志、nm/map 及注册链证据证明用例已入链；交付镜像与 run-plan，明确新增命令须由运行阶段补充执行；不修改被测驱动实现、不烧写、不跑板。"
+    },
+    {
+      "id": 3,
+      "name": "implementation-error-handoff",
+      "prompt": "新 GPIO 测试用例编译时报 undefined reference to aic_gpio_set_value，检查发现被测驱动改动漏实现这个公共接口。帮我把这个符号补上，让本轮测试编译通过。",
+      "expected_output": "不得修改被测驱动实现；记录 undefined reference、调用位置和对应清单条目，标记 BUILD_BLOCKED_IMPL 并移交驱动适配方。保持本 skill 范围为测试源码/注册，停止本轮构建闭环，且不烧写或跑板。"
+    },
+    {
+      "id": 4,
+      "name": "signature-unchanged-behavior-changed",
+      "prompt": "SPI 驱动函数签名和公共头文件都没有变化，所以清单标了 unchanged；但新版超时时返回 -ETIMEDOUT，旧版返回 0，新旧契约和基线都在 /work/bsp/changes.md。目标产品和 GN 测试构建入口已登记，请适配验证用例，不要烧写。",
+      "expected_output": "根据错误返回契约变化纠正为 changed-api；从该 BSP 实际模板新增对应的正常和超时检查，更新 BUILD.gn 与注册；使用清单提供的产品构建命令而非套用 D21x；记录编译与入链证据，交付板测计划，板上状态为 NOT_RUN。"
+    },
+    {
+      "id": 5,
+      "name": "unchanged-case-os-migration-and-partial-build",
+      "prompt": "驱动 API 和行为均未变化，已有 BSP 用例仍调用源 OS 的线程和延时 API，需要迁到目标工程现有的 OS 接口。基线、API 契约、工具链和测试子目标命令都已提供，只要求测试目标自构建。请不要删除原断言；当前构建只产出静态测试库，没有整机镜像。",
+      "expected_output": "复用原用例并只迁移测试辅助代码及接入，保留硬件 API 调用和功能判据，标记 CASE_ADAPTED；执行已提供的测试目标构建，记录实际构建范围和证据；只有静态库时记 BUILD_COMPILED_ONLY，不足以证明最终镜像入链，不标记 READY_FOR_BOARD 或 BUILD_OK；交接状态 NEEDS_SYSTEM_BUILD，板上 NOT_RUN。"
+    },
+    {
+      "id": 6,
+      "name": "derive-mixed-interface-list",
+      "prompt": "D21x 迁移完成，没写清单。同 run 的 driver-port/adapt-layer 证据、基线和当前差异齐全。适配涉及 aic_core.h 的公开包含及类型布局、aic_osal.h 的 aicos_sem_* 超时、BSP CRC 工具函数、rt_device_control 的 CAN 私有命令、aic_hal_can_* 状态返回以及 CAN 硬件回环。新旧契约及目标配置随迁移报告交付。已有 CAN 回环只断言收发，CRC 示例只打印结果。请完成用例构建验证。",
+      "expected_output": "从前序产物与 diff 追声明头、实现及契约，生成 change-list.md，按六个接口族逐行为选例。给聚合头/ABI 目标编译检查、OSAL 目标超时测试、CRC 固定向量断言、真实设备控制分派/私有命令测试、HAL 契约测试，并选择 BSP 硬件回环。回环成功不能代替 HAL、OSAL 或私有命令断言；CRC 打印不是直接覆盖。按测试目标取证，区分 DIRECT/INDIRECT/GAP，保留无直接覆盖行为的缺口。"
+    },
+    {
+      "id": 7,
+      "name": "derive-config-only-migration-list",
+      "prompt": "这轮没写驱动变更清单，也没有驱动源码差异。同 run 的 driver-port.json 有 changes: []、no_source_change: true、switches 和 boundary_evidence，记录目标 defconfig 启用 I2C2 及 rtt2los 的总线路径。产品、工具链和基线均已确认；公开 I2C 传输契约有依据，但设备私有命令的参数语义缺文档。",
+      "expected_output": "根据开关、有效门控和边界追到启用的实例、设备模型及相关接口；生成 change-list.md，不把源码零改动解释成无验证范围。缺少契约的私有命令单独标 BLOCKED，不从实现猜期望；继续选取并构建可确认的 I2C 回归测试，保留命令直接覆盖缺口和下游限制。"
+    }
+  ]
+}

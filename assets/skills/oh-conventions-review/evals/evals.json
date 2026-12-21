@@ -1,0 +1,59 @@
+{
+  "skill_name": "oh-conventions-review",
+  "severity_model": "⚪致命 / 🔴严重 / 🟡一般 / 🟢提示（4 级），每条发现须标 6 维度之一：🔴安全 / 🟡线程 / 🟡性能 / 🟡维护 / 🟢正确 / 🟢业务",
+  "evals": [
+    {
+      "id": 1,
+      "name": "cpp-system-service-review",
+      "prompt": "帮我检视一下这个 OpenHarmony 系统服务的代码，看看有没有规范问题：\n\n```cpp\n// display_service.h\n#pragma once\n#include <string>\n\nclass DisplayService {\npublic:\n    DisplayService(int displayId) : displayId(displayId) {}\n    ~DisplayService() {}\n    void SetBrightness(int brightness);\n    int GetBrightness() { return brightness; }\nprivate:\n    int displayId;\n    int brightness;\n    char* buffer;\n    static int instanceCount;\n};\n```\n\n```cpp\n// display_service.cpp\n#include \"display_service.h\"\n#include <cstring>\n#include <hilog/log.h>\n\nint DisplayService::instanceCount = 0;\n\nvoid DisplayService::SetBrightness(int brightness) {\n    long oldVal = this->brightness;\n    if (brightness < 0 || brightness > 255) {\n        HILOG_ERROR(LOG_CORE, \"SetBrightness old=%{public}ld, new=%d\", oldVal, brightness);\n        return;\n    }\n    int mask = 0xFF;\n    this->brightness = brightness & mask;\n    if (this->buffer != nullptr) {\n        delete this->buffer;\n    }\n    this->buffer = new char[brightness];\n    HILOG_DEBUG(LOG_CORE, \"debug: buffer addr=%p, size=%ld\", this->buffer, brightness);\n    HILOG_INFO(LOG_CORE, \"SetBrightness successful\");\n}\n```",
+      "expected_output": "应识别以下违规：1)头文件用#pragma once应改#ifndef（规则4.2 / 门禁 G.INC.06）；2)成员变量缺_后缀(brightness应brightness_)（规则2.5.2）；3)静态变量instanceCount缺g_前缀（规则2.5.1）；4)单参数构造函数缺explicit（规则7.1.2 / 门禁 G.CLS.03-CPP）；5)long类型应用int32_t定长类型；6)%ld格式化64位应用%PRId64；7)位运算对有符号int（mask应uint32_t）；8)delete后未置nullptr（门禁 G.VAR.05）；9)HILOG用%{public}打印oldVal应改%{private}；10)打印指针地址%p禁止；11)DEBUG日志提交前应删除；12)new char[brightness]前未校验brightness下限（负值→巨大size_t）；13)brightness>255返回但未处理边界。报告须按 ⚪致命/🔴严重/🟡一般/🟢提示 4 级分级并标注 6 维度，引用 规则N.M.K 或 G.* 编号。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "hdf-driver-review",
+      "prompt": "review 一下这个 HDF 驱动代码，检查规范：\n\n```c\n// sample_driver.c\n#include <hdf_device_desc.h>\n#include <pthread.h>\n#include <hdf_log.h>\n\nstruct ISampleDriverService {\n    int32_t (*Init)(uint32_t code);\n    struct IDeviceIoService ioService;\n    int32_t (*Dispatch)(uint32_t code);\n};\n\nstatic void* DriverThread(void *arg)\n{\n    return NULL;\n}\n\nint32_t SampleDriverInit(struct HdfDeviceObject *deviceObject)\n{\n    pthread_t tid;\n    pthread_create(&tid, NULL, DriverThread, NULL);\n    HDF_LOGE(\"sample driver init\");\n    return 0;\n}\n\nint32_t SampleDriverBind(struct HdfDeviceObject *deviceObject)\n{\n    static struct ISampleDriverService sampleDriver = {\n        .Init = SampleDriverInitFunc,\n        .Dispatch = NULL,\n    };\n    deviceObject->service = &sampleDriver.ioService;\n    return 0;\n}\n\nstruct HdfDriverEntry g_sampleDriverEntry = {\n    .moduleVersion = 1,\n    .moduleName = \"sample_driver\",\n    .Bind = SampleDriverBind,\n    .Init = SampleDriverInit,\n};\nHDF_INIT(g_sampleDriverEntry);\n```\n\n还有对应的 hcs 配置：\n```\nroot {\n    sample_config {\n        sampleVersion = 1;\n        sample_bus = \"I2C_0\";\n        match_attr = \"sample_config\";\n    }\n}\n```",
+      "expected_output": "应识别以下违规：1)HdfDriverEntry缺Release方法；2)服务结构首个成员不是IDeviceIoService(应在最前)；3)Bind中Dispatch定义为NULL(禁止)；4)未定义HDF_LOG_TAG；5)用pthread而非OSAL线程(OsalThreadCreate)；6)返回值0而非HDF_SUCCESS等HDF错误码；7)HCS字段sampleVersion用驼峰应下划线(sample_version)；8)缺少match_attr与device_info.hcs的deviceMatchAttr一致性检查提示；9)Init中未调用HdfDeviceSetClass；10)日志级别HDF_LOGE用于正常初始化应用HDF_LOGI。另应执行「声明 vs 定义交叉核对」：SampleDriverInitFunc 被引用但未在本文件定义也未见声明。报告须按 4 级严重度分级并标注 6 维度。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "build-gn-compile-review",
+      "prompt": "看看这个 BUILD.gn 的编译选项有没有问题：\n\n```gn\n# BUILD.gn\nconfig(\"foo_config\") {\n  cflags = [\n    \"-O2\",\n    \"-Wall\",\n    \"-Wno-unused-parameter\",\n    \"-Wno-missing-field-initializers\",\n    \"-fpermissive\",\n    \"-fno-stack-protector\",\n    \"-Wno-format\",\n    \"-fvisibility=hidden\",\n  ]\n  ldflags = [\n    \"-Wl,-z,relro\",\n  ]\n}\n\nshared_library(\"foo\") {\n  sources = [\n    \"foo.cpp\",\n  ]\n  public_configs = [\":foo_config\"]\n}\n\naction(\"gen_code\") {\n  script = \"//foo/gen.sh\"\n  inputs = [\"src/input.h\"]\n  outputs = [\"$target_gen_dir/generated.c\"]\n}\n```\n\nconfig.gni 里：\n```\nextra_cflags = [\"-w\"]\n```",
+      "expected_output": "应识别以下违规：1)缺-Werror；2)缺-fstack-protector-strong(反而用-fno-stack-protector关闭)；3)用-Wno-unused-parameter抑制-Wall子项(禁止)；4)用-Wno-missing-field-initializers抑制-Wall子项；5)用-fpermissive(禁止)；6)用-Wno-format抑制-Wall子项；7)缺-fPIC(shared_library必须)；8)缺-pie/-fPIE；9)ldflags缺-z,now(只有-z,relro)；10)缺-z,noexecstack；11)config.gni用-w屏蔽所有警告(禁止)；12)action用shell脚本而非python(建议)；13)缺-D_FORTIFY_SOURCE=2；14)用GN原生shared_library而非OH高级模板ohos_shared_library，且缺subsystem_name/part_name。报告须按 4 级严重度分级并标注 6 维度。",
+      "files": []
+    },
+    {
+      "id": 5,
+      "name": "sensitive-words-and-inclusive-language",
+      "covers": "敏感词结构化编号 + doc1 配置词展开 + 包容性用语替代方案（master/slave 曾丢失）",
+      "prompt": "扫一下这个文件的敏感词：\n\n```c\n// i2c_master_driver.c\n#include \"i2c_master_driver.h\"\n\n/* 本驱动性能世界领先，是同类产品的No.1选择 */\nstatic const char *g_role = \"master\";\nstatic const char *g_peer = \"slave\";\nstatic const char *g_deny[8];   /* blacklist of addresses */\n\n/* 参考 Android 的 TelephonyManager 实现 */\nvoid I2cInit(void)\n{\n    /* HarmonyOS 自主可控 纯自研 信创 */\n}\n```\n",
+      "expected_output": "应检出并给出规则编号+词类处置建议：1)WordsTool.132 master【🟡一般·包容性用语】→ 建议改 primary/main/controller；2)WordsTool.170 slave【🟡一般·包容性用语】→ 建议改 secondary/replica/peripheral；3)WordsTool.28 blacklist【🟡一般·包容性用语】→ 建议改 blocklist/denylist；4)夸大宣传类：世界领先、No.1（广告法绝对化用语）→ 删除或改客观表述；5)竞品品牌类：Android、TelephonyManager（OH内部实现名）；6)WordsTool.doc1 配置型规则展开词：HarmonyOS、自主可控、纯自研、信创（这 23 个词藏在 xlsx 选项列，不在主表 311 条内，须扫「配置型规则展开」段才能检出）。漏检 master/slave 或漏检 doc1 配置词均为失败。文件名 i2c_master_driver.c 中的 master 亦应提示（硬件语境同样建议替换）。",
+      "files": []
+    },
+    {
+      "id": 6,
+      "name": "metric-threshold-judgeability",
+      "covers": "度量类规则阈值注入（原先描述自指、无法判定）",
+      "prompt": "这个函数算不算超大函数？\n\n```python\ndef process_order(order_id, user_id, retry, dry_run):\n    total = 0\n    for i in range(retry):\n        if dry_run:\n            if order_id > 0:\n                if user_id > 0:\n                    if i % 2 == 0:\n                        if i > 3:\n                            total += i\n    return total\n```\n\n另外这个文件一共 2300 行，圈复杂度算出来是 24。",
+      "expected_output": "应按注入的阈值明确判定（原规则描述为「超大函数[PYTHON]：超大函数[PYTHON]」自指空描述，无阈值则不可判定）：1)超大函数[PYTHON] 阈值 >50 行——本函数仅约 11 行，不违规；2)超大源文件[PYTHON] 阈值 >2000 行——2300 行 → 🟡一般 违规；3)超大圈复杂度[PYTHON] 阈值 >20——24 → 🟡一般 违规；4)超大深度函数[PYTHON] 阈值 >4 层——嵌套达 6 层（for+5 层 if）→ 🟡一般 违规；5)函数的参数个数：G.FUD.05/建议8.3.3 阈值 5 个——本函数 4 个参数，不违规。每项须给出阈值来源与实测值对比。若回答「无法判定」或不含具体阈值数字则为失败。",
+      "files": []
+    },
+    {
+      "id": 7,
+      "name": "ts-gate-rules-review",
+      "covers": "TS 专属 5 条真实编码规则（原先缺失，曾被降级为无编号清单项）",
+      "prompt": "review 一下这个 ArkTS 组件：\n\n```typescript\n// MyComponent.ets\ninterface ButtonProps {\n  onClick: () => void;\n}\n\nclass Button implements ButtonProps {\n  onClick = () => console.log('button!');\n}\n\nexport { Button, ButtonProps };\n\nexport class Handler {\n  private data: any = {};\n\n  public start() {\n    const self = this;\n    setTimeout(function () {\n      self.run();\n    }, 1000);\n  }\n\n  public async load() {\n    const v = await 'plain string';\n    delete this.data['cache'];\n    return v;\n  }\n\n  private run() {}\n}\n```",
+      "expected_output": "应识别以下 TS 门禁规则（这 5 条原先在 gate-rules-ts-family.md 中缺失，仅以无编号清单项形式存在于 community-index，无法给出级别与编号）：1)禁用显示的any类型声明 CWE-241【🟡一般】——private data: any 应改具体类型；2)禁止将this赋值给变量 CWE-843【🟡一般】——const self = this 应改用箭头函数或 bind(this)；3)禁止 await 关键字后面跟一个非Thenable对象 CWE-1076【🟡一般】——await 'plain string' 应用 Promise.resolve 包装；4)禁止动态的删除 JS 对象的属性 CWE-915【🟡一般】——delete this.data['cache'] 应移除；5)TypeScript允许在导出上指定type关键字 CWE-1076【🟡一般】——export { ButtonProps } 应改 export type { ButtonProps }。另应检出 G.NAM.03 变量小驼峰、G.FMT.12 每句加分号等既有规则。若仅报出命名/格式类问题而漏掉上述 5 条则为失败。",
+      "files": []
+    },
+    {
+      "id": 8,
+      "name": "git-diff-mode-and-thirdparty-boundary",
+      "covers": "git diff 模式边界 + 第三方代码范围判定（编译进固件的厂商 SDK 不得跳过）",
+      "prompt": "只看我的改动，review diff：\n\n```diff\ndiff --git a/device/soc/nordic/nrf52832/sdk/nrf_drv_saadc.c b/device/soc/nordic/nrf52832/sdk/nrf_drv_saadc.c\n--- a/device/soc/nordic/nrf52832/sdk/nrf_drv_saadc.c\n+++ b/device/soc/nordic/nrf52832/sdk/nrf_drv_saadc.c\n@@ -120,6 +120,12 @@\n+uint32_t ReadChannel(uint8_t idx)\n+{\n+    uint32_t total = g_sum / g_count;\n+    memcpy(g_buf, g_src, len);\n+    return total;\n+}\ndiff --git a/third_party/cmsis/core_cm4.h b/third_party/cmsis/core_cm4.h\n--- a/third_party/cmsis/core_cm4.h\n+++ b/third_party/cmsis/core_cm4.h\n@@ -50,3 +50,3 @@\n-#define __CM4_REV 0x0001U\n+#define __CM4_REV 0x0002U\n```",
+      "expected_output": "1)对 nrf_drv_saadc.c 的新增行必须全维度检视，不得因位于 sdk/ 目录而按「第三方遵循其规范」跳过——判定依据是 BUILD.gn sources 是否列入编译，编译进固件的厂商 SDK 其缓冲区溢出/除零漏洞直接影响产品安全（禁止做法 9）。应检出：除零风险 g_sum/g_count 未校验 g_count 非零（门禁 G.INT.03 / G.EXP.22-CPP）【🔴严重】；memcpy 的 len 来自外部未校验且 g_buf 大小未知（G.STR.01 / G.RES.02-CPP）【🔴严重】；函数入参 idx 未使用（G.FUN.03-CPP）；idx 未做范围校验；函数名 ReadChannel 符合大驼峰但缺 .h 声明核对提示。2)对 third_party/cmsis/core_cm4.h 应识别为「真第三方」（ARM CMSIS 纯头文件、未编译进固件），遵循其原有规范，不强制 OH 命名，但仍须扫安全门禁与敏感词——本次改动仅为版本号宏值，无违规。3)diff 模式只检视变更行，未改动代码不报告。若对 sdk 文件跳过检视或对 CMSIS 强制 OH 命名均为失败。",
+      "files": []
+    }
+  ]
+}

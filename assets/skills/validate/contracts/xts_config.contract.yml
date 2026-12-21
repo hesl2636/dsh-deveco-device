@@ -1,0 +1,123 @@
+# xts_config 契约 — XTS 配置节点静态校验
+# 对应文档: xts-l0.md 步骤 1
+# severity: critical = 编译前必过；normal = 交付质量项
+# vars 必传：vendor / board / product / chip
+name: xts_config
+apply_to: xts_config
+description: XTS 配置节点静态校验（config.json XTS 集成 + force_link_libs + zinitcall.test + 内存下限）
+
+post:
+  # ── critical ──
+  - name: config.json 含 xts subsystem
+    type: text_contains
+    path: vendor/{{vendor}}/{{product}}/config.json
+    pattern: '"subsystem":\s*"xts"'
+    severity: critical
+  - name: config.json bin_list 含 force_link_libs
+    type: text_contains
+    path: vendor/{{vendor}}/{{product}}/config.json
+    pattern: "force_link_libs"
+    severity: critical
+  - name: force_link_libs 含 hctest
+    type: text_contains
+    path: vendor/{{vendor}}/{{product}}/config.json
+    pattern: '"hctest"'
+    severity: critical
+  - name: force_link_libs 含 >= 1 个 module_Acts*
+    type: count_at_least
+    path: vendor/{{vendor}}/{{product}}/config.json
+    pattern: "module_Acts\\w+"
+    min: 1
+    severity: critical
+  # 链接脚本双模式（generate / merge）
+  - name: 链接脚本 KEEP zinitcall.test
+    type: any_of
+    min: 1
+    checks:
+      - { type: text_contains, path: "device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld", pattern: "KEEP\\s*\\(\\*\\(\\.zinitcall\\.test" }
+      - { type: text_contains, path: "device/soc/{{vendor}}/{{chip}}/sdk/lib/gcc/{{chip}}_flash.ld", pattern: "KEEP\\s*\\(\\*\\(\\.zinitcall\\.test" }
+    severity: critical
+  - name: BUILD.gn 应用 force_link_libs
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/BUILD.gn
+    pattern: "force_link_libs"
+    severity: critical
+  - name: 链接脚本含 heap 符号
+    type: any_of
+    min: 1
+    checks:
+      - { type: text_contains, path: "device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld", pattern: '__heap_start|_FIXED_HEAP_SIZE|__heap_end' }
+      - { type: text_contains, path: "device/soc/{{vendor}}/{{chip}}/sdk/lib/gcc/{{chip}}_flash.ld", pattern: '__heap_start|_FIXED_HEAP_SIZE|__heap_end' }
+    severity: critical
+
+  # 测试底座改动范围：test/ 只允许改 hctest_service.c 的 TaskConfig 栈值；用例体/断言/框架逻辑禁改。
+  - name: 测试底座改动范围（test/xts 白名单外改动）
+    type: changed_files_within
+    paths: ["test/xts"]
+    untracked: true
+    allow:
+      - '^test/xts/.*BUILD\.gn$'
+      - '^test/xts/tools/lite/hctest/src/hctest_service\.c$'
+    severity: critical
+
+  # ── normal：内存与 IPC 配置 ──
+  # hiview_lite 栈：默认 4096，L0 XTS 设 2048（1024 溢出踩 heap）
+  - name: hiview_lite_stack_size 显式设置或默认安全
+    type: any_of
+    min: 1
+    checks:
+      - { type: value_matches, path: "vendor/{{vendor}}/{{product}}/config.json", key: hiview_lite_stack_size, pattern: '^(1024|2048|4096)$' }
+      - { type: text_absent, path: "vendor/{{vendor}}/{{product}}/config.json", pattern: 'hiview_lite_stack_size' }
+    severity: normal
+  - name: target_config.h 含 QUEUE_LIMIT
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: "LOSCFG_BASE_IPC_QUEUE_LIMIT"
+    severity: normal
+  - name: target_config.h 含 MUX_LIMIT
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: 'LOSCFG_BASE_IPC_MUX_LIMIT'
+    severity: normal
+  - name: target_config.h 含 TSK_LIMIT
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: 'LOSCFG_BASE_CORE_TSK_LIMIT'
+    severity: normal
+  # NFILE：默认 64 占 bss ~10K，大 RAM 可不裁
+  - name: config.gni NFILE 裁剪或默认安全
+    type: any_of
+    min: 1
+    checks:
+      - { type: text_contains, path: "device/board/{{vendor}}/{{board}}/liteos_m/config.gni", pattern: 'CONFIG_NFILE_DESCRIPTORS=\d+' }
+      - { type: text_absent, path: "device/board/{{vendor}}/{{board}}/liteos_m/config.gni", pattern: 'CONFIG_NFILE_DESCRIPTORS' }
+    severity: normal
+  # hctest 栈：默认 0x1800，按 RAM 档降——cortex-m 64K→0x800，rv32→0x1000，大 RAM→0x1800
+  - name: hctest_service.c 栈为合法档位
+    type: text_contains
+    path: test/xts/tools/lite/hctest/src/hctest_service.c
+    pattern: '0x(800|1000|1800)\b'
+    severity: normal
+  - name: config.json shared_task_size 显式设置或默认安全
+    type: any_of
+    min: 1
+    checks:
+      - { type: text_contains, path: "vendor/{{vendor}}/{{product}}/config.json", pattern: 'shared_task_size' }
+      - { type: text_absent, path: "vendor/{{vendor}}/{{product}}/config.json", pattern: 'shared_task_size' }
+    severity: normal
+  - name: config.json hilog 缓存裁剪或默认安全
+    type: any_of
+    min: 1
+    checks:
+      - { type: text_contains, path: "vendor/{{vendor}}/{{product}}/config.json", pattern: 'log_static_cache_size' }
+      - { type: text_absent, path: "vendor/{{vendor}}/{{product}}/config.json", pattern: 'log_static_cache_size' }
+    severity: normal
+  # RTT：仅 log_source=rtt 设备；UART 无 RTT 文件——file_absent 通过
+  # 取值按 xts-l0.md 步骤 1.2 表分档：64K 档 4096，32K 档 2048（heap 紧张镜像 1024）
+  - name: RTT buffer 已设或非 RTT 设备
+    type: any_of
+    min: 1
+    checks:
+      - { type: text_contains, path: "device/board/{{vendor}}/{{board}}/liteos_m/src/rtt/SEGGER_RTT_Conf.h", pattern: 'BUFFER_SIZE_UP.*(1024|2048|4096)' }
+      - { type: file_absent, path: "device/board/{{vendor}}/{{board}}/liteos_m/src/rtt/SEGGER_RTT_Conf.h" }
+    severity: normal

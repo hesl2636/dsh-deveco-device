@@ -1,0 +1,292 @@
+# =============================================================================
+# arch profile: arm9 —— ARM9 / ARMv5TE（ARM968E-S、ARM926 等，L0 轻量系统）
+#
+# 定位/维护/读取规则见同目录 README.md。约定：
+#   · 静态、版本化，随本仓走 code review；禁止运行时生成
+#   · 只写架构级不变量；芯片级事实归 sdk_analysis_<chip>.yml
+#   · 带载荷的值一律附 `# 证据:`（file:line，相对 OH 树根）
+#   · grep 友好：标量单行、列表用块序列；热路径禁止 python-yaml（读取走 scripts/arch_profile.sh）
+#   · schema 与 cortex-m.yml / riscv32.yml 完全同构（README 对齐三原则）；本架构没有的
+#     概念一律显式 null/空集 + 注释，不删键
+#
+# 状态：新增 profile —— 由 bk7238（Beken ARM968E-S）bring-up 实测沉淀，已通过
+#       `bash scripts/arch_profile.sh --check`（顶层键集 + arch_source 子键对齐）。
+#       与 Cortex-M 的两处方向性差异：LOSCFG_ARCH_UNALIGNED_EXC=1、启动/中断依赖
+#       厂商向量表 + RAM 分发表（无 NVIC / 无 PendSV）。
+# =============================================================================
+schema_version: 1
+arch_family: arm9
+display_name: "ARM9 / ARMv5TE（ARM968E-S、ARM926 等）"
+
+# ── 匹配：TaskContext.arch / board_arch → 本 profile ───────────────────────
+match:
+  arch_prefixes:
+    - arm9                              # 覆盖 arm9 / arm968 / arm968e-s / arm926 / arm926ej-s（前缀即够）
+  arch_normalize:
+    arm968e-s: arm9                     # 核型号 → variants 键
+    arm968: arm9
+    arm926ej-s: arm9
+
+# ── 可行性（fail-closed 支持边界）──────────────────────────────────────────
+supported:
+  default: true
+  blocked_when: []                      # 无 FPU/MMU 依赖；musl 可用（须 -marm，见 toolchain.notes）
+
+# ── 工具链 ──────────────────────────────────────────────────────────────────
+toolchain:
+  prefix: arm-none-eabi-                # 默认值——工具链是芯片/SDK 属性，可覆盖；ARM 侧基本统一
+  probe_binary: arm-none-eabi-gcc
+  probe_candidates:
+    - arm-none-eabi-gcc
+  abi:
+    default: soft                       # ARM968E-S 无 VFP：只能软浮点
+    blocked:
+      - hard                            # 无 FPU，硬浮点链接失败/运行即 fault
+    note: "board_float_abi 必须 soft；musl optimized-routines 在 ARMv5TE 上不提供硬浮点路径"
+  arch_flags:
+    - -marm                             # C/汇编/链接三处一致；-mthumb 会让 musl optimized-routines 编译失败
+    - -mthumb-interwork                 # 与 SDK/预编译库的 Thumb 目标互操作（veneer）
+    - -march=armv5te
+    - -mlittle-endian
+    - -mcpu                             # BUILDCONFIG 按 board_cpu 注入 -mcpu=arm9；
+                                        # board_cflags 后置覆盖为实际核（-mcpu=arm968e-s）
+                                        # 证据: device/board/beken/bk7238/liteos_m/config.gni:10-12,33
+                                        # 证据: third_party/musl/porting/liteos_m/kernel/src/string/（ARM 内联汇编按 ARM 模式编译）
+  arch_flags_source: "config.gni 的 board_cflags / board_cxx_flags / board_asmflags / board_ld_flags"
+  defines:
+    - -D__LITEOS_M__
+  notes:
+    - "-marm 是硬约束：曾按 SDK application.mk 的 CFLAGS 把 C 改 -mthumb，musl optimized-routines 立即编译失败（ARM 模式内联汇编）；SDK 用 -mthumb 是因为它不编译 musl"
+
+# ── 板级配置 ────────────────────────────────────────────────────────────────
+board_config:
+  arch_dir: kernel/liteos_m/arch/arm    # 证据: kernel/liteos_m/arch/arm/arm9/gcc/
+  soc_arch: arm
+  target_cpu: arm
+  variants:
+    arm9:
+      board_cpu: arm9                   # 必须写 "arm9"：arch/BUILD.gn 白名单按此值选 arch 目录
+                                        # 证据: kernel/liteos_m/arch/BUILD.gn:38
+      board_arch: armv5te
+      select_kconfig: ARCH_ARM9
+      arch_subdir: arm9/gcc
+  variant_gaps:
+    - "board_cpu 只能是 \"arm9\"（arch/BUILD.gn:38 白名单），实际核型号由 board_cflags 的 -mcpu=arm968e-s 后置覆盖 BUILDCONFIG 由 board_cpu 生成的 -mcpu=arm9；把 board_cpu 写成 arm968e-s 会让 arch 选路落空（gn gen 失败）| 证据: device/board/beken/bk7238/liteos_m/config.gni:10-12,33"
+    - "主线 arm9 port 的 los_interrupt.c 面向『通用 ARM9 SoC』：INTC 基址写死 0x00802040 / 状态 0x0080204C；Beken 恰好同布局，其它 SoC 必须核对 INTC 寄存器基址，否则 HwiNumGet/HwiUnmask 读写错地址 | 证据: kernel/liteos_m/arch/arm/arm9/gcc/los_interrupt.c:48-50"
+    - "主线 arm9 port 不含启动代码：向量表/复位/异常入口由厂商汇编提供（boot_vectors.S + boot_handlers_*.S，.vectors/.boot 段），arch 目录只编译 dispatch/context/exc/interrupt/timer"
+    - "SDK 若自带 arm9 port（os/liteos_m/kernel/arch/arm/arm9/gcc，Hal* API），仅作参照：与主线内核 API 版本不同（Hal* vs Arch*），不可直接替换 | 证据: device/soc/beken/bk7238/sdk/os/liteos_m/kernel/arch/arm/arm9/gcc/los_interrupt.c:247（HalHwiCreate 直接转 intc_service_register）"
+  arch_source:
+    rule: "in-tree-first：内核 arch 用 OH 树 kernel/liteos_m/arch/arm/arm9/gcc；启动/向量/异常入口用 SDK 厂商汇编"
+    sdk_detect_glob: "**/os/liteos_m/kernel/arch/arm/arm9/gcc/"
+    sdk_usage: reference_only
+    sdk_board_cpu: null
+    sdk_arch_compile: null
+    when_missing: "树内无该变体时参照最相近 arch 补 porting（los_dispatch.S/los_exc.S/los_context.c/los_arch_context.h/los_timer.c/los_interrupt.c），并在 SoC BUILD.gn 显式列源文件"
+    note: "ARM9 无 NVIC/PendSV：异常与任务切换全部走 0x0 的 8 槽向量表 + SWI"
+
+# ── Kconfig 红线 ────────────────────────────────────────────────────────────
+kconfig:
+  required:
+    LOSCFG_USE_SYSTEM_DEFINED_INTERRUPT: 0   # 启动代码/厂商向量表管理异常入口，内核不接管
+                                             # 设 1 会与厂商 boot_handlers 的向量布局冲突
+                                             # 证据: kernel/liteos_m/arch/arm/arm9/gcc/los_interrupt.c:335（HalHwiInit 仅 ==1 时初始化 g_hwiForm）
+    LOSCFG_ARCH_UNALIGNED_EXC: 1             # 与 cortex-m 相反：ARMv5TE 无硬件非对齐 LDR；
+                                             # 该宏=1 让 musl memcmp 走字节比较路径，
+                                             # =0 时 memcmp 字比较在非对齐指针上 data abort
+                                             # 载体：target_config.h（C 侧 #define）+
+                                             # kernel_configs/*.config（=y）；不经 board_cflags -D
+                                             # （Kconfig depends on ARCH_ARM）
+                                             # 证据: kernel/liteos_m/arch/Kconfig:27
+                                             # 证据: third_party/musl/porting/liteos_m/kernel/src/string/memcmp.c:44
+                                             # 证据: device/board/beken/bk7238/liteos_m/include/target_config.h:105-106
+                                             # 证据: vendor/beken/bk7238/kernel_configs/debug.config:29
+  forbidden: []
+  tick_knob: LOSCFG_BASE_CORE_TICK_WTIMER=0  # 32 位厂商 reload 定时器，非 64 位 wtimer
+                                             # （与 cortex-m 同位：tick 位宽归 tick_knob，不进 required）
+  notes:
+    - "LOSCFG_PLATFORM_HWI=1 且 HWI_LIMIT 不小于实际 IRQ 数（IRQ 号按中断控制器 bit 编号）"
+    - "LOSCFG_SYS_EXTERNAL_HEAP=1 + LOSCFG_SYS_HEAP_ADDR/SIZE 指向链接脚本 __heap_start/__heap_end"
+    - "target_config.h 属内核头：改它必须 rm -rf out/<product> 全量重建（增量构建不追踪该头）"
+    - "LOSCFG_BASE_CORE_TSK_DEFAULT_STACK_SIZE 建议 0x800（ARM9 调用链较深）"
+
+# ── 启动（厂商向量表 + 厂商 boot_reset）─────────────────────────────────────
+startup:
+  model: hardware_vector_table         # 8 槽固定向量表（0x0），不是 Cortex-M 的 16 槽
+  generate_file: null                  # ARM9 不生成 startup_<chip>.S：厂商 boot_vectors.S/boot_handlers_*.S 原样编译
+  entry_symbol: boot_reset             # 链接偏移 0x40（.vectors 前 0x40 = 8 槽向量）
+  entry_section: .boot                 # .vectors 先放 8 槽向量，再放 *(*.boot)
+  steps:
+    - mask_irq_fiq                     # MRS/ORR/MSR CPSR，先关中断
+    - clear_bss                        # _sysboot_zi_init（_bss_start.._bss_end）
+    - setup_mode_stacks                # SYS/ABT/UND/IRQ/FIQ/SVC 六套栈（base/len 符号成对 + 颜色填充）
+    - vendor_flag                      # .org 0xc0 → 偏移 0x100 写厂商标志（bk7238: "BK7238"）
+                                       # 证据: device/soc/beken/bk7238/sdk/beken378/driver/entry/boot_handlers_liteos.S:224-226
+    - copy_data                        # _sysboot_copy_data_to_ram（_data_flash_begin → _data_ram_begin.._data_ram_end）
+    - copy_itcm                        # _sysboot_copy_code_to_itcm（可空；ITCM 段）
+    - clear_tcmbss                     # _sysboot_tcmbss_init（_tcmbss_start.._tcmbss_end）
+    - clear_regs
+  final_call: "B entry_main"
+  merge_action: "厂商 boot_vectors.S + boot_handlers_*.S 原样编译；entry_main 由 SDK 提供，OH 侧只加板级入口钩子"
+  fpu: null                            # ARM9/ARM968 无 FPU（无 CPACR、无 FPU 帧契约）
+  vector:
+    table_section: .vectors
+    first_word: "B boot_reset"         # 首槽是复位跳转指令，不是初始 SP
+    system_slots: 8                    # reset/undef/swi/pabort/dabort/reserved/irq/fiq = 8 槽 = 32B
+    slot_layout: "B reset；7 × LDR pc,[pc,#0x14]；0x20 起为 7 项字面量池；0x3C 处厂商 magic"
+    magic_word: "0xDEADBEEF"           # 偏移 0x3C；bootloader/打包器会校验
+    ram_dispatch_table: "0x400000"     # ARM9 特有：向量 handler 从 RAM 表取函数指针后 bx
+                                       # 0x400000=IRQ / 0x400004=FIQ / 0x400008=SWI
+                                       # 0x40000C=undef / 0x400010=pabort / 0x400014=dabort / 0x400018=reserved
+                                       # 证据: device/soc/beken/bk7238/sdk/beken378/driver/entry/boot_handlers_liteos.S:378-386
+  model_notes:
+    - "向量槽用 LDR pc,[pc,#imm] 而不是 B：B 只有 ±32MB，且布局要求『8 条指令 + 0x20 起字面量池』
+      | 证据: device/soc/beken/bk7238/sdk/beken378/driver/entry/boot_vectors.S"
+    - "RAM 分发表必须由板级 intc_init() 填充；未填则 handler 读到 0 → 跳 0 重进 bootloader（表现为『Entering scheduler 后静默』）"
+    - "异常入口先 push {r0,r1} 再取 RAM 表指针，返回前必须恢复，否则 r0/r1 被污染"
+    - "厂商 boot_handlers 的 _SVC_STACK_SIZE_ 默认 0x3F0 可满足 SWI 上下文（实测 XTS 204/204）；
+      如需加大，必须同步改 .stack 布局与 boot_stack_base/len 符号"
+      # 证据: device/soc/beken/bk7238/sdk/beken378/driver/entry/boot_handlers_liteos.S:46
+
+# ── 中断子系统 ──────────────────────────────────────────────────────────────
+interrupt:
+  model: hardware_vector_table
+  handler_bridge:                      # 向量 → 内核函数（名称随厂商 boot_handlers）
+    swi: HalExceptSwiHdl               # do_swi → HalExceptSwiHdl（los_dispatch.S，任务切换）
+    irq: HalExceptIrqHdl               # do_irq → HalExceptIrqHdl → HalInterrupt
+    fiq: HalExceptFiqHdl
+    undef: bk_trap_udef                # 厂商 trap 打印（含 LR/PC dump）
+    pabort: bk_trap_pabt
+    dabort: bk_trap_dabt
+    reserved: bk_trap_resv
+  bridge_jump_style: "ldr + bx（经 RAM 表间接跳转）"
+  controller: vendor_intc              # SoC 级中断控制器（BK7238 = ICU，基址 0x00802000）
+  controller_unsupported: []
+  prio:
+    highest: 0                         # 厂商 ISR 链表按 pri 升序插入（数值小 = 先服务）
+    lowest: 31
+    note: "同优先级重复 intc_service_register 会被直接拒绝（intc.c: int_pri == tmp_ptr->pri → goto error），
+           isrs_mask 不置位 → intc_irq 不派发；tick ISR 曾因此永不运行（先 intc_service_change_handler 接管，再 register 兜底）
+           | 证据: device/soc/beken/bk7238/sdk/beken378/driver/intc/intc.c:150,161"
+  irqs: {}                             # 中断号表由平台文档给出（bk7238: IRQ_UART1=0、IRQ_TIMER=8、FIQ_MAC_*=16-22）
+  board_glue:
+    api_required: true                 # 必须有板级 intc_init()（填 RAM 表 + 开全局 IRQ/FIQ）
+    api_names:
+      - intc_init
+      - intc_enable
+      - intc_service_register
+      - intc_service_change_handler
+      - intc_irq
+    note: "厂商驱动库若把 intc_init 绑在 func_init_basic() 里，而移植把该函数 stub 掉，必须显式补调 intc_init()，
+           否则所有异常（含 SWI）失效 | 证据: device/soc/beken/bk7238/sdk/beken378/func/func.c:199"
+  notes:
+    - "HalPreInterruptHandler 是主线 arm9 的弱钩子：在此调 intc_irq() 才能让预编译驱动库注册的 ISR 链表生效
+      （内核自己的 g_hwiHandlerForm 只覆盖内核注册者）| 证据: kernel/liteos_m/arch/arm/common/los_common_interrupt.c:71"
+    - "HalHwiInit 仅在 LOSCFG_USE_SYSTEM_DEFINED_INTERRUPT=1 时初始化 g_hwiForm；本架构该值为 0，
+      不要依赖 ArchHwiCreate 注册中断，改走厂商 intc_service_register"
+
+# ── 链接脚本 ────────────────────────────────────────────────────────────────
+linker:
+  entry: _vector_start                 # 向量表起始（= flash ORIGIN）
+  output_format: "elf32-littlearm"
+  sections_keep:
+    - .vectors                         # 8 槽向量 + *(*.boot)，KEEP 必填（否则 --gc-sections 删除）
+    - .boot
+    - .itcm.code                       # > itcm AT> flash（可空；空则 LMA 不占空间）
+    - .zinitcall.*
+    - .ARM.exidx
+  required_symbols:
+    scope: "generate 与 merge 共用（ARM9 的 .ld 由 GLS 生成，符号即契约）"
+    kernel:
+      - _vector_start                  # 向量表链接址 = 运行基址（必须与 bootloader 跳转地址一致）
+      - boot_reset                     # 向量首槽 B 的目标（偏移 0x40）
+      - __svc_stack_top                # SVC 栈顶（SWI 上下文）
+    convention:
+      - boot_stack_base_SYS
+      - boot_stack_len_SYS
+      - boot_stack_base_IRQ
+      - boot_stack_len_IRQ
+      - boot_stack_base_FIQ
+      - boot_stack_len_FIQ
+      - boot_stack_base_SVC
+      - boot_stack_len_SVC
+      - boot_stack_base_UNUSED         # ABT/UND 共用
+      - _bss_start
+      - _bss_end
+      - _data_flash_begin
+      - _data_ram_begin
+      - _data_ram_end
+      - _itcmcode_flash_begin
+      - _itcmcode_ram_begin
+      - _itcmcode_ram_end
+      - _tcmbss_start
+      - _tcmbss_end
+      - __heap_start
+      - __heap_end
+      - _empty_ram                     # 厂商 RTOS 堆起点——必须定义在 .heap 之后
+  data_copy:
+    mechanism: "> ram AT> flash + _data_flash_begin = LOADADDR(.data)"
+    symbols:
+      load_addr: _data_flash_begin
+      vma_start: _data_ram_begin
+      vma_end: _data_ram_end           # end 语义
+      size: null
+    note: "启动汇编用 ldrcc/strcc 按 4 字节字拷贝；VMA/LMA 必须 4 字节对齐"
+  gp: null
+  heap:
+    start: __heap_start
+    bound_symbol: __heap_end
+    bound_semantics: end
+    align: 0x40
+    note: "SDK 若也有自己的动态堆（FreeRTOS heap_4 = _empty_ram..RAM_END），_empty_ram 必须定义在 .heap 之后，
+           否则厂商堆会覆盖内核内存池头（OsMemPoolHeadCheck: wrong mem pool addr）
+           | 证据: device/soc/beken/bk7238/sdk/lib/gcc/bk7238_flash.ld（_empty_ram 位置）"
+  stack:
+    align: 8
+    top: __svc_stack_top
+    mode_stacks: "SYS/ABT/UND/IRQ/FIQ/SVC 六套（base/len 符号成对）；ABT 与 UND 共用 UNUSED 栈"
+  forbidden_in_generate:
+    - mtvec
+    - csrw
+    - .thumb_func
+    - __VTOR_PRESENT
+    - _estack
+    - __global_pointer$
+
+# ── Tick ────────────────────────────────────────────────────────────────────
+tick:
+  source: vendor_timer                 # SoC timer（bk7238 = TIMER0_2 / BKTIMER0）
+  max_response: "0xFFFFFFFF"           # 32 位（不是 SysTick 的 24 位）
+  knob: LOSCFG_BASE_CORE_TICK_WTIMER=0
+  board_registers:
+    - "TIMER_PERIOD"                   # bk7238: 0x00802A40
+    - "TIMER_CTL"                      # bk7238: 0x00802A4C（bit0=enable；bit3-5=CLKDIV；bit7-9=INT flag，W1C）
+    - "TIMER_READ_CTL"                 # bk7238: 0x00802A50（写 1 发起读，bit0 忙）
+    - "TIMER_READ_VALUE"               # bk7238: 0x00802A54
+                                       # 证据: kernel/liteos_m/arch/arm/arm9/gcc/los_timer.c:40-50
+  notes:
+    - "时钟未上电时写 PERIOD/CTL 会被静默丢弃：必须先在 SoC 层开时钟（bk7238: ICU_PERI_CLK_PWD bit20），再写 period/CTL
+      | 证据: device/board/beken/bk7238/liteos_m/src/board.c（BoardInit）"
+    - "LiteOS-M 6.x 契约：getCycle() 只返回『当前 period 内已过 cycles』，64 位 base 由内核维护；
+      arch 侧再维护一个累加器 = 每 tick 双计，延时/超时永不满足
+      | 证据: kernel/liteos_m/kernel/src/los_tick.c:54-60,90-101"
+    - "计数器方向必须实测：把 period 设为极大值，在已知时长（UART 传输）前后读两次原始计数——
+      递增则返回 counter，递减则返回 period-counter | 证据: kernel/liteos_m/arch/arm/arm9/gcc/los_timer.c（SysTickCycleGet）"
+    - "固定周期 tick（如 10ms）比 tickless 安全：调度器 idle 时把 nextResponseTime 设为 OS_SCHED_MAX_RESPONSE_TIME，
+      32 位 timer 换算后几十小时才到，tick 饿死（首个 sleep(1) 即挂死）；SysTickReload 应固定写 1 tick 并返回实际写入值
+      | 证据: kernel/liteos_m/kernel/src/los_sched.c:119（OsSchedUpdateExpireTime）"
+
+# ── 已知陷阱（一行一坑 + 证据指针）───────────────────────────────────────────
+known_traps:
+  - "app 链接基址与 bootloader 跳转地址不一致 → bootloader 静默不跳（无输出）或运行后立即异常；ARM9 向量表在 0x0，必须与 flash 窗口映射一致 | bk7238: 链接 0x10000（分区 logic），物理 0x11000"
+  - "厂商 intc_init() 被 func_init_basic() 绑定时，移植 stub 掉该函数 → RAM 分发表全 0 → SWI/IRQ 跳 0 重进 bootloader（‘Entering scheduler 后静默’）| func.c:199"
+  - "同优先级重复 intc_service_register → 注册被拒且无返回值提示，isrs_mask 缺位 → intc_irq 不派发（tick 永不运行）| intc.c:150"
+  - "定时器时钟未上电就写 period/CTL → 写入丢弃，计数器不走 | bk7238: ICU_PERI_CLK_PWD bit20"
+  - "tick port 维护第二个 64 位 base → 时间基准双计，LOS_TaskDelay/超时永不满足（日志静默）| los_tick.c:54-60"
+  - "tickless 请求被 32 位 timer 直接接受 → 下一次 tick 几十小时后，XTS 首个 sleep 卡死 | SysTickReload 固定 1 tick"
+  - "ARMv5TE 无非对齐 LDR：LOSCFG_ARCH_UNALIGNED_EXC=0 时 musl memcmp 字比较触发 data abort（pc=memcmp）| 必须 =1"
+  - "entry_main 调 arm9_enable_alignfault() 打开 CP15 对齐检查后，任何非对齐字访问都 fault —— 与上一条配套"
+  - "把 C 代码改 -mthumb 对齐 SDK CFLAGS → musl optimized-routines 编译失败（ARM 内联汇编）；ARM9 必须全局 -marm"
+  - "内核 .heap 与厂商 RTOS 堆重叠 → OsMemPoolHeadCheck wrong mem pool addr、线程创建失败；_empty_ram 必须在 .heap 之后"
+  - "target_config.h 改动不走全量重建 → 旧值继续生效（曾出现 freq 改了但镜像里仍是旧常量）| rm -rf out/<product>"
+  - "XTS 参数工作区过小（init_lite_memory_size=5120）→ 预置 const 参数填满，SetParameter 返回 PARAM_CODE_REACHED_MAX（映射为 SYSPARAM_SYSTEM_ERROR -14700104）| 调到 10240"
+  - "产品参数键名必须与 parameter.c 的 GetProperty() 逐字一致（const.product.name / const.build.product / const.product.hardwareversion / const.product.cpu.abilist / const.product.software.version），否则 DeviceInfo 用例 Expected Non-NULL"

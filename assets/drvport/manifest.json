@@ -1,0 +1,3688 @@
+{
+  "schema": "deveco.drvport-pack/v1",
+  "bundle": {
+    "id": "atomic-drvport",
+    "version": "4.4.0"
+  },
+  "engine": "0.3.0",
+  "source": {
+    "repo": "gcw_xMTB3PXk/hmtoB_harness_assets",
+    "tag": "bundle-atomic-drvport-v3.0.0",
+    "sums_sha256": "5cd18dd478f892be24332dfe29b0c160f2e866b019eb9d585b4a53f95b5bc643",
+    "provenance": "按 hm2b Release 安装树导出（安装器：hm2B_drvport_pipeline installer）；route N 原位改造 v4.0.0（design-routeN-harness.md：平台契约/工作流/任务书/技能/工具/信任链升级，core checks 未动）",
+    "exported_at": "2026-12-17T03:13:51.196Z"
+  },
+  "excluded_host_glue": [
+    ".opencode/（OpenCode 命令/插件/agent 由本仓 command/、plugins/、agents/ 适配持有）",
+    ".claude/、.codex/、.omp/、.dsh/、.agents/（其他宿主投影，不在本仓范围）",
+    ".hm2b/runs/（运行态，安装时不携带）"
+  ],
+  "files": [
+    {
+      "path": ".drvport/checks/bench-lock.mjs",
+      "sha256": "6ca50b8cb0ce6c4be01fc06b948c16b198dda9892c7a9d1b379c1755f593afaf",
+      "bytes": 9658,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/closeout-collect.mjs",
+      "sha256": "72fbf54ddad8bf445192cd41bc80a4ce0fdaae69755fb8d58a5f0eb3d2b6e753",
+      "bytes": 19917,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/evidence-gate.mjs",
+      "sha256": "3819a7cc42613db8fce04e10423d04e3c5a147b44c40e8580b82e41f756f31c1",
+      "bytes": 2959,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-adapt-layer.mjs",
+      "sha256": "dc7aadb5e4df0b51dfb7c218a298cb37a374e476ef4da31ad6c3024863a6a8ba",
+      "bytes": 2301,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-baseline-green.mjs",
+      "sha256": "584de1edfb6507afa600b7ddf6438eb60dc68fb2aeac9becb4e93cdc7d453179",
+      "bytes": 3994,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-cases.mjs",
+      "sha256": "505065600fb763dca45f185abf369156929f8a2fd69d82aaaba06ccce66a2b38",
+      "bytes": 1269,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-closeout.mjs",
+      "sha256": "3017a3b45459163c71de71af4fb4fbb8abcd9f66b104abf2aec9867433c23a93",
+      "bytes": 4050,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-driver-port.mjs",
+      "sha256": "fa621c003fc123418c07025e54d64838c2dded4b98b3b11c708bf30fe3b0a2e3",
+      "bytes": 1813,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-fetch.mjs",
+      "sha256": "7a2db36f4b3abd3114293ee7e20ee2aeffd096b2df602d011f5483b874f87615",
+      "bytes": 1903,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-goal.mjs",
+      "sha256": "a9476991a4cdf858afef38490b9016ab8f8b691a7984ca6137e6c102119fd09c",
+      "bytes": 1927,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-green-compare.mjs",
+      "sha256": "1a5c42a44580b838079b791c72aa972cb3db95308888dc47ef8be5a757eb87e8",
+      "bytes": 5546,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-handoff.mjs",
+      "sha256": "31cd4e99783356038821fd7f3e29cd4ffd822863489d357fe39885170cc9fe01",
+      "bytes": 2495,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-kernel-port.mjs",
+      "sha256": "c47584982bf631e7771cdf8c892f18c9397aee26051c129c974fd31e5e75abb3",
+      "bytes": 931,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-lib.mjs",
+      "sha256": "9da68319efbfe39876728f536a2ce1e90f0a36c99bf33be9097ad0f2e7083606",
+      "bytes": 9021,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-osapi-map.mjs",
+      "sha256": "3b4b23739ed2fa87113a7f0ed2fbd6287b6cb88f2c12de2adb9f16db296744cd",
+      "bytes": 2969,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-osapi-scan.mjs",
+      "sha256": "45669ba468724add45cf553307ea8d101b32fa27203a98e4700a23db5037da3b",
+      "bytes": 590,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-serial.mjs",
+      "sha256": "484b83ede14bfe56e7f86f3497c1f35b2aecb02a32abd931a8f5ddc44907b04b",
+      "bytes": 618,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-shape.mjs",
+      "sha256": "ff38b3353c9b2ce84f147a085ce29bfee508396dec2be9d74769c3af621c4f8a",
+      "bytes": 7740,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-survey.mjs",
+      "sha256": "2bb5e1e36ad3533fa3677cfb8dea9cdffeff063aa0d8374a731ff5394a01e456",
+      "bytes": 608,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/checks/gate-target-red.mjs",
+      "sha256": "ca3ba1410daef952a059f1b10d3eb30312e1186d6dced0fc052a0da77313713c",
+      "bytes": 1777,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x.json",
+      "sha256": "07533020d474191a5ea3cbad820932aaf71baa101cb873bab4a49bc10617f8b2",
+      "bytes": 23033,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/d21x-gate-lib.mjs",
+      "sha256": "d5bb66e1856336e3a604934c049f7181fba3fd3d4d2ba367c7efc9abdf34b1f1",
+      "bytes": 10545,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/d21x-gate-lib.mjs.sha256",
+      "sha256": "3269980d259b0641e2e6a28385201d7dfd696c545f5cd90300ee498c581410c6",
+      "bytes": 84,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-baseline-build.mjs",
+      "sha256": "f1963e2ab9112f7197f7897ac2b0de68dc21a1347a6150c825c5c45eeb3f32a2",
+      "bytes": 796,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-baseline-build.mjs.sha256",
+      "sha256": "d54347d0a92ebf239c22a2e824bd1c1b2fe6fa3c3c96c3ac523257a8ec142833",
+      "bytes": 90,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-build.mjs",
+      "sha256": "40cf2ef6987849e5dcd934d400b3d851fb5693f7e472efddfb3d4ed70ddcbbc6",
+      "bytes": 751,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-build.mjs.sha256",
+      "sha256": "d795384045edbc0e1d76b0ab7635e5998b7f1984e304d219f4c19f2eb08a401e",
+      "bytes": 81,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-burn.mjs",
+      "sha256": "53a740cb8a62ff5931b0170aaf6745fda379f7b454c60e992048eee1a9c8bbe3",
+      "bytes": 2854,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-burn.mjs.sha256",
+      "sha256": "4dbfd65e6340c99b25789315ad447d7ef202fea2ec2d184bddbc60e73707e433",
+      "bytes": 80,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-diagnose.mjs",
+      "sha256": "2e0edfdabd4854f83ff04803cab94d3fddfce5fb2ecfe85e9408b7f04713f1df",
+      "bytes": 1469,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-diagnose.mjs.sha256",
+      "sha256": "6abd7701e5c832e6350bb1c608ef7156defc51db039a6e145a4a55d6d85ddcfb",
+      "bytes": 84,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-flash-gate.mjs",
+      "sha256": "a22a8eb0e6f8c1ff33c15c3766c16b44f89c04f34108a9485f9db034707e96b4",
+      "bytes": 3817,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-flash-gate.mjs.sha256",
+      "sha256": "36d290f94e70703a95a8a4bb7ed1f9751af897e737ee62e555deb1632bac8e40",
+      "bytes": 86,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-migration-verification.mjs",
+      "sha256": "017faef1be759b62649ac17fa7d10de87a3c65d887f1aa84ad43a107a877e5b7",
+      "bytes": 6925,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-migration-verification.mjs.sha256",
+      "sha256": "f76781e44f24cdd1de715db686f6b2363ae34dc5a987b43d5e4c54d907c7d872",
+      "bytes": 98,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-ab.mjs",
+      "sha256": "524aaa06b35643989049a62d6d77ca6551433cae69de4b47711bee233687e73a",
+      "bytes": 3961,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-ab.mjs.sha256",
+      "sha256": "2e1dcf25c6929748ee3555355fbffebb43d36c09258bc7870b778f3d359ee70b",
+      "bytes": 85,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-build.mjs",
+      "sha256": "04fa42e7fe013c94cabfecdbdc47690d9e25c3d43733c8e3d50ed1d80495cc0a",
+      "bytes": 4107,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-build.mjs.sha256",
+      "sha256": "6babfb5e05546b47b6384d8bf0a66567ff6f8b151c4f72542ae3ceb90a29e335",
+      "bytes": 88,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-cases.mjs",
+      "sha256": "0e40cff96d7de4805aca5ce846653fd60811ea5a760c73ec75a05235c2ba5850",
+      "bytes": 1695,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-cases.mjs.sha256",
+      "sha256": "3f8e450b3dadb2f1ef2d50bdac79cdf0e13a6bb8ec17c4a6614fec32bcf030c9",
+      "bytes": 88,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-closeout.mjs",
+      "sha256": "5300888b0f61b8d394d8d82c547ac50857d81cd6e677e3cac20f7bc0a31a73af",
+      "bytes": 15284,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-closeout.mjs.sha256",
+      "sha256": "ae6aed58d5fb0871145d53758496b1b2abd26bd660d64aa114646fb3691a8dff",
+      "bytes": 91,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-consume.mjs",
+      "sha256": "e064054062ca56602327799d56f6d4b6bd6767b8918127d88ea219c3791fa495",
+      "bytes": 6364,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-consume.mjs.sha256",
+      "sha256": "83b4cdbe3448a2198826ecaddc21b5200df8d3e00d038f5cb1fe6fd1bd85c2e6",
+      "bytes": 90,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-driver-port.mjs",
+      "sha256": "5c712690d942d9b59cf461632c428f31f0c52561f429a787b22f868bedc92b79",
+      "bytes": 16047,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-driver-port.mjs.sha256",
+      "sha256": "6c0ca77e75e207128e7dffa6e0c965d9a014d87ad573fbc6e0c6953db1cb5aec",
+      "bytes": 65,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-goal.mjs",
+      "sha256": "ca510199f925f5ff3c7e84137c7629aebe8e72fd86db1739dea9f04e2d469724",
+      "bytes": 2657,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-goal.mjs.sha256",
+      "sha256": "4bc2a87f40bd82c33a96bead56024e9121bba2e2d9f95a68b6f829e1dc46e408",
+      "bytes": 87,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-infra.mjs",
+      "sha256": "0f90aa56d2614c62a4f73b5a1e5b6cea37106f584138493682c779bc7f3782d4",
+      "bytes": 2541,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-infra.mjs.sha256",
+      "sha256": "f5b9da8eb2861da2e66e400c2e43e51c25e03d83cfa521a8bfabeac7a616eb39",
+      "bytes": 88,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-integration.mjs",
+      "sha256": "0954943451be94ae4bec986e7ae32228a1e74c5bbb30edf20e046ab31c78bd75",
+      "bytes": 7475,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-integration.mjs.sha256",
+      "sha256": "1a80ea3faddeefd9f05507d0c8802c960ff60f605cb2b17e4bdc257a1247e45c",
+      "bytes": 94,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-kernel.mjs",
+      "sha256": "ef7b7f7cf729965fed66990d2503f64fcf32bc4cb7a9986fae5b9d0bcc5a3285",
+      "bytes": 7879,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-kernel.mjs.sha256",
+      "sha256": "08d10f8bce6392b63b4c03e2214e833bf78efb77f94381f4434fdb3e33783e38",
+      "bytes": 65,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-lib.mjs",
+      "sha256": "2b717c1172a2bdf41700775ed6f37fb94dc18756c16fd9b0da83db652e11f346",
+      "bytes": 11149,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-lib.mjs.sha256",
+      "sha256": "99eeb779eea59b9989d91b310de4310f8e79888808989d30ec22421dd224f994",
+      "bytes": 86,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-map.mjs",
+      "sha256": "67fac4e1c384f78bc219bb0585477dd85e17f8b6f13726076dc94fcd4f3684ee",
+      "bytes": 2114,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-map.mjs.sha256",
+      "sha256": "6789137c78687f604b07c2f42c607810d2674b6ea37e63b2b5f02fcbf7aa81cc",
+      "bytes": 86,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-red.mjs",
+      "sha256": "4dbf553012045fee38912a5fc231a5ea9980325085eb9c0c84e0472ac5692bb4",
+      "bytes": 1684,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-red.mjs.sha256",
+      "sha256": "ce329513013c208ef59d8bf717a0b1a38e3517e32b0854250fdd30763db17aa2",
+      "bytes": 86,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-survey.mjs",
+      "sha256": "148e8427472d2cb697dc94aa389d3fcda0aafbadd97ca5b7bae307b27f4e8126",
+      "bytes": 3985,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-native-survey.mjs.sha256",
+      "sha256": "651036ce61ff863e43af7d02d60b887d4db56362a8af2da64d6859b78e43c422",
+      "bytes": 89,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-profile.mjs",
+      "sha256": "48cbd1d4554687bec22644bad4b119d12ae8f5750ee79ac179aaf1fde7fbb1d2",
+      "bytes": 5135,
+      "mode": "0755"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/gate-profile.mjs.sha256",
+      "sha256": "59c08babaebb52f4fe97369c29965dc2f36be589e2921f95e5dbaed536b51791",
+      "bytes": 83,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/hal-semaphore.mjs",
+      "sha256": "293a21a7a0f9e24c118ba64bd6e97a6817d3a2447d3e8780cfd97ddc057b4314",
+      "bytes": 3776,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/checks/hal-semaphore.mjs.sha256",
+      "sha256": "c30551469bc5f74a075b87dd3df8f080a5ad7704a9c42805a0873c470312917e",
+      "bytes": 84,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/kernel-port/integration.patch",
+      "sha256": "a98159c191a14b3f363143543b587d333794aaf4a9e86ea1417d07af05990dbc",
+      "bytes": 640426,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/kernel-port/kernel-increment.patch",
+      "sha256": "762eb0a0400a5154d9e637ddac6cc36688a22ffae916258526b2c292f91917cf",
+      "bytes": 218757,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/kernel-port/provenance.json",
+      "sha256": "9b0760eedd83cf23720ec9e314ed54811f9e98f07668ff0a42df9de565c5e92a",
+      "bytes": 35872,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/knowledge/evidence.md",
+      "sha256": "75d0bf3cafbd9fe6c4112278045c500c535e8456e51dce74f487771020ccc39a",
+      "bytes": 13031,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/knowledge/notes.md",
+      "sha256": "b9bdadf67e72b4279a5215f3603d072d858166071f673f1f8180138cd1de74bf",
+      "bytes": 2408,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/native-port/native-import-fixes.patch",
+      "sha256": "7b037ae310c5d69e56c5ba5bc9c3baf0c014844f6c99218b8388009eebd0dd5a",
+      "bytes": 6036,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/native-port/provenance.json",
+      "sha256": "9a4c6ec756f599fbc6b06ea79b12debb93063d58542b3cf11cc84826aca9c7b3",
+      "bytes": 7432,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/ab-judge.mjs",
+      "sha256": "5fe320c7d21f7fb9dbf27bd76bf2a39984d36359f08f70aa0f3c15707c4a0315",
+      "bytes": 10342,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/hal-seq-diff.mjs",
+      "sha256": "1f6cbdb30260c030e942e1ab526887398c64cd22a9ce041ef2118ce79c8023a5",
+      "bytes": 7336,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/kernel-inject.mjs",
+      "sha256": "5d26848a081d887cc0f78582c8e94a727712d6f6479bd87af690c2cd21b28134",
+      "bytes": 25195,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/kernel-inject.mjs.sha256",
+      "sha256": "364bd58214388c833d328744814c21efd2c1432318561ccd272e69f150e6fc8b",
+      "bytes": 84,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/kit-lib-doctor.mjs",
+      "sha256": "3e43019e183fd492bde33b52bea2be570f8ae42cf01686a63e239479e13cec73",
+      "bytes": 12659,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/native-inventory.mjs",
+      "sha256": "eb8bab5cde778d0845c8a6c909541fc28bdaa710b1746fa156c2a8cde6089dec",
+      "bytes": 9717,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/native-purity.mjs",
+      "sha256": "69834065897b00403c43f33aafa23d3138a2d0498592e8f1294d80613cd5c4a9",
+      "bytes": 6277,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/native-static-check.mjs",
+      "sha256": "752dd5854792570b728aa2d8b5e663913f4966272818b5d9289164682adfef4c",
+      "bytes": 13619,
+      "mode": "0644"
+    },
+    {
+      "path": ".drvport/platforms/d21x/tools/tools-lib.mjs",
+      "sha256": "8791bd02cbfaf929cfc5f012543aa17da813241464499c81ac0e194d0163a723",
+      "bytes": 3639,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bin/hm2b.js",
+      "sha256": "d5a4b4cf71b77c7e1d713826db9f23e7327baf2766336eba6ab37d3baf208387",
+      "bytes": 867,
+      "mode": "0755"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/3.0.0/workflow.compiled.json",
+      "sha256": "4849ee8922feebf1c6287b5580bfeb1177ea1cc7ad0c9e8968920d555744b35e",
+      "bytes": 768815,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/4.0.0/workflow.compiled.json",
+      "sha256": "c01c532c79dd772fb1ac12baa006938ec7e72c06bfd02a50a1f7b0d41da21381",
+      "bytes": 888048,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/4.0.1/workflow.compiled.json",
+      "sha256": "0a1a1100d5b748bd127b6de26876a4dd90979f6aecae19213b13ebc50042b8aa",
+      "bytes": 1141208,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/4.0.2/workflow.compiled.json",
+      "sha256": "2b52ce51b3e50118e3b128cb35f5d9878d9f77d97eba1003b999a6c1a9915904",
+      "bytes": 1341276,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/4.1.0/workflow.compiled.json",
+      "sha256": "3d6cdedf830919ab385c7c0814890c3b1ac8bb342ed145e4b791ab2606ffc836",
+      "bytes": 1412949,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/4.2.0/workflow.compiled.json",
+      "sha256": "ce1527e777969c605117a7bd8234769ac0a78ec4c00cb613d2d2fbfb60dbc30d",
+      "bytes": 1451491,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/4.3.0/workflow.compiled.json",
+      "sha256": "7290a53280d711aa53cdde5488a0187c5227c11ab9efb9a3b1debe0bab04e868",
+      "bytes": 1449385,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/bundles/atomic-drvport/4.4.0/workflow.compiled.json",
+      "sha256": "4025958d486a6b45d6e1b050eab39496a5f73ac94dcb034b5e0716d277fb4835",
+      "bytes": 1460355,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/LICENSE",
+      "sha256": "315a350d988712344ddd8e6df134f1fde47b4a064445a382ff95ac997d37e57c",
+      "bytes": 1091,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/bin/hm2b.js",
+      "sha256": "bf1991bbe4474c1d9e37d34264e54efb4cf1903c1b934d03469b35211fa01346",
+      "bytes": 67,
+      "mode": "0755"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/canonical-json.js",
+      "sha256": "2afa5ecfd37725bbd1ea37e2e7df49b8821f286b158fc83065e4f166f2e38994",
+      "bytes": 1087,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/code-point.js",
+      "sha256": "cfeefbb270df09416215ee15a91cd1839c5314e2961f3c689de445928162c914",
+      "bytes": 1310,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/diagnostics.js",
+      "sha256": "b0eac3d9242f3c370db7fa59ebd10caf42ac320a0de0f92ba12d4db15ec757f5",
+      "bytes": 5500,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/exit-codes.js",
+      "sha256": "57d71e95ef38ae155341dba356cbd26950a95857ceb00cf1aabcedc2ded6c4dc",
+      "bytes": 467,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/glob.js",
+      "sha256": "11faaf493c50741e30db40f2c1967c1b68b7345498ca43a17b427517c151f045",
+      "bytes": 3385,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/host-roots.js",
+      "sha256": "4ab7476d8ed10888bccd7cb44f153a8a969464db8c309ec96af66425a7f437e1",
+      "bytes": 426,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/json.js",
+      "sha256": "4039b75c4976ece234746d5b369909035f26a10ffd22f0107586fc2b7d0ebca9",
+      "bytes": 328,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/node/atomic-write.js",
+      "sha256": "75133d3fcb0c7784e37054d1df36465cf0e1694f809401794b0f8e81b93b6361",
+      "bytes": 2468,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/node/inflate.js",
+      "sha256": "bd5dc98216b3a4fb9b0a149582cb2df1f26876b46c70cb0898e34cc63c84afdb",
+      "bytes": 567,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/node/sha256.js",
+      "sha256": "e92b7eaced7e74e4adeb009076dcecf1894fadc74a8510e00c0a64a9506ff85f",
+      "bytes": 501,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/paths.js",
+      "sha256": "51719d453b64f55aa1ef64f1bcccebfa991f2dd05cbf93873b028be2feb8d2f3",
+      "bytes": 3121,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/platform-contract.js",
+      "sha256": "d0e1375c616288531c67321f49b342c00f9bb49129629172fe065ef3e4c9c111",
+      "bytes": 1679,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/schema.js",
+      "sha256": "87af8bba71c0a64f4caaf0acd532ecc0f1eea516373d4eaaf9c126fd728bb52e",
+      "bytes": 1511,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/semver.js",
+      "sha256": "1b4d9c257fd559413e18a59eb2b7499f70a91331d092cb771b0362096507fa86",
+      "bytes": 6464,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/sort.js",
+      "sha256": "ba51cba69f6aab3454c488324d5973ee69101a1bafb49e7aec048531b9c67fb9",
+      "bytes": 551,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/core/submit.js",
+      "sha256": "280fb2a4978181966c8621cb1893306ef8433a90b67c05617720f6f8c11176c5",
+      "bytes": 3191,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/LICENSE",
+      "sha256": "5bba27375d93e9119f76c1015f7672cf9ad5f70952296e0842fb2243d6376869",
+      "bytes": 738,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/README.md",
+      "sha256": "c8aa393826fb1c55ae195399864e7f454a2c66c4d9491459545b26cac4b958e6",
+      "bytes": 6266,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/bin.mjs",
+      "sha256": "faebbf70669988b5be13130907adf7b788145960448eab08e92e66189e72f448",
+      "bytes": 310,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/compose-collection.js",
+      "sha256": "7fa2b7a37902d99bf924c3e4db7b003202837597a7815d9917736dbd1861b7f6",
+      "bytes": 3500,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/compose-doc.js",
+      "sha256": "0ec9140185c6d965783c4d3e9ae427fb4a377935dd20d8872eb35b56ec461579",
+      "bytes": 1555,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/compose-node.js",
+      "sha256": "c6ddd844d89a2086cc1c4cc643cae6361e7fae0728dc0f71066ded02bb7b5d12",
+      "bytes": 4122,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/compose-scalar.js",
+      "sha256": "3b7d0f5876dd7c33b8f2bf896178008283be8e4a82495070dc638a922e202e07",
+      "bytes": 3316,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/composer.js",
+      "sha256": "214e221c39346468e4b7713d775bfa9dca87695463ac795399e66b91a06540cc",
+      "bytes": 8484,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/resolve-block-map.js",
+      "sha256": "ffa61d87f9f0e58a5e05c54073f67c34c4575234f357bcaba6fb164e36996b97",
+      "bytes": 4915,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/resolve-block-scalar.js",
+      "sha256": "2a89c2b128e143a98f61751b9ab7dd08d140105c185ece6a687015ea8e0be036",
+      "bytes": 7447,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/resolve-block-seq.js",
+      "sha256": "7905b607f90dc9078463fd40e3fbb22537e45e0ef2514fc6c662526b4cdc2ec6",
+      "bytes": 1740,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/resolve-end.js",
+      "sha256": "e0a32e1b8c5649ea14152b0c0d45fbd64d46dbfa299a7328b71421e49ee48db2",
+      "bytes": 1239,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/resolve-flow-collection.js",
+      "sha256": "957722ee22cb72b48e9d78ed6dabdca97fcbff188cad1f362864a959b184925f",
+      "bytes": 8778,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/resolve-flow-scalar.js",
+      "sha256": "5516b92d61fedb6dbfb4523a7aa6c44c12b627e18da5178eafa28324aef4ff7d",
+      "bytes": 7355,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/resolve-props.js",
+      "sha256": "4b6c34fe620ddaf31e06c44a1acbbbe8e49a617ae805bb8dca70a278812c16cb",
+      "bytes": 5552,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/util-contains-newline.js",
+      "sha256": "4810ffba0d74ebb913731e1369ea17f6fef20df2feb2ef0bd8553e439f4a6b78",
+      "bytes": 1051,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/util-empty-scalar-position.js",
+      "sha256": "571d615e24fd379998df23e29df09f127349f4757fc4cbad176aecbfe77b7d82",
+      "bytes": 816,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/util-flow-indent-check.js",
+      "sha256": "ebab50fc461c9eaffe07c807dde4aff4f8c5976f5aa4e8f02608ed57ef52a690",
+      "bytes": 494,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/compose/util-map-includes.js",
+      "sha256": "584a79bdaf93b530fee951c888daf844a6a329f672ffb57450b39f72b0bdfb95",
+      "bytes": 428,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/doc/Document.js",
+      "sha256": "6b9c9187a04d13331c07d7193baf29b0547fd20de042e1fd57289f13d61ad196",
+      "bytes": 12903,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/doc/anchors.js",
+      "sha256": "0d5c8fd9bf01e2f4eb0cf08771705e0c0efbd05d9835714fc94850d943003cc6",
+      "bytes": 2276,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/doc/applyReviver.js",
+      "sha256": "b653aa07fcd8619637c1dbf6151d9de5e22efcb3becfd4dff86cdcf4bb2f1a97",
+      "bytes": 1923,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/doc/createNode.js",
+      "sha256": "80a8212199fa1591e0836c0b19e05f9734dd5e6a7dcd54d6da1e4f2a20f2450c",
+      "bytes": 3061,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/doc/directives.js",
+      "sha256": "688805b988a34cf7c2f6e5b6c3f1e6a798b22b4eaa450286df095d6b741fedf0",
+      "bytes": 6188,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/errors.js",
+      "sha256": "410bb3397beb0d3a8c649d048b6e087bddf1f7114832eaf94be0fcbb4a8af29b",
+      "bytes": 2023,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/index.js",
+      "sha256": "c7d10350202ee8cb14febfce6b559c93760405cc4738a89c10abcb3c44fd6990",
+      "bytes": 879,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/log.js",
+      "sha256": "2e7d7edee783c901f36a8f986d126f15f33ac504fe17d4655e6846869d07b9e4",
+      "bytes": 260,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/Alias.js",
+      "sha256": "0aaa9956d9f965e29f391c268baca1e7f9c50649b900128a9e5e669450d76411",
+      "bytes": 3998,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/Collection.js",
+      "sha256": "f18de1edc4f5a3ae163a6ca894e2b4debd3a8c480338f580ac6cdffebbfc4bc9",
+      "bytes": 5076,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/Node.js",
+      "sha256": "aaf0e1042d4b11f4760f7de032ec99ac49dda1742e55911f5a4df182cbd5471f",
+      "bytes": 1339,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/Pair.js",
+      "sha256": "a9f0acf0f06eab7852a99418a07628fd0e26476895c90af3ae66bab8704e9b11",
+      "bytes": 1124,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/Scalar.js",
+      "sha256": "80a4961d380ec00c5eb9a47f29dfb378437d055910e163a9ebd9accf032b6e03",
+      "bytes": 700,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/YAMLMap.js",
+      "sha256": "42b884f36dfb23248e9f2200bce5e7a6007f90e0adfd228de8079346e9627737",
+      "bytes": 4957,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/YAMLSeq.js",
+      "sha256": "75d12e1a5edbf1e3d04d6310ffdaf553a3a1ff7d12643cfa428330ca7189604d",
+      "bytes": 3573,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/addPairToJSMap.js",
+      "sha256": "67cc22455591363a78723876f73640c5712161bb840423e705820666cb0d3ada",
+      "bytes": 2289,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/identity.js",
+      "sha256": "da71af70da393500ab6e3cdbceba9c66965bc89c3401388c9ad422c91abf467f",
+      "bytes": 1513,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/nodes/toJS.js",
+      "sha256": "80f2431eaef0c531ab93b1a8883206394ae3fac75732cc683cdabfdcc00dd724",
+      "bytes": 1266,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/parse/cst-scalar.js",
+      "sha256": "e30a85b8b613badfb50039938fbb5bbbafbd5f9f95f3a630300ad3dec5fb3dc8",
+      "bytes": 9235,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/parse/cst-stringify.js",
+      "sha256": "275b500e3f1a0067d5d8671af5c536963a46d4921e49cf156547f796067b8810",
+      "bytes": 1775,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/parse/cst-visit.js",
+      "sha256": "0baadd57686b26163ba71e7323a9208fcba81978e9ecebbad80afaa8baa61788",
+      "bytes": 3966,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/parse/cst.js",
+      "sha256": "8bf6c87dc02b9375750d550a9099cb1cd1cd71ca9da68f1a0798844a0f76bf8f",
+      "bytes": 2886,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/parse/lexer.js",
+      "sha256": "14d3a6e0f1bf7945a92dfa0366f61bcd122aa3c62addb6fbfdaadd796c634036",
+      "bytes": 24138,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/parse/line-counter.js",
+      "sha256": "2428d1b9a18ad7d8dabc7e12276e0fd90446c9e3433f1501e6bb43e111ad63c0",
+      "bytes": 1419,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/parse/parser.js",
+      "sha256": "761580b1ad5b36b6fd5e2ffb411798cb5603f8fc46ff11ad8e68ca2ba32a405f",
+      "bytes": 35393,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/public-api.js",
+      "sha256": "1635da91bae6389b88d38bc99c57fa6ed71c017b026cb80be9cead10bbafa499",
+      "bytes": 3992,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/Schema.js",
+      "sha256": "515d6576e94a5cc96c999cd9da230f7ef79d8fbea1f4c6c6939631ef122fb50e",
+      "bytes": 1495,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/common/map.js",
+      "sha256": "6094c4919ff0051a663866cf75df489be51987d808f0862b9b9e36d4090182a7",
+      "bytes": 439,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/common/null.js",
+      "sha256": "6666e819b0dd4c9eac1498e8520e23943abf2c9d92cee72b9c5607557800eb14",
+      "bytes": 434,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/common/seq.js",
+      "sha256": "446dc09d297b2b9823d981f3c44e595f8d87c2ce97e2435e1ecc01bc6c31f4b9",
+      "bytes": 440,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/common/string.js",
+      "sha256": "830740273a4f0a39b94549377cb12183ab8ce558dfb12818f7b295fe261fc08e",
+      "bytes": 421,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/core/bool.js",
+      "sha256": "9d4b1fe540d36d8e09cf5799b8abed53e4ee620425d3d6712e8a50c927752615",
+      "bytes": 607,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/core/float.js",
+      "sha256": "b24b968b6b714be9650480e07f10d039f145e88e4299ce2268eed57de02673a8",
+      "bytes": 1399,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/core/int.js",
+      "sha256": "dc7ae60f465273fd7e5dfd6b7f686ac47887fa02db3fe9ec603290003cc9baff",
+      "bytes": 1324,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/core/schema.js",
+      "sha256": "92e75125989595b02d9b9f8d6788076d4c1ec173bfa4b0f04eabaaff86153dd9",
+      "bytes": 480,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/json/schema.js",
+      "sha256": "a33036dc6f8916682f9494431ad7ffb1116af7616aa83439b1a956b628e44068",
+      "bytes": 1867,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/tags.js",
+      "sha256": "c8085f537d22c3f7f17ea2906ddc11fc69b0106d5447aac2953eec19c025f136",
+      "bytes": 2962,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/binary.js",
+      "sha256": "ad5b0407d199dda7bc4fbacaee90d2a2a99540c8ced44c13bdf6974cb6dc3ef1",
+      "bytes": 2315,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/bool.js",
+      "sha256": "1d605f63430047574323f352893ba3c52fc73fbd1b52e47fa6dec2eb375301a5",
+      "bytes": 787,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/float.js",
+      "sha256": "40e68189590e6924d063f2b88c7b2415dcb2f796fbd6e9af18e9b119eed3ce23",
+      "bytes": 1515,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/int.js",
+      "sha256": "6c83bf34c4ecfa722eff2c252c8bdf95661777738c9971c4ccda3a5413218d80",
+      "bytes": 2132,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/merge.js",
+      "sha256": "f3ac8d7fb4701053e97d5399bdacde15cdc662420cd7e85de349eb20330dab5e",
+      "bytes": 2524,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/omap.js",
+      "sha256": "fb3d04682a48ec1e0ad26c1afc8a85d1e6c814942ca6eba8bfb94a6571d3e9a6",
+      "bytes": 2473,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/pairs.js",
+      "sha256": "3c37806050903fd81b51e597bfe7acfff972e788e9a1b3c0148f17b32da3f568",
+      "bytes": 2751,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/schema.js",
+      "sha256": "1e684cad435d9e9601aa56dd4d55243369a010e75edba21ff31d7be84c8600eb",
+      "bytes": 860,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/set.js",
+      "sha256": "0cdce6c41328c116fc17f5660a79f8995af8d0227e424e89177a30894138b687",
+      "bytes": 3030,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/schema/yaml-1.1/timestamp.js",
+      "sha256": "18fb9beee49f0f3452601ba01b46ae1d6e49bf4a63b499e9eff28366e3dfcb5d",
+      "bytes": 3698,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/foldFlowLines.js",
+      "sha256": "1a6360496e3cb52767d4c346655307c978cb2c94853229152f97017c4209745a",
+      "bytes": 4794,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/stringify.js",
+      "sha256": "af3ccd112cba318ff9b4686ed9afd0b33fc238da51954fd431dc4c7a9db0b455",
+      "bytes": 4400,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/stringifyCollection.js",
+      "sha256": "0d2babd8428322fe6a9f5cd10fde361a1d8dedae662fd4245c6d151e4a5ae013",
+      "bytes": 5552,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/stringifyComment.js",
+      "sha256": "20d3dc6bebda3efc2394ca162455ce9e4691b6c60995b5b4418b30659e09e03e",
+      "bytes": 724,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/stringifyDocument.js",
+      "sha256": "3ca3818dc9e81ee7e45f0e26792065f47fccee99b6150e76a94fcbb3d0306421",
+      "bytes": 2983,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/stringifyNumber.js",
+      "sha256": "e0d02220e66fedc267b435e5d13d2383e24c8460562d815f670a169dadc2859f",
+      "bytes": 778,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/stringifyPair.js",
+      "sha256": "4074dc125fdad4ef2ec8bab4fbf7ece4b399ecd2fbd1813c4a316e88243f1179",
+      "bytes": 5285,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/stringify/stringifyString.js",
+      "sha256": "0fd2e43243792cfa0a1d8cea13ba8e05ddaf6fb1296a4fde497b956454bfa44c",
+      "bytes": 13164,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/util.js",
+      "sha256": "e6b73d7297c4253e5299d4f97dc2c05e6e30d69ace66962412f6ab9690d4d412",
+      "bytes": 594,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/dist/visit.js",
+      "sha256": "d9daffd11ec68755a7238684ae3f9c64f59dc86338d0e7cbe521a8fc1d45bd19",
+      "bytes": 9107,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/index.js",
+      "sha256": "5ae196b7abe55bed1d4d11f7eeba63aeda0c49fb73eb3c7359e3d6b9a080696b",
+      "bytes": 191,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/browser/package.json",
+      "sha256": "3ca9d4afd21425087cf31893b8f9f63c81b0b8408db5e343ca76e5f8aa26ab9a",
+      "bytes": 23,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/cli.d.ts",
+      "sha256": "e31d2f97aadbc0ff370a134851af7757885cfcfcfa3a675cd59feb7872e4f91e",
+      "bytes": 1254,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/cli.mjs",
+      "sha256": "0ad1d42d88c0648fb6fbd158b21dcc2b4daa2e34e4d4df7aa949d6978d343d4d",
+      "bytes": 7462,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-collection.d.ts",
+      "sha256": "88460b54f95b8bc0294d2071430ec0e2c1e8f8aef2206646c027425a94767faf",
+      "bytes": 582,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-collection.js",
+      "sha256": "a7db11a1a7987d6412df8adbbb85ccd4370171f82265703b2b6af2d13c45d646",
+      "bytes": 3613,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-doc.d.ts",
+      "sha256": "ba8002d807e2b012f40e877b56bdad9ce0a6e215da96dc2319688b56e2a57212",
+      "bytes": 623,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-doc.js",
+      "sha256": "0f388537747b5c1a241639413f17fc2b5f831451b5017d6902e46db6842a5fe4",
+      "bytes": 1615,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-node.d.ts",
+      "sha256": "8045fa3122bf1c4b97dfb13a404f17d2d2b490521a4607b2ed5eb09b1f9c2a1a",
+      "bytes": 1225,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-node.js",
+      "sha256": "86562c85e4e5737d28b24aae2030b97bc9b672e1f2de5da9e4d25c4571e4345c",
+      "bytes": 4269,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-scalar.d.ts",
+      "sha256": "fc7fb9cb5044dfbfc552aed73d8b8e33b7e0de07bd3421f1d28c46b8ef4d5ba6",
+      "bytes": 393,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/compose-scalar.js",
+      "sha256": "37920472755bdaa76399b6d33872f0015ae1fd9ba7faa031c03d501aa8c3e903",
+      "bytes": 3446,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/composer.d.ts",
+      "sha256": "3e7ae921a43416e155d7bbe5b4229b7686cfa6a20af0a3ae5a79dfe127355c21",
+      "bytes": 2652,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/composer.js",
+      "sha256": "509c0bdb4cef641cc784c130b6cc2b350752f6841798daa1a13cbcaf4fc74c46",
+      "bytes": 8692,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-block-map.d.ts",
+      "sha256": "905f841ddfebf6b28a63423c0ff43fc17d4067f4021f7ba0fac4e93bc0c2d449",
+      "bytes": 457,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-block-map.js",
+      "sha256": "dcfada448c8fc532ebba96d6788a4b41bb015fc5e697a9544ff429b9c4e4c70a",
+      "bytes": 5071,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-block-scalar.d.ts",
+      "sha256": "acf6a9b33859e4409b56e68e919061f6daf40132529ec49bd5ba36b7ac2a1f92",
+      "bytes": 484,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-block-scalar.js",
+      "sha256": "af562e2e3cd7ee7b3cb9342984177f6b5c77de73121e87695db3ff635e12d152",
+      "bytes": 7500,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-block-seq.d.ts",
+      "sha256": "ffd6665710fd9c50d2eb87a584547b4ec583b39e8b639741b770be7ebcb757ea",
+      "bytes": 467,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-block-seq.js",
+      "sha256": "18f54a39d73b600ebbd74a343e6671d0d08423f125bd86963b72dc24d6261911",
+      "bytes": 1812,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-end.d.ts",
+      "sha256": "df9c83d8eac50c9214400faa415eaee2199288d3b87aaf381fc396799a128407",
+      "bytes": 283,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-end.js",
+      "sha256": "532bf56299183e75bb7c20db75321367c28393b66ecb8ffd540faedd9817f116",
+      "bytes": 1264,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-flow-collection.d.ts",
+      "sha256": "3f4d40133ff3c69fbb42e7eb758645c4288a52aaa3b1c9b6936339342ca07bd1",
+      "bytes": 636,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-flow-collection.js",
+      "sha256": "242470b54c0deba1507babba2e879f3005ed2ee3bd53a36affb6ecf82fddd375",
+      "bytes": 8927,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-flow-scalar.d.ts",
+      "sha256": "1e52c1052cad40acf62ba232ff1678c132aff44563e8fd553988c8bd7d282333",
+      "bytes": 437,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-flow-scalar.js",
+      "sha256": "13bcd9d37afd4ffec4b1b3bc9ae1ecc2cff97e7f7c91b5f58b71c99ddd526b05",
+      "bytes": 7417,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-props.d.ts",
+      "sha256": "f79e69096d500e49deeabf6b4e6bd5d3a51a52170e2ad07300349b963d110547",
+      "bytes": 848,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/resolve-props.js",
+      "sha256": "0b49c6af0145c309883dbf24d1a00260c0c090412be10aaa301de126dad15983",
+      "bytes": 5579,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-contains-newline.d.ts",
+      "sha256": "29d5bb59a4240ce49fb0bea3689f4a7ea6ba936374029db1f16931f50faecb97",
+      "bytes": 131,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-contains-newline.js",
+      "sha256": "60182618fc9fa669e74ab74f4231c15b5d24bc52ab0a419684bb827a00d69be6",
+      "bytes": 1081,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-empty-scalar-position.d.ts",
+      "sha256": "cd2cc1240eb3720e7154b4ae91116822cc59a5349436ed7631fb9f43302871c3",
+      "bytes": 161,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-empty-scalar-position.js",
+      "sha256": "460516395ef7e961d5248e047ee6d52084f279b76e8af9f3c2bac92da1c7d656",
+      "bytes": 850,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-flow-indent-check.d.ts",
+      "sha256": "60a9bbaf35ee0007d0925f376c067a3aa21b32485627cfcba948900a75eb42eb",
+      "bytes": 221,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-flow-indent-check.js",
+      "sha256": "c7c0c9837a1f828de19eb3ee0947dff39c4f69222c762aed9fa2fe14fc46ee3e",
+      "bytes": 547,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-map-includes.d.ts",
+      "sha256": "5424ca8906bc44d732c1b677a250bc85cd0942461c1d53e6408930cdd9e6e029",
+      "bytes": 260,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/compose/util-map-includes.js",
+      "sha256": "0330dc34072cb499493176b293228631ca8ebaaaddcdc0e63b02bf24f6a25c2d",
+      "bytes": 471,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/Document.d.ts",
+      "sha256": "df9b266bceb94167c2e8ae25db37d31a28de02ae89ff58e8174708afdec26738",
+      "bytes": 6540,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/Document.js",
+      "sha256": "9bc1c9a56de3902d554e77193125b6aadcfaec743073b3417b22c95a8f7d7923",
+      "bytes": 13114,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/anchors.d.ts",
+      "sha256": "17b91b170b12687f10167b9e0a712e25ef4bfdc8b1f465e0b756e4512be08773",
+      "bytes": 958,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/anchors.js",
+      "sha256": "ea9a479b1e98d88235ffa6736d0405e2119e9dde7b5249b72185488ab2527261",
+      "bytes": 2386,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/applyReviver.d.ts",
+      "sha256": "bc41a8e33caf4d193b0c49ec70d1e8db5ce3312eafe5447c6c1d5a2084fece12",
+      "bytes": 445,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/applyReviver.js",
+      "sha256": "7271668f41f264e4b9aeb184629cfd11c510b401c5a797fa7194d17a9652976e",
+      "bytes": 1950,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/createNode.d.ts",
+      "sha256": "33a6d7b07c85ac0cef9a021b78b52e2d901d2ebfd5458db68f229ca482c1910c",
+      "bytes": 662,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/createNode.js",
+      "sha256": "a39d14026d4cc6ff8d76d90db30c41facc26a146ebed30783bcf28e40b5caa65",
+      "bytes": 3138,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/directives.d.ts",
+      "sha256": "9e5b8137b7ee679d31b35221503282561e764116d8b007c5419b6f9d60765683",
+      "bytes": 1910,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/doc/directives.js",
+      "sha256": "8f02c3c03571e377e33680b68027d4336234d7a6da3d8c6a8b7f1183c1c428ff",
+      "bytes": 6237,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/errors.d.ts",
+      "sha256": "bea7cae6a8b2d41fd1a9d70475b54d741dd7ca2103904934858108eec0336a69",
+      "bytes": 1260,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/errors.js",
+      "sha256": "c389d9c448193ce1bcb9641f5eda62cbe56467b2104357d2fc8dd86df88cb07b",
+      "bytes": 2118,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/index.d.ts",
+      "sha256": "9f85a1810d42f75e1abb4fc94be585aae1fdac8ae752c76b912d95aef61bf5de",
+      "bytes": 1394,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/index.js",
+      "sha256": "2d58984e0ae80de4acbd8f009fab332f5ce77d9e1a5f138a3058a0ada6567fb9",
+      "bytes": 1769,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/log.d.ts",
+      "sha256": "7c33f11a56ba4e79efc4ddae85f8a4a888e216d2bf66c863f344d403437ffc74",
+      "bytes": 226,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/log.js",
+      "sha256": "f6ccc3593357801851aa1023b202f842733043ac3b25773048d836f89de8108d",
+      "bytes": 459,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Alias.d.ts",
+      "sha256": "a971cba9f67e1c87014a2a544c24bc58bad1983970dfa66051b42ae441da1f46",
+      "bytes": 1077,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Alias.js",
+      "sha256": "139f5fbb3e7727a9cea89e16b2518f9ffe2e3a37cfb46717e60d23da7d6e739e",
+      "bytes": 4042,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Collection.d.ts",
+      "sha256": "06b37153d512000a91cad6fcbae75ca795ecec00469effaa8916101a00d5b9e2",
+      "bytes": 2909,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Collection.js",
+      "sha256": "e2d3ffdc9a997774602e72b296fba641558bc7355c9f12a3ee0502fb1e541306",
+      "bytes": 5221,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Node.d.ts",
+      "sha256": "961fa18e1658f3f8e38c23e1a9bc3f4d7be75b056a94700291d5f82f57524ff0",
+      "bytes": 2538,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Node.js",
+      "sha256": "b57b42071f7ebab633626858656ec5187617f2290c272e87edc57467ef591215",
+      "bytes": 1382,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Pair.d.ts",
+      "sha256": "7821d3b702e0c672329c4d036c7037ecf2e5e758eceb5e740dde1355606dc9f2",
+      "bytes": 1118,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Pair.js",
+      "sha256": "d5dad67916ba0e864a892da63265a062c45c15a191349ef50a540f2ddbae93e5",
+      "bytes": 1232,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Scalar.d.ts",
+      "sha256": "afb5e9a110ff72b60783e0fe65ce1a28adbe6ab5f30d2dc31e2fb099e0f86de4",
+      "bytes": 1792,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/Scalar.js",
+      "sha256": "616ac0f6a0a5a6565307a4bb4443691b0dd019c03d6bb8777353750bd3459487",
+      "bytes": 759,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/YAMLMap.d.ts",
+      "sha256": "57cbeb55ec95326d068a2ce33403e1b795f2113487f07c1f53b1eaf9c21ff2ce",
+      "bytes": 2376,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/YAMLMap.js",
+      "sha256": "d140cfc5aa8d28737bd3c993d977d5a10ab81efe221e36708ac45b3cf18f5dce",
+      "bytes": 5105,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/YAMLSeq.d.ts",
+      "sha256": "8a641e3402f2988bf993007bd814faba348b813fc4058fce5b06de3e81ed511a",
+      "bytes": 2511,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/YAMLSeq.js",
+      "sha256": "9f89417f3cba5f22a4436f67a9ff9dce627344b5874d2ed7957ff9acffb030e4",
+      "bytes": 3667,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/addPairToJSMap.d.ts",
+      "sha256": "8f648847b52020c1c0cdfcc40d7bcab72ea470201a631004fde4d85ccbc0c4c7",
+      "bytes": 236,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/addPairToJSMap.js",
+      "sha256": "e4977864d75c1fdbf7fc78c9f4329406e153deccfff090fd812dae2b27e6c2c2",
+      "bytes": 2338,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/identity.d.ts",
+      "sha256": "a00362ee43d422bcd8239110b8b5da39f1122651a1809be83a518b1298fa6af8",
+      "bytes": 1379,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/identity.js",
+      "sha256": "1a7cb042ae725ff68d05dc503efbbecbe65281f18b23dfc23f12d1749a440cfe",
+      "bytes": 1794,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/toJS.d.ts",
+      "sha256": "cbef1abd1f8987dee5c9ed8c768a880fbfbff7f7053e063403090f48335c8e4e",
+      "bytes": 986,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/nodes/toJS.js",
+      "sha256": "34de93bb4e16abbf317210a7bd1b062ed20acb028cd8395b69b591f433e277b6",
+      "bytes": 1292,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/options.d.ts",
+      "sha256": "1720be851bdb7cdbff68061522a71d9ddaa69db1fe90c6819a26953da05942f2",
+      "bytes": 11186,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst-scalar.d.ts",
+      "sha256": "079c02dc397960da2786db71d7c9e716475377bcedd81dede034f8a9f94c71b8",
+      "bytes": 3528,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst-scalar.js",
+      "sha256": "2f72b634348b04b395408ac427fb4f8ee67432244c327561d4b755a28a783b34",
+      "bytes": 9382,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst-stringify.d.ts",
+      "sha256": "a7595cbb1b354b54dff14a6bb87d471e6d53b63de101a1b4d9d82d3d3f6eddec",
+      "bytes": 310,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst-stringify.js",
+      "sha256": "4d14a7a286cff9c1a578ab15839388ea76f77ae79293db25b235394bcc377b51",
+      "bytes": 1799,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst-visit.d.ts",
+      "sha256": "1f49a85a97e01a26245fd74232b3b301ebe408fb4e969e72e537aa6ffbd3fe14",
+      "bytes": 2241,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst-visit.js",
+      "sha256": "525535fc05841407420be6505804c74d873eb3aaa9319679896f7a24a474ca01",
+      "bytes": 3986,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst.d.ts",
+      "sha256": "9c38563e4eabfffa597c4d6b9aa16e11e7f9a636f0dd80dd0a8bce1f6f0b2108",
+      "bytes": 3500,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/cst.js",
+      "sha256": "acc25760d010068844f36f4aefc7fe6f5f6048fd7f8fcc29d4290e154819d1a4",
+      "bytes": 3242,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/lexer.d.ts",
+      "sha256": "c7200ae85e414d5ed1d3c9507ae38c097050161f57eb1a70bef021d796af87a7",
+      "bytes": 2921,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/lexer.js",
+      "sha256": "cb30a2c4628e270ee810530217f3f7bb0f2730ab89f8fbaf1f8a73ccd1883cf5",
+      "bytes": 24149,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/line-counter.d.ts",
+      "sha256": "3dfcd0a3bfa70b53135db3cf2e4ddcb7eccc3e4418ce833ae24eecd06928328f",
+      "bytes": 733,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/line-counter.js",
+      "sha256": "ddfd11ca2cdd42d36bc6c3090a31c21e6bbcc90bf3498bf6aacfbb30c5d79436",
+      "bytes": 1445,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/parser.d.ts",
+      "sha256": "4edb4ff36b17b2cf19014b2c901a6bdcdd0d8f732bcf3a11aa6fd0a111198e27",
+      "bytes": 2534,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/parse/parser.js",
+      "sha256": "0adc5ffa51ffa4c0ceed1f80efa8b188d10f58c7b9389a6d46bc861e6bff34e1",
+      "bytes": 35551,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/public-api.d.ts",
+      "sha256": "810f0d14ce416a343dcdd0d3074c38c094505e664c90636b113d048471c292e2",
+      "bytes": 2864,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/public-api.js",
+      "sha256": "9b318ac7b3a3751127c74f59dd1dd209230a70ca116000348b82faae189f72f0",
+      "bytes": 4187,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/Schema.d.ts",
+      "sha256": "a820499a28a5fcdbf4baec05cc069362041d735520ab5a94c38cc44db7df614c",
+      "bytes": 787,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/Schema.js",
+      "sha256": "d3b1bc956a766e2489c36114366f3b3f89762a257ae05ff6271ee3fc8c2a9bf5",
+      "bytes": 1547,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/map.d.ts",
+      "sha256": "e1b042779d17b69719d34f31822ddba8aa6f5eb15f221b02105785f4447e7f5b",
+      "bytes": 88,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/map.js",
+      "sha256": "769207eaa56e34c113da10cdc22da845f92b4080ff2b921a72847a38d3ac03d8",
+      "bytes": 483,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/null.d.ts",
+      "sha256": "68c7d5fe67e3dd9e0ae4809a37541e79c86c639758f6d93c478c900a23b3c715",
+      "bytes": 108,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/null.js",
+      "sha256": "f5d5f694ea3a42ef136e0fbcc674dfd7aa0a3da2b8d62183fb750166a12e52bb",
+      "bytes": 469,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/seq.d.ts",
+      "sha256": "6858337936b90bd31f1674c43bedda2edbab2a488d04adc02512aef47c792fd0",
+      "bytes": 88,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/seq.js",
+      "sha256": "51fc0e8bfc63d1d9c7c66b0370a069bb33e0dad865080ff76802803597b9909a",
+      "bytes": 484,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/string.d.ts",
+      "sha256": "15cb3deecc635efb26133990f521f7f1cc95665d5db8d87e5056beaea564b0ce",
+      "bytes": 83,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/common/string.js",
+      "sha256": "51d0b3aafab2ffa4ad9d86656a3b92c4b4824d0a8806423882ea5f92a1bf8d11",
+      "bytes": 457,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/bool.d.ts",
+      "sha256": "10e79425c8cb25ab4039f10bd844fb147bace0bbc1ea50b14cd6684e0e54d8b8",
+      "bytes": 108,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/bool.js",
+      "sha256": "9fa696b1efc38cf8c73a398f30d9f9841658aa5afd0b7a6b0822947c3991ba7a",
+      "bytes": 635,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/float.d.ts",
+      "sha256": "68f5e28618d07e0cd09f3c016fc2b5c597d41730cf7a5bc165bb137ee5d239c5",
+      "bytes": 166,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/float.js",
+      "sha256": "139e3964f0e626ad3741500faf51d855ff98eafa2d9e7523cac06260e4515382",
+      "bytes": 1510,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/int.d.ts",
+      "sha256": "5b1d8c847722d2137a61465051289c85b42cb7fbcd16c4a2818ae21f4cca32dd",
+      "bytes": 160,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/int.js",
+      "sha256": "f0e474254f6877d5dd23bb57017980931ab333a7eaa3d33872247a80d11f754d",
+      "bytes": 1407,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/schema.d.ts",
+      "sha256": "4763b3c6a3bfc9864e5712ca1d4a5ac2817e9d05aef44a0a1556bb449bb2bd06",
+      "bytes": 98,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/core/schema.js",
+      "sha256": "481d7c64817b40090d519fb65bd83730dadd4c6baec1440b9bf85d29e52c046e",
+      "bytes": 509,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/json-schema.d.ts",
+      "sha256": "c82708af4dcb3fb9dfacbadc6faf9cad4f2d07ffce12407f8cf9778af37bbefe",
+      "bytes": 1998,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/json/schema.d.ts",
+      "sha256": "4cb584df88ebd02a7f14013b5d83a7cedd9b1551ad871a58c94dff44520fb1ea",
+      "bytes": 118,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/json/schema.js",
+      "sha256": "9efdd848455f6e0621feb13f3eb762453cb02b09d5e04b6501163cfb26af27ed",
+      "bytes": 1900,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/tags.d.ts",
+      "sha256": "213e4f26ee5853e8ba314ecad3a73cd06ab244a0809749bb777cbc1619aa07d8",
+      "bytes": 1423,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/tags.js",
+      "sha256": "dba2f42d4dbe8cc8b13f662fd97d253da2da5567e71c47115305efede5a888f2",
+      "bytes": 3239,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/types.d.ts",
+      "sha256": "281744305ba2dcb2d80e2021fae211b1b07e5d85cfc8e36f4520325fcf698dbb",
+      "bytes": 3763,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/binary.d.ts",
+      "sha256": "d67098dd1ebde01f58645901458c5f7b4fe6a32558e92c91db4883e74d1b5a4d",
+      "bytes": 83,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/binary.js",
+      "sha256": "15d7b0b8516c8190b191ec9a0adaab16808d09751ef534d7829512944072011f",
+      "bytes": 2800,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/bool.d.ts",
+      "sha256": "4ec1099a421a4519d614a09f4d88aebd4e2eae1f1840d7b6d06c648f1624e426",
+      "bytes": 174,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/bool.js",
+      "sha256": "80a0046224dac3437f22e3b27b0180e1aad82277ab2fee4769094c6d12d67b6f",
+      "bytes": 841,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/float.d.ts",
+      "sha256": "68f5e28618d07e0cd09f3c016fc2b5c597d41730cf7a5bc165bb137ee5d239c5",
+      "bytes": 166,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/float.js",
+      "sha256": "a90c44db83152e4d902d46f667737dac90aa86b401abdefe89371ac3bd03abfe",
+      "bytes": 1626,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/int.d.ts",
+      "sha256": "c2a157c5321741265c9e070abdb168bd62c960a8e42fe19b268a13f019e0866b",
+      "bytes": 200,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/int.js",
+      "sha256": "5ff72b08fecc3a924d4a76658a304859db5edb4fadf8893ee837aa06bba60a52",
+      "bytes": 2232,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/merge.d.ts",
+      "sha256": "d0f51295f868055927afc9c23e5077f17b0db247978becf7644612290b18cc45",
+      "bytes": 459,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/merge.js",
+      "sha256": "9c85b5e026e4369a96f3f7b5bc6c05da102dfa2968950b17986201cfe0be542c",
+      "bytes": 2616,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/omap.d.ts",
+      "sha256": "9c37dc73c97cd17686edc94cc534486509e479a1b8809ef783067b7dde5c6713",
+      "bytes": 936,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/omap.js",
+      "sha256": "3174270cd59c0f0e3ffd73b3b44c4de679efd5c681325b7aac8e0935d547bee8",
+      "bytes": 2581,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/pairs.d.ts",
+      "sha256": "e2e85e40eb6108d06a7c2116bb4fbaad323709f979c8135588619b63089efec9",
+      "bytes": 725,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/pairs.js",
+      "sha256": "46ba76da72ad65a6202358c486c6a3084ab7c48a8eb5be60d241d9e198c5a9b5",
+      "bytes": 2854,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/schema.d.ts",
+      "sha256": "4763b3c6a3bfc9864e5712ca1d4a5ac2817e9d05aef44a0a1556bb449bb2bd06",
+      "bytes": 98,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/schema.js",
+      "sha256": "a7320808484dc6d04817b33b2d09b65ead7ffc1c672ab54e068a80972b17702e",
+      "bytes": 912,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/set.d.ts",
+      "sha256": "5fe2ef29b33889d3279d5bc92f8e554ffd32145a02f48d272d30fc1eea8b4c89",
+      "bytes": 1259,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/set.js",
+      "sha256": "e4553b0cbde79090884908f44bb3b4afd04935fc23656a1b87ec1af87f24427a",
+      "bytes": 3114,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/timestamp.d.ts",
+      "sha256": "90e99573b3ab716e9203d32e8d9dd1fdb78c125128ffb8deed821c096885338e",
+      "bytes": 194,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/schema/yaml-1.1/timestamp.js",
+      "sha256": "b157c946dc1b8854aadc4e7994b268ec8afe6d916721cb3580e0752c7d15a5f7",
+      "bytes": 3775,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/foldFlowLines.d.ts",
+      "sha256": "e27605c8932e75b14e742558a4c3101d9f4fdd32e7e9a056b2ca83f37f973945",
+      "bytes": 1273,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/foldFlowLines.js",
+      "sha256": "7819679e80222b80c564ea4a9cf3145fa4d5e28a6cfbac248283ac55b0249761",
+      "bytes": 4885,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringify.d.ts",
+      "sha256": "0132f67b7f128d4a47324f48d0918ec73cf4220a5e9ea8bd92b115397911254f",
+      "bytes": 865,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringify.js",
+      "sha256": "38efb5bc5553e98fee58c825a88131c59184368d8689e3e6f43c652a06e9c167",
+      "bytes": 4534,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyCollection.d.ts",
+      "sha256": "7f03bfa106e6045d0ed9b1b3812df4c6edf70e231be92acb54c910530aefb7c4",
+      "bytes": 528,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyCollection.js",
+      "sha256": "b55fd3b6e3f1346bbcd1fcdc48a59c089b7a4b0e6fac2b46846f7828f9488600",
+      "bytes": 5718,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyComment.d.ts",
+      "sha256": "318c659afa92036e0c838821c40509e34506831f05acc9c2b182ccd39faa265f",
+      "bytes": 419,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyComment.js",
+      "sha256": "490bff57104b7cfdb1893f14528610bb4d0a63c29b314e122233cf308cf96662",
+      "bytes": 801,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyDocument.d.ts",
+      "sha256": "10eafb672440a5e93d378943b497a7dbd16ac5e63d843edec753d1fa3c3e8e20",
+      "bytes": 260,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyDocument.js",
+      "sha256": "dd5ba1813a16b62955c466bce8d1c16254e90b36d688f863c508dc8fe38f2afe",
+      "bytes": 3104,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyNumber.d.ts",
+      "sha256": "f0443725119ecde74b0d75c82555b1f95ee1c3cd371558e5528a83d1de8109de",
+      "bytes": 147,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyNumber.js",
+      "sha256": "26a1980d34a21a80704d356d475a0187a24ebcbeb37a2e3b149d4d791bb65598",
+      "bytes": 808,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyPair.d.ts",
+      "sha256": "c0629a169c48068fc384a22bde7e0c4ec35c34e7e6b19b83fba4c378b8fe05cc",
+      "bytes": 248,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyPair.js",
+      "sha256": "bc03ae533d85bf9122e87c0a256c841ae7fbf063499bc3034d49fd9f7b200659",
+      "bytes": 5470,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyString.d.ts",
+      "sha256": "7794810c4b3f03d2faa81189504b953a73eb80e5662a90e9030ea9a9a359a66f",
+      "bytes": 357,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/stringify/stringifyString.js",
+      "sha256": "4113b71a9c4c087a197f71452794a6acb9929111f569c973ff4efe7caee8f777",
+      "bytes": 13345,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/test-events.d.ts",
+      "sha256": "5e75986c9b907573b9ea4880e226f96dd189acc668cb24db0ac08651e6cf3068",
+      "bytes": 96,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/test-events.js",
+      "sha256": "5ff5e7f170702d75d4bfd5ef24a35fc95dc2871680c0ae4d714137d4c2cde571",
+      "bytes": 4274,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/util.d.ts",
+      "sha256": "b074516a691a30279f0fe6dff33cd76359c1daacf4ae024659e44a68756de602",
+      "bytes": 835,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/util.js",
+      "sha256": "193b1d92fb7641d78f17a8f560cbe44dd7cdede2eb8935bacd4ca30df2f1a17a",
+      "bytes": 1008,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/visit.d.ts",
+      "sha256": "e39090ffe9c45c59082c3746e2aa2546dc53e3c5eeb4ad83f8210be7e2e58022",
+      "bytes": 5048,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/dist/visit.js",
+      "sha256": "a757e3b924af184b25e2386d1678b1fe341805a516ebf9bccee219b47aebd5e7",
+      "bytes": 9253,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/package.json",
+      "sha256": "1c6441703d8204a23ded0d37ddf57c3b69d821dc392f20852d1f605bb9b8861c",
+      "bytes": 3254,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/node_modules/yaml/util.js",
+      "sha256": "2f1db26f6cc426ef698210b592f40cec49be1b6c4b34e7f2d61904786242bd85",
+      "bytes": 80,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/package.json",
+      "sha256": "337b94eff934bf6a1adce50e82c4942ea19018f2bafb2ac2e1cc617c2273b710",
+      "bytes": 320,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/contract/manifest.js",
+      "sha256": "ec468ad629cbefa4f7b3e95342683a17b12bbffe0cbc7006f43dd21cf19efe68",
+      "bytes": 14251,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/bin/hm2b.js",
+      "sha256": "d00b7748d1437666298894d1d1c6e77be7a724627a3f8560620da85cb6936639",
+      "bytes": 494,
+      "mode": "0755"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/package.json",
+      "sha256": "337b94eff934bf6a1adce50e82c4942ea19018f2bafb2ac2e1cc617c2273b710",
+      "bytes": 320,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/atomic-fetch.js",
+      "sha256": "0fcbfc8a1720dc2fb1473bc0ca0851847500e4e1431d664519ccc06d77129b10",
+      "bytes": 4368,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/atomic-intake.js",
+      "sha256": "e08ac4999a8efe3afdf79beb759beed70856b0185f0a07efb208f22d3db2197d",
+      "bytes": 22354,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/baseline.js",
+      "sha256": "5cf7b1471164e7dcea641c25c5ae81f6b224bd0855ecfb0a3bc9592d8f151dab",
+      "bytes": 4421,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/bench.js",
+      "sha256": "418f3180090c92f4b462eddc7c39af2b548420047d60b03d1d6a889a84bbedee",
+      "bytes": 2183,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/checks-drift.js",
+      "sha256": "42095b84b0fd9539bbb0ac31d96d82d6e77a714c5217c4a0d51922a86dd49712",
+      "bytes": 4900,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/claim.js",
+      "sha256": "a73b5df32a706be760e52c3a2ebb98cd7e7cab24919046e269e728df0950d609",
+      "bytes": 6584,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/cli.js",
+      "sha256": "3974bc9ed0f9589d5f87b978718ba97ec962a92645b06b4f2939200aa0442d90",
+      "bytes": 17453,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/cancel.js",
+      "sha256": "21ae764d3340e4c3c99b64960ed9ff740f0d36aa92d6d6a015bb507df91a0f07",
+      "bytes": 2865,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/check.js",
+      "sha256": "3b631f30c5ae91884af4e05b606cbd97c8f664fc0708c530ea0001b613c63a3f",
+      "bytes": 6679,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/hook.js",
+      "sha256": "611c0493fc1f5a282b34437d9af722bfcbaa50830a055f0d89d6bd3f33a8caf9",
+      "bytes": 5405,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/index.js",
+      "sha256": "cb83aeec4b5cbab6b2ecc8335ed9d512b9bb556b58f2a765e2f6f97aed91e1b8",
+      "bytes": 1063,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/next.js",
+      "sha256": "267ffd8aca3a66f48f71b245413085a5dc0fc52630d09c01180a1badb12b29d2",
+      "bytes": 2220,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/pause.js",
+      "sha256": "946dc69fd02894b307f972fba565b5385552ed8fc55e1a650a551d6bbd3a26eb",
+      "bytes": 3350,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/platform.js",
+      "sha256": "a9c28f4b280f104889758c96a6ae34fb7f7620fa76b3ba46a09d52b28a81e96e",
+      "bytes": 5928,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/resume.js",
+      "sha256": "52a96a65acb5c0b8f3668ac5d3a5c97e884b3eb1dc3bdc44b12eb6eeb33e3655",
+      "bytes": 4363,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/run.js",
+      "sha256": "b7e63ab7bd71656029c7c33c01b8c50f978cd25a4347e6d7b04c0580e42869f9",
+      "bytes": 6122,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/skill.js",
+      "sha256": "8cae22e89f7cf48931b7cf8c6ce2e4c275efc5f3dab9edfee5ce70acf5b1b711",
+      "bytes": 2983,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/status.js",
+      "sha256": "7cbb711f6841db27b9127ed4d842d6cb621424ff7fce5a7a5c908c25c7259aaf",
+      "bytes": 15384,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/submit.js",
+      "sha256": "13e2ed44f11b8b7539f1bafa33f380e829e8d60bda4beaea09886b420a5b39e0",
+      "bytes": 15644,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/token-usage.js",
+      "sha256": "ecac4cd1947d2dedaf938aa9bfec40b0710d26a70721c44bbad1442780756659",
+      "bytes": 2467,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/commands/validate.js",
+      "sha256": "62ab10c021c7fc09262759ad6f7ed51169bf16b0bfe30b0d809a53c61f7f730a",
+      "bytes": 1622,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/errors.js",
+      "sha256": "0156e69c6227abe3ec283edc7c38fe8ebef6f4ce06933d8857dfbab3c10d836a",
+      "bytes": 1265,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/evidence.js",
+      "sha256": "cf07afa92145fbc9942469ad49993f164f842489457f9d7caca561608a0dd8cd",
+      "bytes": 5055,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/fetch-source.js",
+      "sha256": "6c1a2c164e00c325526d4644ecaa7a7335d503d6611c918b3d7b16a1dab798d3",
+      "bytes": 11226,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/gate.js",
+      "sha256": "ab2165369d94b7912a8b2f5733a61e4cb1fa71707ae7bcdc59c637864797fc72",
+      "bytes": 11041,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/hook.js",
+      "sha256": "f717a852f1db094ab525d0ccf14bca08c1f3bed2fdbeb64ad76ee2ea52d189ba",
+      "bytes": 6389,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/lock.js",
+      "sha256": "0c479b403c21a99986d40819d63c4b6af730b128ec6ce6c08338cc346c58b1c4",
+      "bytes": 3586,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/manifest.js",
+      "sha256": "2c409cca0821f16fd24be4be18a460b5a611752f40c7c6848ff81b29c6764040",
+      "bytes": 7413,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/paths.js",
+      "sha256": "4d4aaba42c99c0277e6533550a24e0aba285f835cac6f6918fe3a1317ae1d6ad",
+      "bytes": 2144,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/platform-scaffold.js",
+      "sha256": "9a9186ad4e56984a29b19aa42091c44006c27a67a6ce8cda25505a819a1bb986",
+      "bytes": 17375,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/platforms.js",
+      "sha256": "fb6d98976511786c76b33a2fbf6ffd4ef5fb8b02462867102fd92c74df80fde1",
+      "bytes": 57003,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/receipts.js",
+      "sha256": "686de56d593fa7443c7fa6c6b3da709009771f49b7ec19f8e26734704ed5744f",
+      "bytes": 1762,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/render.js",
+      "sha256": "c3edf8afacedeadde515b91f041421353627b698eb17444e50b6c782146a8446",
+      "bytes": 7538,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/schema.js",
+      "sha256": "da7939558f98c474e199711420d969cf2b4f82c2fce6e734ebd3583469399926",
+      "bytes": 1307,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/shell.js",
+      "sha256": "3454b602a878f908e72c75d8d1d1bfcc18d024deb50ea09adad49bec89b69588",
+      "bytes": 12873,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/skill-sync.js",
+      "sha256": "c0626b73d2f070325aeed5a86b2fc4ea32dad95253b0fda900bb9fad6c16b3de",
+      "bytes": 10729,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/skills.js",
+      "sha256": "05506095ce7555ea6900ab8f247f591033dce78b6d84f4574132e6ea69ba60dd",
+      "bytes": 13541,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/source-path.js",
+      "sha256": "1c6570aef9aa16f4726ba41f0dd05c87b83cd58588bd9d369a400d7c7f14051e",
+      "bytes": 759,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/state.js",
+      "sha256": "a5af9ba3248017c87a1aa14cf16b6da8054ad77cfca5c8129e9708075bbd6ce1",
+      "bytes": 33714,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/engine/src/usage.js",
+      "sha256": "ae5c5219da7e913ab8d74e0afbe93667e201c4d3e0f04dac417e6bd1be4989cc",
+      "bytes": 3542,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/schema/latest.schema.json",
+      "sha256": "9ea4d6dafd9510a87f65e2704e76fd156afd5ffdf889a6ab43836829020dc093",
+      "bytes": 1418,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/schema/state.schema.json",
+      "sha256": "08ff5219c95593995d6668f6d7a1a99b60662c77c6702058ff2934a35bcd6bab",
+      "bytes": 5255,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/schema/usage.schema.json",
+      "sha256": "de74712e8c7e8848c8e20b0ffe3e248f546852d7d3b54fa26284e80d6d641f9f",
+      "bytes": 1658,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/engine/0.3.0/runtime/runner/schema/workflow.schema.json",
+      "sha256": "fb5d6a0d9542f1f605121566df656b501880432b19d27f66e8ce1b6802719e80",
+      "bytes": 7095,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/install/receipts/runner/atomic-drvport.json",
+      "sha256": "54b4a14adee758e7777fe5ddfaf012dc4b3991ee63721faf83bb6745e8cfe52c",
+      "bytes": 157673,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/install/runtime.json",
+      "sha256": "445f94cce82b9b9cf2caaa1590f680f089c9821b8107a24fd942fce1309c1fdf",
+      "bytes": 8926,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/projection/roles.json",
+      "sha256": "a06aa5102bc2d9fd58e11f5e06b2ee6fe279dd501cbc4236483bb9eef15f5106",
+      "bytes": 7935,
+      "mode": "0644"
+    },
+    {
+      "path": ".hm2b/shims/hook.mjs",
+      "sha256": "f3b4ef7ad4ccf8dffe4aacbe3100cb3e81a7558cad471724f8f29527e36c2121",
+      "bytes": 14647,
+      "mode": "0644"
+    },
+    {
+      "path": "checklists/evidence.md",
+      "sha256": "0ebffb0cba6f278b337974f1538609f3be9111c9a5244a8aa78ca4694f1e040c",
+      "bytes": 3214,
+      "mode": "0644"
+    },
+    {
+      "path": "docs/git-commit.md",
+      "sha256": "61e7a264c42936dba619bef070bcf8b87f44497de86eb3de964a093878131310",
+      "bytes": 1585,
+      "mode": "0644"
+    },
+    {
+      "path": "docs/naming.md",
+      "sha256": "473c7e358b72658c3855ae7785acd76e49ee8d531d68b4c2a7dd2e7231659f90",
+      "bytes": 2969,
+      "mode": "0644"
+    },
+    {
+      "path": "docs/skill-writing.md",
+      "sha256": "7a8400be1fcb01152571c30b7193c2ec77a79baa1bb8a00938dcff882eae608f",
+      "bytes": 2356,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/.gitkeep",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/board-flash-gate/evals.json",
+      "sha256": "75ed8505fb7b9e8f51c99b807d9c953ceb01f74994571a4763e155b8b34dbaa1",
+      "bytes": 1450,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-boot-diagnose/evals.json",
+      "sha256": "16a7298a13eaa538310b10393ae2dde55eff09759fb491b1b9ff369c3a5faf71",
+      "bytes": 1154,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-case-run/evals.json",
+      "sha256": "5aa3d9436ad530a497dde24f2704db449e756f3d5c6a9ebc13f27ed2e8dbb652",
+      "bytes": 1063,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-driver-port/evals.json",
+      "sha256": "b727dfb9c7a695429807ed41db7e4655b1482718957c70b2dc060b367aec43df",
+      "bytes": 1229,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-flash/case-01-auto-burn.md",
+      "sha256": "1ab60f2ff296608a249cc7bf1da786f56cb8db0ccec52c3910ceb18707c65994",
+      "bytes": 8790,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-image-build/evals.json",
+      "sha256": "2ea797685ff6422b35894c3c9d4ce969b2369f45cc77558579fd3ea3428f2aa3",
+      "bytes": 2464,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-image-burn/case-01-auto-burn.md",
+      "sha256": "64812266fcfec4cdc91bf2544f851d6549dcc4766161bbac8561ce7717830c67",
+      "bytes": 8627,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-native-port/evals.json",
+      "sha256": "229127fbfa3db513062fbecdfd3fe717c0f750f8f42c6d559f979cfca497131c",
+      "bytes": 3030,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-serial-link/evals.json",
+      "sha256": "f54683023b6e16513e1eca70781294afc6f8648d0d24acd1c67fb36325c691f0",
+      "bytes": 1079,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/d21x-serial/evals.json",
+      "sha256": "03a59d572bbacd7e41dc2e5c0244eefd0b4060fab9387e164e0059c028c67724",
+      "bytes": 1588,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/drive-adapt-handoff/evals.json",
+      "sha256": "eb016eff2e39391d634eefd6e0d279529bdf392770f48f6dc923ee22ee68a72f",
+      "bytes": 957,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/driver-adapt-layer/evals.json",
+      "sha256": "b46bc4212b6eff0f8d5e22146decf5b5ccee5968c0aea854359000eda629be5f",
+      "bytes": 2360,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/driver-migration-goal/evals.json",
+      "sha256": "aec6d4b38fb5913152d52b4fb0171b29fa05b5aa60117b208523f199759c1f20",
+      "bytes": 4002,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/driver-migration/evals.json",
+      "sha256": "45c2ee02e41c4ad714e3333123a4d1510a1250fbc2f1a2cf0840136037152369",
+      "bytes": 2460,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/driver-survey/case-01-d213-survey.md",
+      "sha256": "040050491ee0a15a2c910456aaf9132651fb4959958685b7ff65d9c92e2072c8",
+      "bytes": 2267,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/hm2b-workspace/evals.json",
+      "sha256": "83ffe7f9148b4a883be74729b03f572f40c69c1faf040f0ab8fc50ba11988bd8",
+      "bytes": 1062,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/liteos-qemu-verify/evals.json",
+      "sha256": "f20eee55ad52e9e9f1b3cbd12725305ddc858b92ae7853422ed68d7175b0994c",
+      "bytes": 2033,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/osapi-map/case-01-d213-plan.md",
+      "sha256": "3d80a98ce922600670dfd3f63fb80b344c122311d9b04d1a8e9f8f27dfa244d2",
+      "bytes": 3696,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/osapi-map/case-02-d213-board-rewrite.md",
+      "sha256": "b3123ee6173f0d3df68381288c7c51a59092d69cdb1e679486e6665919953c9d",
+      "bytes": 3921,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/osapi-map/case-03-mh2457-freertos.md",
+      "sha256": "e62cf29e7f32172e3b3a7abb01415ce43697a7e1fe87069192011c0f0e7235fa",
+      "bytes": 3869,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/osapi-map/fixtures/mig_check.c",
+      "sha256": "4d1558ea8c1b8a2cbc0709614b72bbc5199fe95dd27731de908e628782d16fa6",
+      "bytes": 20042,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/osapi-scan/case-01-d21x-scan.md",
+      "sha256": "934ea932e420c864bf14cc7811cafff6c6a943ec2f3e517c7e1d17bdb571680e",
+      "bytes": 2159,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/osapi-scan/case-02-makefile-project.md",
+      "sha256": "bf37be4f135a558f38a035338ae0125e4b262c84a21321a77c01fb2e43648abd",
+      "bytes": 3459,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/serial-web-console/evals.json",
+      "sha256": "d6d40d57e0e2aa18907eb2e2777491402f07a29aed7ddf237748da8823624611",
+      "bytes": 1544,
+      "mode": "0644"
+    },
+    {
+      "path": "evals/set-goal/evals.json",
+      "sha256": "df6bd31a29196b40184f6446d2dd7d3f65ab5e3ec98cc62c297237a730bd9751",
+      "bytes": 3482,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/INDEX.md",
+      "sha256": "232d03e8304f68767fb7c5a49a673678958f1e7162fb3075cb9e50566e726152",
+      "bytes": 6803,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence.md",
+      "sha256": "a856ee115a49488ed6e97d921b4405c40514844ee1a9753810476522005edd9b",
+      "bytes": 3303,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/adapt-layer.md",
+      "sha256": "cc05760a4ca47eb2cc6404e227e6be648485ce56fb67fea4de888e0080234bdb",
+      "bytes": 903,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/baseline-green.md",
+      "sha256": "9ece5d5f46bed2a56d8f32e5b66a2e0ed0322516bd9ab96bded89dd1f66eb612",
+      "bytes": 562,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/cases.md",
+      "sha256": "74ba553362b771b377834a6aba0d2aa236c063f0228d38e0c102c5d18b04bab3",
+      "bytes": 329,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/closeout.md",
+      "sha256": "e98fe82f36ca8f39dd828cc4bc0636ff2e64b2f19b926982f8d6ba1306614ced",
+      "bytes": 2661,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/driver-port.md",
+      "sha256": "775e00faa5dc76e9cf46be7b916087f8d02ae6981372157f9cd128358e9359a7",
+      "bytes": 626,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/fetch.md",
+      "sha256": "30d49741ca529d4d7cc3b8379c4150cf7c026644d9763792219bb6af57d270d0",
+      "bytes": 4010,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/goal.md",
+      "sha256": "f54e89291114aadf972809a440dad5d828fa63761a38c20925cad2d0318d8739",
+      "bytes": 464,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/green-compare.md",
+      "sha256": "dccd12d54c01c27d2564dda9799ac0e9efc52964fb0f8db263c601526666f6ba",
+      "bytes": 1711,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/handoff.md",
+      "sha256": "0b72f311d6e87aba29c6c1944a1f4b2b057cb3f68f5884b739c372ea13b91a6c",
+      "bytes": 1367,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/kernel-port.md",
+      "sha256": "71c2e17c196a5fe8e968e8479d38ddd842d5002630d424f3ac28eb455f6ef6b6",
+      "bytes": 350,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/osapi-map.md",
+      "sha256": "b7dff41150f72b193946bcc7486d28e6ac6353abe25a9c7bef7345f45cc55b0e",
+      "bytes": 1181,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/osapi-scan.md",
+      "sha256": "084881bf4b2322322e4bab3edd4a43df9cc4d3c07a3ad09c33906c5436d19e14",
+      "bytes": 240,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/profile.md",
+      "sha256": "ee9ec66cf8c87df2a200a6dc69cff1b02b3184133033eb0b5ad457918b462c55",
+      "bytes": 1208,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/serial.md",
+      "sha256": "29cd5f51974fb6d64bd2314152c2b6840c2acfca72f6d27cb1a27767fc59db29",
+      "bytes": 802,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/survey.md",
+      "sha256": "315b2189488e4236b9480959fcd5e06538b8d678a1e321d676149125a86bac89",
+      "bytes": 141,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/evidence/target-red.md",
+      "sha256": "b62670e60a72cb0413ca784926b453e8c438894a9f8e9b86e6b4a1af513c4e6d",
+      "bytes": 591,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/class-recipes.md",
+      "sha256": "a9964d45ee4a1e0be7cb6f5aafeed92b0902d2e7783bdaebecec6bbeaafb91ae",
+      "bytes": 6093,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/compile-probe.md",
+      "sha256": "83cb0a404dca88cf73ccba0512bc6377aaa8da87c1f4acd45bfc0b1079ab1f87",
+      "bytes": 4438,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/consumer-surface.md",
+      "sha256": "9b4bdf59cc0ee94fe48dac342e832b51ddd921ae8d35c8a17f06424a563f1339",
+      "bytes": 6286,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence-fields.md",
+      "sha256": "014b65e83f188bcbfcb89aaa7a956fe9d5d1c4296de3a2717fc8edbd08553cf7",
+      "bytes": 6855,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/adapt-layer.md",
+      "sha256": "f4863b69c768ad11b7b8a0daf6e6a5e192e2b4ab121645bc9ebb67f55d7c68ad",
+      "bytes": 1850,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/build.md",
+      "sha256": "575178e91325eb8e72118bdea1ffe29742e9fb1ddc9078a9a79f1ee324ac36f6",
+      "bytes": 2276,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/cases.md",
+      "sha256": "b3ae63c43c0c6966ca14cd54cd262c86c86d4e32a610ac898a361eb653e64777",
+      "bytes": 1347,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/closeout.md",
+      "sha256": "df572af7f21e92b0756c117735362aef49cc4555200481d6d73fcf49d8ff89b6",
+      "bytes": 5446,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/driver-port.md",
+      "sha256": "2ff0b6b1692d3e7062e3d3507e17c00ae3705ee39a369237b295a83ed38e54ed",
+      "bytes": 9429,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/goal.md",
+      "sha256": "9ad6e1f04a412373e61d9e1fe7a7aac6cf7ea3533a2a34ef9c00b5baa2438533",
+      "bytes": 1576,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/green-compare.md",
+      "sha256": "09318f75a462338c904f18c6a2c5afa9e6794696eb69bb5b8867b9555d9fb2a7",
+      "bytes": 1676,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/kernel-port.md",
+      "sha256": "e86eceba8b29661d54006f0152748224f107ed7a7f16de9ea0a19ae8ec2c8966",
+      "bytes": 3699,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/migration-verification.md",
+      "sha256": "98bfd5769e10bede6e564790f3a9b9e57ef928815561b3badb27b0ea48c80d1e",
+      "bytes": 3927,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/osapi-map.md",
+      "sha256": "2af781fef28f7fa1454e7e24bc492ad53632081ec8e85dfd1ca89bb7933e62e5",
+      "bytes": 1858,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/survey.md",
+      "sha256": "39cde170b69b9980d9b5a5fedf835aee54ca453dce2bef9b64db0015c8e09bf7",
+      "bytes": 1586,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/evidence/target-red.md",
+      "sha256": "b4ab976a92fe1a50feaa1c22a215d35d6f2d2a6ba3f3f00e540cd9cbf90d7f33",
+      "bytes": 1270,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/examples/wdt-native-ce-integration.md",
+      "sha256": "1294cb24144b82a6f51668f65c08f2253191260ba7d2ebf24188b372aefa30a6",
+      "bytes": 4132,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/examples/wdt-native-worked-example.md",
+      "sha256": "5046fa89a6703d639909a4206b980494c3a527219a6ce8047a5118b10fb04b16",
+      "bytes": 19690,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/native-mapping.md",
+      "sha256": "635e8d1b40e7fcfc17e6930e29c4d6af1f8a7a6ac2012600e2a1f53388bdb427",
+      "bytes": 36140,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/patterns-ab.md",
+      "sha256": "d2b73d3fbe49fccfc2eb21fa1faf2b838c87537eae03e7e7f21daf9a88b4f02e",
+      "bytes": 8751,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/platform-bringup.md",
+      "sha256": "04b578d04615961baa58d3d3fc6b308f880ba4920f8c7658b62e4abfc0c5881f",
+      "bytes": 6749,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_blk_native.h",
+      "sha256": "552cf98161187160f631519d06d17ad5bad77d369d0356a1c088cc4ac97e524d",
+      "bytes": 2108,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_bus_native.h",
+      "sha256": "c6d2d6b7e78e49e27c3353ae433cc184b28e193ff2b4f790e85d5d8c5cb5e3ee",
+      "bytes": 3017,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_console_isr.c",
+      "sha256": "2278b74535ffbc0d92b2146f95702ce9b000f591fd4bd81cc0fc52c71985e119",
+      "bytes": 2217,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_console_isr.h",
+      "sha256": "a17a0852269c53907fc8408d45db7f1075d41aa3f686cae23614e91fe04095ba",
+      "bytes": 1182,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_los.h",
+      "sha256": "eaff59348385c98abd414fe2d1e4a7668773ad6ad826686b8f40cc5bea0c47c5",
+      "bytes": 5884,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_los_hal_sem.h",
+      "sha256": "a0ac37cf7dd2b43a325b789f7aff681813918c97591ae588600b068c46826477",
+      "bytes": 1579,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_native_dev.c",
+      "sha256": "ad82e4b57731caeb8a603ab59875da73247b61e6d5ffce287555af94cb5eb070",
+      "bytes": 6541,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_native_dev.h",
+      "sha256": "34bde79e388171813c7e4024f9f6521923a0fefcef106dbc3e866f828e4e9bea",
+      "bytes": 3606,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_native_init.c",
+      "sha256": "314af1d7dc1ab022064e4406e6a7e9bf974ae45dd4a3dc9390d4c956098d2644",
+      "bytes": 1091,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/native/templates/aic_pin_native.h",
+      "sha256": "001b5836c5a5325d317cf972a85006207fd3fcc63dbd35ab8357df5d55fafa58",
+      "bytes": 3355,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/atomic/source-assets.md",
+      "sha256": "f5b6d93099cea59e1bfdece6f2a6a310971348971afc170c4d1686bbd231354b",
+      "bytes": 5927,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/os-api-mapping/freertos-to-liteos-m.json",
+      "sha256": "c3e4f3103e1c8d4dab155e225c82e999680c67a1cf6e5c3c0200ec481c97b0fe",
+      "bytes": 55409,
+      "mode": "0644"
+    },
+    {
+      "path": "knowledge-base/os-api-mapping/rtthread-to-liteos-m.json",
+      "sha256": "3ca5a0e5f8aa7422413c27af5501062abf412b0ef2c913c961409597d20952cf",
+      "bytes": 62396,
+      "mode": "0644"
+    },
+    {
+      "path": "roles/drvport-architect.md",
+      "sha256": "b8078145aded25e97a89720a61a1a06c3f7a6d62c10907aa2578de4dfaa1e335",
+      "bytes": 2849,
+      "mode": "0644"
+    },
+    {
+      "path": "scripts/next-batch.mjs",
+      "sha256": "d2dc2e0a98410b11c5ebcfd6e8037d3448a7f25046a289edc975ceceae8f0c85",
+      "bytes": 4400,
+      "mode": "0644"
+    },
+    {
+      "path": "scripts/provision-env.mjs",
+      "sha256": "000140ecd52f59d2720e6fab954aca4ea904382bacdafc3e92a518f65dce9c0a",
+      "bytes": 9909,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/aicdoc-archive/SKILL.md",
+      "sha256": "e0dac12ec854e8c55e92756c06ccbcb3f72a12efa8f169e485a7707cce00660f",
+      "bytes": 5433,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/aicdoc-archive/scripts/aicdoc2md.py",
+      "sha256": "1d05c547ded4a940ca38f94dad00cfc191fed8d338bff18633fb757078f0d532",
+      "bytes": 18785,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/board-flash-gate/SKILL.md",
+      "sha256": "ac6cd5c40440089d3428c3cce0cc82ed00f37abc0c1042ceacf8d0afa79172fe",
+      "bytes": 5317,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/cua-driver/SKILL.md",
+      "sha256": "cd1a1f4c77caf1565f51c6993cffe5ec09e88b5543e177c358d86e695449ef0a",
+      "bytes": 6175,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/cua-driver/references/cua-driver-install.md",
+      "sha256": "9ebce68c5b9126a24972148e63922f50b416c9f84fce9707cd9534f757561115",
+      "bytes": 7988,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-boot-diagnose/SKILL.md",
+      "sha256": "454696b8b3071e8e78e49dde098112fa4ab846f3f4f581790b4e1d98b9016786",
+      "bytes": 7419,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-boot-diagnose/references/cases.md",
+      "sha256": "4e68a2390b3177ada0da272671d07790542a8c90b95568b2dfa4a2eddd0108f6",
+      "bytes": 4776,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-case-run/SKILL.md",
+      "sha256": "ab7fda6c76ff855a40507fe791553a28391ccc39a6b55fc1e20d3882ae57aa45",
+      "bytes": 7201,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-case-run/references/commands.md",
+      "sha256": "4e34c958e97def215550776d1862dd9275f1f3818138573da0e500c8e6f929bd",
+      "bytes": 4536,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-case-run/scripts/boardtest-run.sh",
+      "sha256": "2e54b124a3be4a77506095f0c6dd2f8ae6c897c48a41c3c91bd05da8c9f5a667",
+      "bytes": 4864,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-case-run/scripts/run-verification-plan.mjs",
+      "sha256": "ceec0bb74ac088539dd9b4e5b03255589e8506b901724431a5145107512c2f00",
+      "bytes": 12391,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-driver-port/SKILL.md",
+      "sha256": "6e7404d38dfdcded27399794de1a302f14b3993e89de90b457d34a5509e60aca",
+      "bytes": 7244,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-driver-port/references/kconfig-traps.md",
+      "sha256": "7fc118a6050670244f0f2921fe07dfec12d943b50de9ca6d53e18b79480e560f",
+      "bytes": 3221,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-driver-port/references/known-limits.md",
+      "sha256": "a626b1406a4e5b8829ae4b1ea0c6b96001270ff2b2b7cd69de4c6ea7e8a5600b",
+      "bytes": 3402,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-flash/SKILL.md",
+      "sha256": "51124fbff3de4a045d829333a449b78e41e892d4170111e7ffc6864da5a9b88a",
+      "bytes": 12525,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-flash/references/cua-driver-install.md",
+      "sha256": "9ebce68c5b9126a24972148e63922f50b416c9f84fce9707cd9534f757561115",
+      "bytes": 7988,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-flash/references/operations.md",
+      "sha256": "e1ea44d6694f1efd3212bc12f91bb1d61241c3e72a1654969e7135dd9825775e",
+      "bytes": 12562,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-flash/scripts/aiburn-uia.ps1",
+      "sha256": "fe42c51faa0b84123faf65a5886bf68e5b9d9af8461525611a787bbbf0026031",
+      "bytes": 6343,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-flash/scripts/d211-flash-auto.sh",
+      "sha256": "7aa9de451ff0117dff18cbefb52ca6806dad1052bbe3ed7b2a64a7d23e9385db",
+      "bytes": 30384,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-flash/scripts/d211-uart.ps1",
+      "sha256": "f994b1c02de8ee7ea52e7eb21a3b90306f23fca65a276577dd7ff5d971bc4107",
+      "bytes": 4048,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-flash/scripts/restart_aiburn.ps1",
+      "sha256": "5e6fb885e49f56f23b81ce7b2d61d49a6800e1d974613d5358c24c061384f637",
+      "bytes": 1007,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-image-build/SKILL.md",
+      "sha256": "c1e9a6e66e8d119219a7ad69a316641603115c7039c121fa7ebf0db6c8bdcaea",
+      "bytes": 12900,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-image-build/scripts/mk-variant.py",
+      "sha256": "a618e3c2c06ba79aeefedaa12da728dd9c091921314aa175cd7adfce982fd0ba",
+      "bytes": 3424,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-image-burn/SKILL.md",
+      "sha256": "73a0353cc1d91c481a49e0563aca1e8097068739a97526ce8c9f5e2333843d6b",
+      "bytes": 15315,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-image-burn/references/cua-driver-install.md",
+      "sha256": "9ebce68c5b9126a24972148e63922f50b416c9f84fce9707cd9534f757561115",
+      "bytes": 7988,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-image-burn/references/operations.md",
+      "sha256": "6fb990e6d7869c53e1408ec693c8befaf5f9811f64d2ea876849d817ff5683ed",
+      "bytes": 25846,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-image-burn/scripts/aiburn-uia.ps1",
+      "sha256": "fe42c51faa0b84123faf65a5886bf68e5b9d9af8461525611a787bbbf0026031",
+      "bytes": 6343,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-image-burn/scripts/d211-flash-auto.sh",
+      "sha256": "72ae784f079cf732f696a2f65bbde9a4c4d1a699eb79c1a2c3c3304c8060e60f",
+      "bytes": 30991,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-image-burn/scripts/d211-uart.ps1",
+      "sha256": "f994b1c02de8ee7ea52e7eb21a3b90306f23fca65a276577dd7ff5d971bc4107",
+      "bytes": 4048,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-image-burn/scripts/restart_aiburn.ps1",
+      "sha256": "5e6fb885e49f56f23b81ce7b2d61d49a6800e1d974613d5358c24c061384f637",
+      "bytes": 1007,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-native-port/SKILL.md",
+      "sha256": "52d3265e9b84e39b67d5562d94c95d4ddcb971b2ce4d99345ae8112fb014458c",
+      "bytes": 11129,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-native-port/references/class-recipes.md",
+      "sha256": "22902fc59b78688af7638daee12e8361160cf8c061e147d2e302891d10b97de1",
+      "bytes": 6060,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-native-port/references/isr-rules.md",
+      "sha256": "1c16a575b6501dccd59db82b56d13663728b74c63264ec9b6492ba09fcbcb6f8",
+      "bytes": 2335,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-native-port/references/native-mapping.md",
+      "sha256": "2c8419cc77895dd75b69fb1d6d5159479cc070c0456012b2d182b7da094c21fa",
+      "bytes": 31077,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-serial-link/SKILL.md",
+      "sha256": "68ca594a1028ae0d4a2362f5abb97609a43cf1d27da2bca592e715339e942d8e",
+      "bytes": 5345,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-serial/SKILL.md",
+      "sha256": "0cab125e76b9f496137b84cd51db396c8fe25606fcece90c2c4287ed3a2f158a",
+      "bytes": 6172,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/d21x-serial/scripts/serial",
+      "sha256": "d2cef7bd3dd38131d0d31de3e9973d5e9908482e21731d524e8ca0d0e0d149ce",
+      "bytes": 5655,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-serial/scripts/serialhub.ps1",
+      "sha256": "2de074877a9adbc0a1f707880cb6b49c24651e7032fb0cbaff489630302e7428",
+      "bytes": 4371,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-serial/scripts/uart_web.py",
+      "sha256": "d032cacad3a99e0055f50e2a2150fa0b0a732165af53f4c4284873eb14773177",
+      "bytes": 11370,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-serial/scripts/uarthub_task.ps1",
+      "sha256": "32930d0aa664b17cf5ebe517267b394aab6e4f2b88ca44b3c832bea8da1bb49a",
+      "bytes": 1141,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/d21x-serial/scripts/wps",
+      "sha256": "6a7a59340dc6560d330e9a73c725c6554192050fc421d195d1291d731fda13d2",
+      "bytes": 1581,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/drive-adapt-handoff/SKILL.md",
+      "sha256": "b9de7ffad3202c4f49ea909abe894c94f479ac1794bd2e640c3ede9f46d2342c",
+      "bytes": 4321,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/drive-adapt-handoff/references/repos.md",
+      "sha256": "698748a89701823992403fcb42bc0fa3ff8df802e98e28476fb276e72c0e3162",
+      "bytes": 3509,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-adapt-layer/SKILL.md",
+      "sha256": "5edeff112e0394a13f3868b3cbafef50f064078dca20ed0dcfe7456865096354",
+      "bytes": 8537,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-adapt-layer/references/kernel-port.md",
+      "sha256": "af4452400eaa8b76c49f0ba8cd9271b499194a88acd4b56ade4a790de467f7a4",
+      "bytes": 7973,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-adapt-layer/references/layer-model.md",
+      "sha256": "4205dc6ca2607b47cb4efcf81b5378ecabfe4e95e54b53cab56dde4adbf5cb3f",
+      "bytes": 3972,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-adapt-layer/references/reuse-checklist.md",
+      "sha256": "6db3ca7ea9172333328abbd3217fa61e8d4d4520d2c807e3e3e53303a06e73d3",
+      "bytes": 8250,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-adapt-layer/references/semantic-traps.md",
+      "sha256": "e6066b12839a6fb39339761e9ca3d393b15baa3c05593197cf74ef00569759e6",
+      "bytes": 5960,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-adapt-layer/references/symbol-audit.md",
+      "sha256": "f40fb2fc7b217b2931b46db10c630febe5158e9f783cde191edfa181adeb8db7",
+      "bytes": 4219,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-migration-goal/SKILL.md",
+      "sha256": "d480260012a6408d357be23030cc26313bc2774300a4db1ccf991285a1312f19",
+      "bytes": 20636,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-migration-goal/references/goal-template.md",
+      "sha256": "bab4f31ef3f9bf20087ed6ecb8429e53015a5f523ce2236eb8f85192c5d77e49",
+      "bytes": 3198,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-migration-goal/references/harness-matrix.md",
+      "sha256": "5b03fa2c1f6d0ba35cdf6062ffb6b7d83e741ed14cab93a94369e235e259332a",
+      "bytes": 2803,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-migration-goal/references/ladder-rules.md",
+      "sha256": "e83131047a0714784e59fb99498dd3243078fd9efbc7f00b32e53fb9340b8751",
+      "bytes": 7862,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-migration-goal/references/task-card.md",
+      "sha256": "3f5a957cb8c557017bf7efe5de0e1471d755a19d706d259774933de59cf66382",
+      "bytes": 9980,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-migration-goal/scripts/probe-env.sh",
+      "sha256": "e1b74de75f04f5e86bb09ff21f3be3399a85050788a7880a9fc659feadbaeeda",
+      "bytes": 11877,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/driver-migration/SKILL.md",
+      "sha256": "caffa1a8c74bc84d42fd2d2d78134b1b73fcdd9d5b043bd349e9fdc929fbc38e",
+      "bytes": 9503,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-migration/references/red-green.md",
+      "sha256": "bbd044853b4226399c0666242e3de763b73452d86f50f59bbdaa475824d4bcc2",
+      "bytes": 4366,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-survey/SKILL.md",
+      "sha256": "20c916f90a13fdcd1ad20e49e8218b90f9d2a33b7137ba9b1d9b14eefc675bef",
+      "bytes": 6689,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/driver-survey/scripts/driver_survey.py",
+      "sha256": "058d8177862401df9d01a0af28023140732e98979424e97d4d22528a3c5e978a",
+      "bytes": 23421,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/git-sync/SKILL.md",
+      "sha256": "e02f87d351fdca78061865df120c1f8915509eea451dca1c4752fd29dd12018b",
+      "bytes": 7955,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/hm2b-workspace/SKILL.md",
+      "sha256": "1fc86c2987c044b0e810871726a3f1ea86b31146cf8e396d33c57815d7e269dc",
+      "bytes": 5506,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/hm2b-workspace/references/map.md",
+      "sha256": "c6d2abf040432a9269b64d51dac56611280e53f6c2a3cd62307fec1e1c14ec9e",
+      "bytes": 3408,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-driver-adapt-verify/SKILL.md",
+      "sha256": "56e5cb21c84c77cb34aa18423eb51dd4e4d5296834f31afe14e3fe409f1a95a0",
+      "bytes": 14977,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-driver-adapt-verify/evals/evals.json",
+      "sha256": "97b7d3e3dbe1f4e273509d202197bf7850dea2d69eccd85f29ec1d4ccb811213",
+      "bytes": 5872,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-driver-adapt-verify/references/interface-coverage.md",
+      "sha256": "c79aa709e93f9d4e76e8bec5f499c204eeff23c0411c707d494578dcb7a54612",
+      "bytes": 2505,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-driver-adapt-verify/templates/change-list.md",
+      "sha256": "ecb948144010315c04f10a1c7e55439b6f8bfc45d4e1049744a102522abe8f35",
+      "bytes": 800,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/SKILL.md",
+      "sha256": "6918162362a8d7c905b5e5706d75dadf8b90f1a3a006f0ce2a62bd0c6c086381",
+      "bytes": 12320,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/evals/evals.json",
+      "sha256": "67d4f6fc578d32a42dae3d2e16c2b584ecf35aa30433251aeb178e3f8f333a13",
+      "bytes": 5549,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/references/case-impl.md",
+      "sha256": "0d68ca4e20e63121f2c4982a9059397f9cab3a08d455be65f1fa926d518e8928",
+      "bytes": 6399,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/references/downstream-verdict.md",
+      "sha256": "ddda419b5b326677b54d348c5d29048827291e38961a25eb29260d0ce14aeba8",
+      "bytes": 2859,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/references/handoff.md",
+      "sha256": "f7a9410161d21b0422ee128365700d9f6476bb59ce58067f87a4fc5b37fed8cc",
+      "bytes": 6321,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/references/intake.md",
+      "sha256": "fab803c452ab9d74f15a9c2be627f8714ec10aac6032a4fb2a792a7913916cb2",
+      "bytes": 11530,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/references/regression.md",
+      "sha256": "6aa669ed242819a818860fe5b1d163f2ee647324cee5abefa2eae39dbd22f833",
+      "bytes": 5257,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/references/self-build.md",
+      "sha256": "5c58ec186198329756dd26b8b2765fb5baac1935449b475d9a789df0a0af59fc",
+      "bytes": 4830,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/scripts/change_probe.py",
+      "sha256": "7d6b939fb2fab8765505a4fc3de9b765bee55dad54a1ec7e2908ef9073c26725",
+      "bytes": 11574,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/case-list.md",
+      "sha256": "7b9be93465d77a9c46ef5d787f2dfe2793d78ce7baad4423a0c91c67e9c2190a",
+      "bytes": 860,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/change-list.md",
+      "sha256": "3ff8b23c9a7e1758ee2e86a6fe7d62b95ad2a1a2d57dcb262487ed2b0a3ed86e",
+      "bytes": 1384,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/cmsis_case.c.tpl",
+      "sha256": "4eafd293147d85afcdca86cb22298cf86e7be5923b94f54c6d49d8862dceb2f9",
+      "bytes": 1102,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/los_case.c.tpl",
+      "sha256": "3a8adccebd974914c816cbdbc58a4dee99e45ab3360041ec3d36748b63096d9b",
+      "bytes": 865,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/posix_case.c.tpl",
+      "sha256": "3711ea732a5c9ea514aaf75ed803135ca90f1ac37abf8d1e0acba2e11f6c7049",
+      "bytes": 1119,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/results.json",
+      "sha256": "d8c7e0b85ddcb3804a78c5385bbbcb79e82022c94daee5053fbe7c6303b3be83",
+      "bytes": 1525,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/scope.md",
+      "sha256": "6545099d5c7445103285e5663e4eb41e04fc246c7171eda5faf17ba9dc6288f3",
+      "bytes": 1051,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-liteos-kernel-testimpl/templates/suite_entry.c.tpl",
+      "sha256": "b35a515fb3fc7bb69d2b72df96fe0ea8d83f5abc03b54bb764eb9a9e35db3471",
+      "bytes": 1016,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-xts-testimpl/SKILL.md",
+      "sha256": "3af2c3b01bf85a3302eac3fb6bd708cc3db95d88f60927302586b3c75e025a33",
+      "bytes": 15075,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-xts-testimpl/evals/evals.json",
+      "sha256": "9dd36b5461037e57562e1cce745823a811e4834240a3aa30dca86475f574cfb8",
+      "bytes": 6829,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/oh-xts-testimpl/templates/change-list.md",
+      "sha256": "52541cf5ed5e6e301352ffe724860a0594291b670ca90a5cb911eae979aaffdd",
+      "bytes": 865,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/osapi-map/SKILL.md",
+      "sha256": "d5d49be4994d63003e860cb0816215dea697930a8c16fb089917e86f10dde501",
+      "bytes": 11384,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/osapi-map/scripts/osapi_map.py",
+      "sha256": "78c9472b1b87be7140c5830292179f4a5359156f8c95bfec338f5522b89cede8",
+      "bytes": 32244,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/osapi-scan/SKILL.md",
+      "sha256": "646c6dfaddea9b568ebb7f0abd4cd3cb21fc9f938301f2d0587ea21287fe54e1",
+      "bytes": 7448,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/osapi-scan/scripts/osapi_scan.py",
+      "sha256": "00c5dd407bc1dfca88d0eee371521935531df94956bcd90de6c44077c620c40f",
+      "bytes": 31443,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/serial-web-console/SKILL.md",
+      "sha256": "55f5a712e0eb0f3c39f0584269a9b5adfd4a153658172cf89f0ff4986bda6d2c",
+      "bytes": 5831,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/serial-web-console/scripts/serial",
+      "sha256": "d121feeba3b1b8dc6b457a4a9f008c23853700a6fa42cf26e6d43f67aa81b39f",
+      "bytes": 6356,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/serial-web-console/scripts/serialhub.ps1",
+      "sha256": "2de074877a9adbc0a1f707880cb6b49c24651e7032fb0cbaff489630302e7428",
+      "bytes": 4371,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/serial-web-console/scripts/uart_web.py",
+      "sha256": "d032cacad3a99e0055f50e2a2150fa0b0a732165af53f4c4284873eb14773177",
+      "bytes": 11370,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/serial-web-console/scripts/uarthub_task.ps1",
+      "sha256": "32930d0aa664b17cf5ebe517267b394aab6e4f2b88ca44b3c832bea8da1bb49a",
+      "bytes": 1141,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/serial-web-console/scripts/wps",
+      "sha256": "6a7a59340dc6560d330e9a73c725c6554192050fc421d195d1291d731fda13d2",
+      "bytes": 1581,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/set-goal/SKILL.md",
+      "sha256": "99f1bfd70496e1b8af4ecbca9d69e6b71afdc73eff640560b79656cfb7c16018",
+      "bytes": 13863,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/set-goal/references/goal-contract.md",
+      "sha256": "751d093aabb892ca913b7e1fb0dabb7cb1eebc18dd7ff9b646c7fdb6994b688b",
+      "bytes": 3147,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/set-goal/references/loop-discipline.md",
+      "sha256": "047d6ba7058eac31a3f81b2d9699fd983ff155169f89eb0b705eab0657d2e504",
+      "bytes": 2825,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/set-goal/scripts/preflight.sh",
+      "sha256": "38deb7a668bb09b6c0a79c671e8900cea53e7102546bb86899605a2210bded91",
+      "bytes": 6245,
+      "mode": "0755"
+    },
+    {
+      "path": "skills/skill-creator/SKILL.md",
+      "sha256": "0687ecc16a51530204034f70b31a12e956af1e0cdeb3b36674363d096e62a779",
+      "bytes": 9693,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/welink-chat-export/SKILL.md",
+      "sha256": "b34eefa76f07e92d395dddeca151bac8b93cafad2505c7034a56baf5c9ad1855",
+      "bytes": 3711,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/welink-chat-export/evals/evals.json",
+      "sha256": "cd752bfb4d62b27d2e09d1c20874d23b352419997ce02d9f3adad90c3348a687",
+      "bytes": 1195,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/welink-chat-export/references/schema.md",
+      "sha256": "586ff2b3427bfc679d77ab6fe7a45dc19427ab18c9df83afccc55dce78e258db",
+      "bytes": 1499,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/welink-chat-export/scripts/ExportHost.cs",
+      "sha256": "cdf3a952a937fd1617e55a9eeadc6f22d02ed3ec81cb2a82929f071cede46e58",
+      "bytes": 4459,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/welink-chat-export/scripts/RekeyHost.cs",
+      "sha256": "d8b3b16872e8576e8c369a12d7b670088df9bcf3ffb2199669608b80380c8a21",
+      "bytes": 3937,
+      "mode": "0644"
+    },
+    {
+      "path": "skills/welink-chat-export/scripts/welink_export.py",
+      "sha256": "35614c6a16852a7fc5e03950500a949af4e37f497412b81abbcfeb62bac407c1",
+      "bytes": 13089,
+      "mode": "0755"
+    },
+    {
+      "path": "tasks/assess-osapi-map.md",
+      "sha256": "90c81ad4ebaa7d5be281f9cb5d7fdc6ef5d506263b06d6476a32b05718d15514",
+      "bytes": 6025,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/assess-osapi-scan.md",
+      "sha256": "a74620792fc2b98424107491653d3bcdb48a9c5cb5de672c8d97334eea76f2a8",
+      "bytes": 2093,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/assess-survey.md",
+      "sha256": "3cfa4a84c3d13dbd33e6c334dcda22814360af482ab97fa4c043625c9eeb8d98",
+      "bytes": 5917,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/baseline-build.md",
+      "sha256": "43450c542b008380fd3dafde7d5616994908527142c11cdfc64b5fd291e46687",
+      "bytes": 6004,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/consume-native.md",
+      "sha256": "81bbc7a6bbb992309ddddbd60f95e22df95fc45e0df8c1d719ceee4b9f4318e1",
+      "bytes": 7204,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/deliver-closeout.md",
+      "sha256": "a88b754ebb9eef4fbf747e2c5c9d680e282d7b7f0f8861ab210298e98c17ab0e",
+      "bytes": 10049,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/deliver-handoff.md",
+      "sha256": "c8a8832663189d6e76783b905e45b305c4778d0c6b8e1a328379fae045577328",
+      "bytes": 3283,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/diagnose.md",
+      "sha256": "93d460695826af06d28613230145e0d9f05769f2d8221d9b2e7743071082b8c2",
+      "bytes": 4545,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/integrate-native.md",
+      "sha256": "2d0b91acbc42538d8d5f5b81196b705d9bc21112bcd4b37c3192cfed3d90ba1c",
+      "bytes": 7824,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/kernel-port.md",
+      "sha256": "edb3dd4e77b537e9ff3ee9aebf3a354bab34971e76a938b348c546ba952dd2e1",
+      "bytes": 15579,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/migrate-build.md",
+      "sha256": "44dd64e564015640c96559297c5f94efe2b99fb0ea97d5c134cb7edb2870c43f",
+      "bytes": 7968,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/migrate-burn.md",
+      "sha256": "093a991590b0cfb088994510009f762d6500d446e3c274decf99ceb3d244138c",
+      "bytes": 5371,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/migrate-cases.md",
+      "sha256": "bb4011bf1e31910406509dbaaf8bc3489a473501115ac4c45bea2e60f3458c97",
+      "bytes": 6520,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/migrate-driver-port.md",
+      "sha256": "39658e0d22c25d00cab2160d09f648dc8ff49d7cf6782ac93bf42f057fb044b2",
+      "bytes": 22652,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/migrate-green.md",
+      "sha256": "1e631fabeb76d2bc7cc1b69f76a1c10590b41b34c72b15d3da841d860f89254c",
+      "bytes": 5487,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/migrate-serial.md",
+      "sha256": "9a367afda441687d5d96173bd90256394ae657bae3386bda02f1babb9353abbf",
+      "bytes": 3397,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/plan-adapt-layer.md",
+      "sha256": "0e28286beefaf5d2c429aa208c8f9dc7f34e69e62166e748dbf860e8391c8c15",
+      "bytes": 5966,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/plan-goal.md",
+      "sha256": "01828c78e95c75e081b5a9513f7b1d90f4e373739c094d93d91407f847ec9b57",
+      "bytes": 5660,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/prepare-fetch.md",
+      "sha256": "cfb1cd190d59de1997d300821a05aaf1de40aec3668da60e4554954fceed7fcc",
+      "bytes": 4090,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/prepare-flash-gate.md",
+      "sha256": "6271389c22c0239abea181470e8309de77f8399dc454017d49ed41b32487099e",
+      "bytes": 3512,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/prepare-profile.md",
+      "sha256": "244e7e4f9a8744e94e273962e4277c3dc3c35310974ee31b788e195b159d869a",
+      "bytes": 4511,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/redgreen-baseline.md",
+      "sha256": "a5848adb63a272d188d5443822efebd03b6d6540f2388d19e0fdeac09864d6d5",
+      "bytes": 3821,
+      "mode": "0644"
+    },
+    {
+      "path": "tasks/redgreen-target.md",
+      "sha256": "0f2052908207e23a868b2d5d4a64a56108fdf9984a8950e06c6da04f777ed71e",
+      "bytes": 5454,
+      "mode": "0644"
+    },
+    {
+      "path": "workflows/atomic-drvport.yaml",
+      "sha256": "939a2142a881bf867947736b4cbd0a2486d8ae7d1586871128555b8b48f3d64d",
+      "bytes": 9878,
+      "mode": "0644"
+    }
+  ]
+}

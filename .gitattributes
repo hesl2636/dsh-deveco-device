@@ -1,0 +1,3 @@
+*.tar.gz binary
+assets/drvport/manifest.json text eol=lf
+*.sha256 text eol=lf

@@ -1,0 +1,200 @@
+# generate_kernel_init — 内核初始化节点契约
+# 对应文档: references/kernel_porting/kernel_init.md "## 怎么校验"
+# 两级门禁：
+#   critical  → 「怎么校验」① 快速校验（编译前拦截：缺文件/缺关键符号/红线宏 → 编译必失败）
+#   normal    → 「怎么校验」② 全量校验（交付质量项）
+# 契约只放两类东西：
+#   ① 路径能由 vars 拼出来的存在性/文本断言（快、无依赖、便于早期失败）——仅 arch 中立项
+#   ② 调本节点的语义检查脚本
+# 其余语义（跨文件求值、精确计数、组合断言、时序、去注释语义）一律进
+# scripts/kernel_init_check.sh——检查按步骤分组 S<步骤>-<序号>，与文档各步骤「判据」行对应。
+# arch 红线下沉脚本（语义映射 critical→✗(bad)）：
+#   - target_config.h 含 USE_SYSTEM_DEFINED_INTERRUPT [cortex-m]  → 脚本 S3-8（profile kconfig.required）
+#   - debug.config 关闭 LOSCFG_ARCH_UNALIGNED_EXC    [cortex-m]  → 脚本 S3-8（=n/is not set 两形态）
+#   - （riscv32）LOSCFG_PLATFORM_HWI_WITH_ARG=1 / forbidden 三符号 / TICK_WTIMER=1 → 脚本 S3-8
+#
+# 单独复跑（调试用；正常只需跑本契约）：
+#   bash .opencode/skills/oh-chipadapt-l0/scripts/kernel_init_check.sh \
+#     --vendor {{vendor}} --chip {{chip}} --product {{product}} --board {{board}}
+name: generate_kernel_init
+apply_to: generate_kernel_init
+description: 内核初始化节点静态校验（SystemInitTask 模式 + target_config 红线 + 构建配置完整性）
+
+post:
+  # ── critical：编译必失败项，步骤3 快速校验 ──
+  # ① 核心文件存在
+  - name: main.c 存在
+    type: file_exists
+    path: device/board/{{vendor}}/{{board}}/liteos_m/src/main.c
+    severity: critical
+  - name: board.c 存在
+    type: file_exists
+    path: device/board/{{vendor}}/{{board}}/liteos_m/src/board.c
+    severity: critical
+  - name: board.h 存在
+    type: file_exists
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/board.h
+    severity: critical
+  - name: target_config.h 存在
+    type: file_exists
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    severity: critical
+
+  # ② main.c 关键符号（启动模式三选一：SystemInitTask / CMSIS-RTOS2 / RISC-V sit-inline，缺则编译/启动必失败）
+  - name: main.c 含启动模式入口（SystemInitTask / osKernelInitialize / LOS_KernelInit）
+    type: any_of
+    min: 1
+    checks:
+      - { type: "text_contains", path: "device/board/{{vendor}}/{{board}}/liteos_m/src/main.c", pattern: "SystemInitTask" }
+      - { type: "text_contains", path: "device/board/{{vendor}}/{{board}}/liteos_m/src/main.c", pattern: "osKernelInitialize" }
+      # riscv32 sit-inline（qemu 蓝本：LOS_KernelInit → … → LOS_Start，无 SystemInitTask/osKernel*）
+      - { type: "text_contains", path: "device/board/{{vendor}}/{{board}}/liteos_m/src/main.c", pattern: "LOS_KernelInit" }
+    severity: critical
+  - name: main.c 含 OHOS_SystemInit
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/src/main.c
+    pattern: "OHOS_SystemInit"
+    severity: critical
+  - name: SystemInitTask 栈 >= 4096（SystemInitTask 模式；CMSIS / sit-inline 模式豁免）
+    type: any_of
+    min: 1
+    checks:
+      - { type: text_contains, path: "device/board/{{vendor}}/{{board}}/liteos_m/src/main.c", pattern: "4096|8192|0x1000|0x2000" }
+      - { type: text_contains, path: "device/board/{{vendor}}/{{board}}/liteos_m/src/main.c", pattern: "osKernelInitialize" }
+      # sit-inline（riscv32 qemu 蓝本）无 SystemInitTask 栈
+      - { type: text_contains, path: "device/board/{{vendor}}/{{board}}/liteos_m/src/main.c", pattern: "LOS_KernelInit" }
+    severity: normal
+    # fm33lg0 实例偏差：32K RAM 档 SystemInitTask 栈 2048 + 任务完成后删除（释放回 heap）
+    # ——已验证折中，本检查对其报 normal ✗ 属预期，人工豁免
+
+  # ③ target_config.h 红线宏（缺一个内核初始化即错）——仅放 arch 中立项；
+  #    USE_SYSTEM_DEFINED_INTERRUPT（cortex-m）/ LOSCFG_PLATFORM_HWI_WITH_ARG（riscv32）等
+  #    arch 红线按 profile kconfig.required/forbidden 在脚本 S3-8 断言（见下方映射注释）
+  - name: target_config.h 含 EXTERNAL_HEAP
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: "LOSCFG_SYS_EXTERNAL_HEAP"
+    severity: critical
+  - name: target_config.h 含 TICK_RESPONSE_MAX
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: "LOSCFG_BASE_CORE_TICK_RESPONSE_MAX"
+    severity: critical
+  - name: target_config.h 含 stdint.h
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: "#include <stdint.h>"
+    severity: critical
+
+  # ③b IPC 限制宏——错名/漏配静默回退防线（cst92f42 实证：LOSCFG_BASE_CORE_IPC_* 多写
+  # CORE_ 段 → 编译零告警、内核回退默认 6/6/6 → mutex 池耗尽 → samgr 懒 Init 反复清空
+  # 服务 vector → "failed to register feature or api" + 调度器后死寂）
+  # 分层：契约只拦已知坑（正名 contains 防漏配）
+  - name: target_config.h 含 IPC SEM 正名
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: "LOSCFG_BASE_IPC_SEM_LIMIT"
+    severity: critical
+  - name: target_config.h 含 IPC MUX 正名
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: "LOSCFG_BASE_IPC_MUX_LIMIT"
+    severity: critical
+  - name: target_config.h 含 IPC QUEUE 正名
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/include/target_config.h
+    pattern: "LOSCFG_BASE_IPC_QUEUE_LIMIT"
+    severity: critical
+
+  # ④ debug.config 必须在 vendor 目录且用 LOSCFG_ 前缀（否则 Kconfig 静默忽略）
+  - name: debug.config 存在
+    type: file_exists
+    path: vendor/{{vendor}}/{{product}}/kernel_configs/debug.config
+    severity: critical
+  - name: debug.config 含 LOSCFG_SOC_SERIES 前缀
+    type: text_contains
+    path: vendor/{{vendor}}/{{product}}/kernel_configs/debug.config
+    pattern: "^LOSCFG_SOC_SERIES_"
+    severity: critical
+  - name: debug.config 含 LOSCFG_BOARD 前缀
+    type: text_contains
+    path: vendor/{{vendor}}/{{product}}/kernel_configs/debug.config
+    pattern: "^LOSCFG_BOARD_"
+    severity: critical
+  # 「关闭 LOSCFG_ARCH_UNALIGNED_EXC」原为契约 critical（cortex-m：default y → CCR.UNALIGN_TRP →
+  # pack(1) 组件即 UsageFault，cst92f42 实证）——该符号 depends ARCH_ARM，riscv32 下假红 →
+  # 下沉脚本 S3-8，由 profile kconfig.required 断言（=n / is not set 两种关闭写法都算）。
+  # 语义映射：critical → 脚本 ✗(bad)。
+
+  # ⑤ BUILD.gn 关键字段（缺 sources/whole-archive → 链接失败）
+  - name: BUILD.gn 含 sources
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/BUILD.gn
+    pattern: "sources"
+    severity: critical
+  - name: BUILD.gn 含 whole-archive
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/BUILD.gn
+    pattern: "whole-archive"
+    severity: critical
+
+  # ── normal：交付质量项，步骤8 全量校验 ──
+  # ⑥ config.gni 构建配置完整性
+  - name: config.gni 含 read_file config.json
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/config.gni
+    pattern: "read_file.*config.json"
+  - name: config.gni 含 bin_list
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/config.gni
+    pattern: "bin_list"
+  - name: config.gni board_ld_flags 含 --build-id=none
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/config.gni
+    pattern: "build-id=none"
+    # 入口符号（-e）不在此断言：文本层 "-e" 会命中工具链名 arm-none-eabi-（假绿），
+    # 且 merge 模式本就不设 -e（入口由 SDK .ld 的 ENTRY() 控制），设了才是错。
+
+  # ⑦ BUILD.gn config("public") 含 -L./libs
+  - name: BUILD.gn 含 -L./libs
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/BUILD.gn
+    pattern: "-L./libs"
+
+
+  # ⑨ board.c 含日志后端初始化（rtt: SEGGER_RTT_Init / serial: uart_open/BoardUartPuts/uart_init/HalUartInit 等）
+  - name: board.c 含日志后端初始化
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/src/board.c
+    pattern: "SEGGER_RTT_Init|SEGGER_RTT_ConfigUpBuffer|uart_open|BoardUartPuts|BoardUartInit|uart_init|HalUartInit|UartInit"
+
+  # ⑩ board.c 应有 __stack_chk_fail
+  - name: board.c 含 __stack_chk_fail
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/src/board.c
+    pattern: "__stack_chk_fail"
+
+  # ⑪ FPU 上下文帧契约：见脚本 S3-7（要沿 include 链判定 __FPU_PRESENT 是否真=1，
+  #    文本层的 '#include "任意.h"' 断言是假绿——CMSIS core_cm4.h 的 #ifndef fallback
+  #    会把 __FPU_PRESENT 定成 0U，链路断时恰好也是"有 include"，两者文本同形。
+  #    终验手段（人工）：反汇编 ArchTskStackInit 应 subs r1,#204（0xCC 帧）。
+
+  # 底座改动范围：third_party/musl/porting/liteos_m 仅限 cortex-m0+musl 两处补丁
+  # （BUILD.gn armv6-m 排除守卫 + memcpy.c 首行守卫 __ARM_ARCH_6M__）；其余 musl 源码禁改。
+  # 非 m0/musl 场景本区域本就不改 → 真空通过（有越界改动才拦）。
+  - name: 底座改动范围（musl porting 白名单外改动）
+    type: changed_files_within
+    paths: ["third_party/musl/porting/liteos_m"]
+    untracked: true
+    allow:
+      - '^third_party/musl/porting/liteos_m/kernel/BUILD\.gn$'
+      - '^third_party/musl/porting/liteos_m/kernel/src/string/memcpy\.c$'
+      - '^third_party/musl/porting/liteos_m/kernel/src/string/memcmp\.c$'
+      - '^third_party/musl/porting/liteos_m/kernel/src/string/memset\.c$'
+    severity: critical
+
+  # ── 语义检查（脚本按步骤分组，任一 ✗ 即失败；8s 左右）──
+  - name: 语义检查脚本（按步骤 S1~S7 + 跨步骤 X）
+    type: command_succeeds
+    command: bash .opencode/skills/oh-chipadapt-l0/scripts/kernel_init_check.sh --vendor {{vendor}} --chip {{chip}} --product {{product}} --board {{board}}
+    severity: critical

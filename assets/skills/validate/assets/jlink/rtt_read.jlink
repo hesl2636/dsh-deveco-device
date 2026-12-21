@@ -1,0 +1,8 @@
+device {{jlink_device}}
+si SWD
+speed {{speed}}
+connect
+h
+mem32 {{rtt_ctrl_addr}} 8
+mem8 {{rtt_buffer_addr}} 500
+exit

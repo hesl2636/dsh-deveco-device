@@ -1,0 +1,246 @@
+# =============================================================================
+# arch profile: riscv32 —— RISC-V 32-bit（machine mode）
+#
+# 定位/维护/读取规则见同目录 README.md。约定：
+#   · 静态、版本化，随本仓走 code review；禁止运行时生成
+#   · 只写架构级不变量；芯片级事实归 sdk_analysis_<chip>.yml
+#   · 带载荷的值一律附 `# 证据:`（file:line，相对 OH 树根）
+#   · grep 友好：标量单行、列表用块序列；热路径禁止 python-yaml（读取走 scripts/arch_profile.sh）
+#   · schema 与 cortex-m.yml 完全同构（README 对齐三原则）；本架构没有的
+#     概念一律显式 null/空集 + 注释，不删键
+#
+# 状态：已接线——scaffold / task-intake 探测 / 各 *_check.sh（经 scripts/arch_profile.sh）消费本文件。
+# =============================================================================
+schema_version: 1
+arch_family: riscv32
+display_name: "RISC-V 32-bit（machine mode）"
+
+# ── 匹配：TaskContext.arch → 本 profile ─────────────────────────────────────
+match:
+  arch_prefixes:
+    - rv32                              # 覆盖 rv32imac / rv32imfc / rv32imc …（前缀即够）
+  arch_normalize: {}                    # 无需细化归一——前缀覆盖一切 rv32* 型号
+
+# ── 可行性（fail-closed 支持边界）──────────────────────────────────────────
+supported:
+  default: true
+  blocked_when:
+    - id: eclic_nuclei
+      detect: "核/SDK 声明 ECLIC（Nuclei 类中断控制器）"
+      reason: "内核 arch 选路写死 riscv32/gcc，nuclei/gcc 未接线——属内核扩展，本期不做"
+      evidence: "kernel/liteos_m/arch/risc-v/BUILD.gn:33-36（modules=[common,riscv32/gcc]）"
+    - id: hard_float_abi
+      detect: "toolchain.abi.blocked 命中（ilp32f/ilp32d）且走 OH 内核"
+      reason: "两道独立阻塞：① mstatus.FS=0 → FP 指令即非法指令异常；② TaskContext 无 f0-f31/fcsr → 切换丢浮点状态。带 FPU 的核用软浮点 ABI（ilp32）不受限；走 SDK 自带内核亦不受限"
+      evidence: "asm/soc_common.h:51-55（无 MSTATUS_FS 位）；los_context.c:86（仅 MPP|MPIE）；los_arch_context.h（TaskContext 无 FP 寄存器）"
+
+# ── 工具链 ──────────────────────────────────────────────────────────────────
+toolchain:
+  prefix: riscv32-unknown-elf-          # 默认值——**工具链是芯片/SDK 属性，非架构属性**，芯片可覆盖
+                                        # （qemu 参考＝本值；CH585＝riscv-wch-elf-，MounRiver）
+                                        # 证据: config.gni:37；CH585: EVT .mrs/工具链
+  probe_binary: riscv32-unknown-elf-gcc # 默认探测目标；探测按 probe_candidates 逐个试
+  probe_candidates:                     # task-intake 多候选探测，命中即填 TaskContext.toolchain
+    - riscv32-unknown-elf-gcc
+    - riscv-wch-elf-gcc                 #   WCH MounRiver（CH585 实证）
+    - riscv-none-embed-gcc              #   通用嵌入式工具链
+  abi:
+    default: ilp32                      # 证据: config.gni:55；CH585 同为 ilp32（map 实证）
+    blocked:                            # 见 supported.blocked_when[hard_float_abi]
+      - ilp32f
+      - ilp32d
+    note: "abi 由核的 f/d 扩展决定；不可为绕开阻塞擅自降级——SDK 预编译库按某 ABI 编译则链接期不匹配"
+  arch_flags:
+    - -march                            # 取值＝board_arch（如 rv32imac；CH585 实测 rv32imc）
+    - -mabi                             # 取值＝abi.default
+                                        # 证据: config.gni:87-92（board_asmflags 含 -march=rv32imac -mabi=ilp32）
+  arch_flags_source: "board_arch 原样透传 + abi.default"
+  defines:
+    - -D__RISC_V__                      # 证据: config.gni:77
+    - -D__LITEOS_M__                    # 证据: config.gni:78
+
+# ── 板级配置（scaffold 生成 config.gni 的依据）─────────────────────
+board_config:
+  arch_dir: kernel/liteos_m/arch/risc-v # check_environment/import_kernel 的内核 arch 探测目录
+  soc_arch: riscv32                     # scaffold 的 soc.gni——与 target_cpu / Kconfig ARCH_RISCV32 同拼写
+                                        # （内核目录名 risc-v 是另一回事，归上面的 arch_dir 管）
+  target_cpu: riscv32                   # scaffold 的 config.json——主线惯例（qemu_riscv32 省略该字段，esp32c3 用 riscv32）
+  variants:                             # 仅 arch_source=in_tree 时使用（SDK 未带 arch）
+    riscv32:                            # 本 family 恒一档（无 cortex-m 那种多型号分档）
+      board_cpu: ""                     # in_tree 档：空串 → 树内 arch 选路
+                                        # 证据: kernel/liteos_m/arch/BUILD.gn:45（board_cpu=="" 才进 risc-v 分支）
+      board_arch: "rv32imac（＝TaskContext.arch 原样透传）"
+                                        # 第二道门：board_arch 含 rv32i
+                                        # 证据: arch/BUILD.gn:46-47；真实芯片例 board_arch=rv32imac
+      select_kconfig: ARCH_RISCV32      # 证据: kernel/liteos_m/arch/Kconfig:12-14
+      arch_subdir: riscv32/gcc          # 树内已完整：5 源文件 + 4 头 + asm/soc_common.h
+                                        # 证据: arch/risc-v/riscv32/gcc/BUILD.gn:34-40
+  arch_source:                          # 仅 RISC-V：arch 来源走 SDK-first；ARM 对侧是 in-tree-first，同键不同值
+    rule: "SDK-first：SDK 自带 arch gcc → 直接采用；没有 → 树内（variants）；两者皆无 → 阻塞"
+    sdk_detect_glob: "**/kernel_liteos_m/arch/**/gcc/"
+                                        # CH585 实证: EVT/EXAM/HarmonyOS/kernel_liteos_m/arch/WCH/Qingke_V3C/gcc
+    sdk_usage: adopt
+    sdk_board_cpu: "不手填：保持 scaffold 按 variants 生成的值；仅 arch_source=sdk 时清空两者、写 board=<board>、架构标志进 board_cflags"
+                                        # 机制: arch/BUILD.gn:36-52——非空 board_cpu 不在 ARM 名单 → modules=[]；
+                                        #       都留空经 board_cpu 空、board_arch 不含 rv32i 同样落空
+    sdk_arch_compile: "SoC 层编译 SDK arch 源码（cst92f42 kernel_adapt 同款机制），include 用 SDK 自带 arch/include"
+    when_missing: "SDK 与树内皆无（如 ECLIC 类核，树内 nuclei/gcc 未接线）→ 阻塞，超出支持边界（唯一出路是内核扩展，不在适配范围）"
+    note: "RISC-V 核异构（QingKe PFIC / Nuclei ECLIC / 标准 CLINT 各一套），厂商随 SDK 发 arch——故 SDK-first；两代头文件核心接口兼容（LOS_HwiCreate→ArchHwiCreate 宏同款 / ArchTickTimer 零 diff），CH585 EVT SDK 实测"
+  variant_gaps:
+    - "nuclei/gcc 文件齐全但未挂进 modules（= supported.blocked_when[eclic_nuclei]）——仅当 SDK 未带替代 arch 时才是阻塞"
+
+# ── Kconfig 红线（kernel_init 检查脚本 S3-8 消费）────────────────────────
+kconfig:
+  required:
+    LOSCFG_PLATFORM_HWI_WITH_ARG: 1     # 仅 arch_source=in_tree；arch_source=sdk 按 SDK arch 要求（CH585=0）
+                                        # 证据: los_arch_interrupt.h:42-44；默认 0 见 los_config.h:634-635
+                                        # 配置通道: target_config.h #define（qemu board/target_config.h:91 实证）
+  forbidden:                            # 本架构下不存在/无意义/死宏——写了也不生效
+    - LOSCFG_ARCH_UNALIGNED_EXC         # Kconfig depends on ARCH_ARM → RISC-V 无此符号
+                                        # 证据: kernel/liteos_m/arch/Kconfig:27-30
+    - LOSCFG_ARCH_ARM_VER               # ARM/musl 专属覆写，RISC-V 无对应物
+    - LOSCFG_USE_SYSTICK                # 死宏：kernel/liteos_m 全树零消费者（对 ARM 也是死宏）
+  tick_knob: LOSCFG_BASE_CORE_TICK_WTIMER=1
+                                        # 证据: qemu board/target_config.h:40；消费者 kernel/src/los_tick.c:49/75/84/92/250/264
+  notes:
+    - "UNALIGNED 的对偶动作：实现弱符号 HalUnalignedAccessFix（los_interrupt.c:291），而非关 CCR"
+    - "HWI_WITH_ARG 的配置通道按参考实现走 target_config.h #define；P2 需确认与 Kconfig config.h 的优先级（#undef+#define，同 LOSCFG_SYS_EXTERNAL_HEAP 先例）"
+
+# ── 启动（interrupt_vector 文档/检查消费；单篇覆盖两模式）────────────────
+startup:
+  model: single_trap_entry             # 与 ARM 的 hardware_vector_table 本质不同
+  generate_file: los_start.S           # ARM 对偶：startup_<chip>.S
+  entry_symbol: _start                 # 不是 Reset_Handler
+                                        # 证据: qemu board/los_start.S:42；board/liteos.ld:34 ENTRY(_start)
+  entry_section: .start.text           # 证据: los_start.S:40-41
+  steps:                               # 证据: los_start.S:42-61（蓝本取内容、不取其布局）
+    - set_mstatus_mpp                  #   li t0,RISCV_MSTATUS_MPP; csrw mstatus,t0
+    - clear_mie                        #   csrw mie,zero
+    - set_mtvec                        #   la t0,HalTrapVector; csrw mtvec,t0   ← direct mode
+    - init_gp                          #   .option norelax; la gp,__global_pointer$
+    - clear_bss                        #   __bss_start..__bss_end 逐字清零
+    - set_sp                           #   la sp,__start_and_irq_stack_top
+  final_call: "tail main"
+  merge_action: "SDK 启动已存在时：把 mtvec 指向内核 HalTrapVector（1–2 步，无桥接产物）"
+  fpu: null                            # 硬浮点被 supported.blocked_when[hard_float_abi] 阻塞；软浮点无需使能
+  vector:                              # 模型子块（子键随 model，见 README 对齐原则 3）
+    entry_symbol: HalTrapVector        # 内核 arch 提供（非板级）
+                                        # 证据: los_exc.S:166-172（.section .interrupt.HalTrapVector.text）
+    set_csr: mtvec
+    mode: direct                       # 证据: los_start.S:46-47 注释 "direct mode"
+    alignment: 4                       # direct mode 要求 4 字节对齐（ISA 要求；los_exc.S:171 有 .align 4）
+    dispatch_table: g_hwiForm[]        # 软件分发表；HalHwiInit 无条件填默认 handler
+                                        # 证据: los_interrupt.c:96-102（无 USE_SYSTEM_DEFINED_INTERRUPT 分支）
+  model_notes:
+    - "无 SystemInit 概念（全树 grep 不到）；时钟/PLIC/UART 初始化内联进 main/BoardInit"
+    - "LMA≠VMA 的真实芯片须在 steps 中补 copy_data（符号见 linker.data_copy）——qemu 同址掩盖了该步"
+    - "gp 初始化必须配 .option norelax（缺则链接期 relocation 错/全局访问错址）"
+
+# ── 中断子系统 ──────────────────────────────────────────────────────────────
+interrupt:
+  model: single_trap_entry
+  handler_bridge: {}                   # 无桥接——单 trap 入口，不存在"向量表期望名 ≠ 内核函数名"
+  bridge_jump_style: null              # 无 ldr+bx 问题（无 Thumb 范围限制）
+  controller: plic
+  controller_unsupported:
+    - eclic
+  prio:                                # ⚠ 方向与 ARM 相反：本架构 7 是最高
+    highest: 7                         # 证据: los_arch_interrupt.h（OS_HWI_PRIO_HIGHEST）
+    lowest: 1
+    note: "数值方向与 cortex-m 相反（ARM 0 最高）——比较优先级前先看本档"
+  irqs:
+    machine_timer: 7                   # RISCV_MACH_TIMER_IRQ
+    machine_external: 11               # RISCV_MACH_EXT_IRQ
+                                        # 证据: asm/soc_common.h:74-76
+  board_glue:                          # 板级实现、内核调用（方向与 ARM 的 oh_exception_handlers.c 相反）
+    file: riscv_hal.c
+    api_required:                      # 内核硬依赖——缺则链接失败
+      - HalIrqEnable                   #   调用方: los_timer.c:78/100/121
+      - HalIrqDisable                  #   调用方: los_timer.c:96/116
+      - HalSetLocalInterPri            #   调用方: los_interrupt.c:180
+    api_board_init:
+      - HalPlicInit                    #   板级 main 中调用（qemu main.c:123），非内核调用
+    api_optional:
+      - HalBackTraceFpCheck            #   qemu riscv_hal.c:50；内核树内未见调用方
+    soc_header: include/asm/soc.h      # 板级必须提供（内核 los_timer.c 直接引用其地址宏）
+                                        # 证据: qemu board/include/asm/soc.h:25-26,45,50
+    soc_defines:                       # 板级 soc.h 至少要给这些
+      - MTIMER                         #   0x200BFF8（qemu 例）
+      - MTIMERCMP                      #   0x2004000（qemu 例）
+      - RISCV_SYS_MAX_IRQ              #   11（qemu 例）
+      - RISCV_PLIC_VECTOR_CNT          #   53（qemu 例）→ OS_HWI_MAX_NUM 的来源
+  notes:
+    - "HalHwiInit 无条件填默认 → LOS_HwiCreate 早于 LOS_KernelInit 会被覆盖（方向与 ARM 的 tick 注册时序相反）⚠未实测"
+
+# ── 链接脚本（linker_generate_check.sh 消费；required_symbols 是冻结约定，改动须同步该脚本与 linker_generate.md）────────────────────
+linker:
+  entry: _start
+  output_format: elf32-littleriscv      # 证据: qemu board/liteos.ld:32（约定；ARM 骨架现无此行 → 对侧为 null）
+  sections_keep:
+    - .start.text                       # 证据: liteos.ld:55
+    - .interrupt.*                      # 证据: liteos.ld:56（HalTrapVector 所在段）
+    - .zinitcall.*                      # OH 通用（10 类点号段名，两架构一致）
+  required_symbols:
+    scope: "仅 arch_source=in_tree（skill 自写 .S/.ld 的 generate 路径）；SDK arch 时符号集随 SDK .ld 走 merge 既有机制（注入 OH 段 + 别名）——符号集是 arch port 的属性，不是架构的（CH585 实证：_data_lma/_eusrstack，非本集）"
+    kernel:                             # 内核硬依赖——缺了链接失败/首次中断即崩
+      - __except_stack_top              #   证据: los_exc.S:149（la sp,__except_stack_top）
+      - __start_and_irq_stack_top       #   证据: los_exc.S:181；los_start.S:61
+    convention:                         # 本 skill 冻结的约定（generate 模式 .S 与 .ld 同时刻写）
+      - _start
+      - __global_pointer$               #   gp 松弛；= . + 0x800（liteos.ld:70）
+      - __bss_start                     #   los_start.S:54 引用
+      - __bss_end                       #   los_start.S:55 引用
+      - __heap_start
+      - __heap_size                     #   见 heap.bound_semantics
+  data_copy:                            # LMA≠VMA 时的拷贝协议（符号名与 ARM 不同）
+    mechanism: "> RAM AT > FLASH + load_addr = LOADADDR(.data)"
+    symbols:
+      load_addr: __data_load_start      #   = LOADADDR(.data)（liteos.ld:71）
+      vma_start: __data_start           #   （liteos.ld:72）
+      vma_end: null                     #   本架构用 size 不用 end
+      size: __data_load_size            #   = SIZEOF(.data)（liteos.ld:96）
+    note: "LMA==VMA（如 qemu flash/ram 同址）可省拷贝；真实 flash 启动芯片必须有"
+  gp:
+    prologue: ".option norelax"
+    sdata_sections:
+      - .sdata
+      - .srodata                        #   证据: liteos.ld:61,91
+  heap:
+    start: __heap_start
+    bound_symbol: __heap_size           # size 语义：LOSCFG_SYS_HEAP_SIZE=(UINTPTR)&__heap_size
+    bound_semantics: size               # 证据: qemu board/target_config.h:78-82；liteos.ld:204（SECTIONS 外计算）
+    align: 0x40                         # LOS_MemInit 要求 64 字节对齐（两架构一致）
+  stack:
+    align: 0x40                         # 证据: liteos.ld:190（.stack (NOLOAD): ALIGN(0x40)）
+    top: __start_and_irq_stack_top      # 证据: liteos.ld:196；los_start.S:61
+                                        # 另有异常栈顶 __except_stack_top（los_exc.S:149）——内核直接引用，
+                                        # 已列 required_symbols.kernel，不在此重复
+  forbidden_in_generate:                # 反向断言：RISC-V 产物中出现即错（merge 模式 SDK .ld 可例外/别名）
+    - .thumb_func
+    - VTOR
+    - 0xE000ED88                        #   CPACR（ARM FPU 使能）
+    - .ARM.exidx
+    - __exidx_start
+    - _sidata
+    - _estack
+    - __heap_end
+  merge_rules:
+    - "SDK .ld 保留原符号，按 data_copy/heap 的符号做别名对齐（end→size 形态由 target_config.h 消费方决定）"
+
+# ── Tick ────────────────────────────────────────────────────────────────────
+tick:
+  source: clint_mtime                   # 非 SysTick；内核 arch 自带实现，板级无需注册
+  max_response: "((UINT64)-1)"          # 证据: qemu board/target_config.h:41
+  knob: LOSCFG_BASE_CORE_TICK_WTIMER=1
+  board_registers:                      # 需板级提供地址的定时器寄存器（ARM 的 SysTick 在核内 → 对侧空表）
+    - MTIMER
+    - MTIMERCMP                         #   地址由板级 soc.h 提供（见 interrupt.board_glue.soc_defines）
+
+# ── 已知陷阱（SKILL.md 禁止表 / kernel_init 陷阱；一行一坑）────────────────────────────
+known_traps:
+  - "HWI_WITH_ARG 未置 1 → 编译期 #error（与运行期陷阱不同类）| los_arch_interrupt.h:42-44"
+  - "LOS_HwiCreate 早于 LOS_KernelInit → 句柄被 HalHwiInit 清成默认（方向与 ARM 的 tick 注册时序相反）| los_interrupt.c:96-102 ⚠未实测"
+  - "board_cpu 填非空（如 \"riscv32\"）→ arch 模块静默不选，只见一堆 Arch* undefined | arch/BUILD.gn:45-47"
+  - "mtvec 被 ROM/前级 boot 设置或锁定 → los_start.S 的 csrw mtvec 不生效（Hi3861 boot 有 lock mtvec 先例）| hi3861v100 sdk_liteos .../riscv_init_loaderboot.S:248-249"
+  - "链接脚本漏 __except_stack_top/__start_and_irq_stack_top → 首次异常/中断栈指针取 0 即崩 | los_exc.S:149/181"
+  - "漏 __global_pointer$ 或缺 .option norelax → gp 松弛失效，sdata 访问错乱 | liteos.ld:70; los_start.S:51"

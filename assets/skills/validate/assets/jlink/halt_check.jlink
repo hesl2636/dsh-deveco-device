@@ -1,0 +1,11 @@
+// 轻量 halt 双确认（flash 阶段启动验证用，见 references/flash/flash-l0.md §JLink halt 双确认）
+// 用法：替换 {{jlink_device}} 和 {{speed}}（默认 4000，按芯片调整）后经 JLink.exe -CommandFile 调用（路径检测见 references/flash/jlink-manual.md §前置条件）
+// 判据：PSP≠0 + IPSR=0 + PC 在 flash 范围 = 正常运行（事实源：flash-l0.md §JLink halt 双确认）
+// 完整诊断（CFSR/异常帧/内核变量）改用 diag.jlink 或 .opencode/skills/validate/scripts/diag_combined.sh
+device {{jlink_device}}
+si SWD
+speed {{speed}}
+connect
+h
+regs
+exit

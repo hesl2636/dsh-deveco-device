@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenHarmony AI 辅助芯片适配 · 信息收集问卷</title>
+<link rel="stylesheet" href="intake-form.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <h1>OpenHarmony AI 辅助芯片适配 · 信息收集</h1>
+    <div class="progress-wrap" id="progressWrap">
+      <div class="progress-head">
+        <span class="progress-label">必填进度（<span class="progress-text" id="progressText">加载中…</span>）</span>
+        <span class="countdown" id="countdown" style="display:none" title="问卷剩余有效时间"></span>
+      </div>
+      <div class="progress" id="progressBar"></div>
+    </div>
+    <button type="button" class="btn" id="previewBtn" title="查看将要提交的 JSON">预览 JSON</button>
+  </div>
+</header>
+
+<main>
+  <p class="intake-tip">为了更快完成适配，请确保必填字段填写准确，减少后续确认和返工。</p>
+
+  <form id="intakeForm" novalidate autocomplete="off">
+    <div id="groups"></div>
+
+    <div class="submit-error" id="submitError"></div>
+
+    <div class="actions">
+      <button type="submit" class="btn primary" id="submitBtn">提交并返回给 Agent</button>
+      <button type="button" class="btn ghost" id="resetBtn">恢复预填值</button>
+      <div class="spacer"></div>
+      <div class="note" id="actionNote">提交后即可回到终端继续</div>
+    </div>
+  </form>
+
+  <div class="done" id="donePanel">
+    <div class="check">✓</div>
+    <h2>问卷已提交</h2>
+    <p>已收到你的填写结果，可以关闭本页面回到终端继续。</p>
+    <div class="summary" id="doneSummary"></div>
+  </div>
+</main>
+
+<div class="modal-mask" id="modalMask">
+  <div class="modal">
+    <h3>将要提交的 JSON</h3>
+    <p>可复制保存，作为 <code>intake_form</code> 不可用时的兜底材料。</p>
+    <textarea id="jsonPreview" readonly></textarea>
+    <div class="row">
+      <button type="button" class="btn ghost" id="copyJsonBtn">复制</button>
+      <button type="button" class="btn" id="downloadJsonBtn">下载</button>
+      <button type="button" class="btn primary" id="closeModalBtn">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* 服务端注入：默认值 / 来源 / 探测结果 / 提交地址 */
+window.__INTAKE__ = /*__INTAKE_CONFIG__*/{};
+</script>
+<script src="intake-form.js"></script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+# generate_linker_script (generate 模式) — 链接脚本契约
+# 对应文档: references/kernel_porting/linker_generate.md "## 怎么校验"
+# 模式来源: sdk_analysis_<chip>.yml 的 mode_decision.linker_mode == "generate"
+# 调用方式: --task generate_linker_script_generate
+# 两级门禁：
+#   critical  → 步骤3 快速校验（缺关键段/符号 → 链接必失败）
+#   normal    → 步骤8 全量校验
+#
+# 契约只放 **arch 中立** 断言（引擎无 when 谓词，arch 分叉一律下沉脚本）：
+# 架构断言（符号集 _sidata/_estack vs __data_load_start/__start_and_irq_stack_top、
+# 段 KEEP、入口、栈对齐、堆界符号、反向断言）全部在 scripts/linker_generate_check.sh，
+# 由其按 arch profile（cortex-m/riscv32）自推导后逐项求值。
+# 语义映射：原契约 critical → 脚本 ✗(bad)；原 normal → 脚本 ⚠(warn)——见脚本头部迁移映射表。
+#
+# 单独复跑（调试用；正常只需跑本契约）：
+#   bash .opencode/skills/oh-chipadapt-l0/scripts/linker_generate_check.sh \
+#     --vendor {{vendor}} --chip {{chip}} --board {{board}}
+name: generate_linker_script_generate
+apply_to: generate_linker_script_generate
+description: 链接脚本节点静态校验（generate 模式：OH 全新写；arch 中立断言 + 架构断言脚本）
+
+post:
+  # ── critical：链接/运行必失败项（两架构通用） ──
+  # ① 文件存在（路径两架构一致；RISC-V 也写 linker/<chip>.ld）
+  - name: <chip>.ld 存在
+    type: file_exists
+    path: device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld
+    severity: critical
+  # ② .data 用 AT> FLASH（两架构一致的 LMA≠VMA 拷贝协议；写法 AT> 或 AT > 均可）
+  - name: .data 用 AT> FLASH
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld
+    pattern: "AT *> *FLASH"
+    severity: critical
+  # ②b 拷贝源 = LOADADDR(.data)（符号名 _sidata/__data_load_start 因 arch 而异 → 脚本断言具体名）
+  - name: 含 LOADADDR(.data)
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld
+    pattern: "LOADADDR\\(\\.data\\)"
+    severity: critical
+  # ③ zinitcall 段 KEEP（--gc-sections 会优化掉；两架构一致）
+  - name: KEEP 数量 >= 50
+    type: count_at_least
+    path: device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld
+    pattern: "KEEP"
+    min: 50
+    severity: critical
+  # ④ heap 对齐（LOS_MemInit 要求 64 字节对齐，两架构一致）
+  - name: heap 用 ALIGN(0x40)
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld
+    pattern: "ALIGN\\(0x40\\)"
+    severity: critical
+  - name: 含 __heap_start
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld
+    pattern: "__heap_start"
+    severity: critical
+  # ⑤ config.gni 有 -T linker 路径
+  - name: config.gni 含 -T linker
+    type: text_contains
+    path: device/board/{{vendor}}/{{board}}/liteos_m/config.gni
+    pattern: "linker"
+    severity: critical
+
+  # ── normal：交付质量项（两架构通用） ──
+  # ⑨ 多词段名用点号（不用下划线）— 违反时应不存在
+  - name: 多词段名用点号（无反例）
+    type: text_absent
+    path: device/board/{{vendor}}/{{board}}/liteos_m/linker/{{chip}}.ld
+    pattern: "zinitcall\\.(sys_service|sys_feature|app_service|app_feature)"
+
+  # ── 架构断言（按 profile 求值：符号集/段 KEEP/入口/栈顶/堆界/反向断言）──
+  - name: 架构断言脚本（linker_generate_check.sh，按 arch profile）
+    type: command_succeeds
+    command: bash .opencode/skills/oh-chipadapt-l0/scripts/linker_generate_check.sh --vendor {{vendor}} --chip {{chip}} --board {{board}}
+    severity: critical

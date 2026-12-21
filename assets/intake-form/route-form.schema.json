@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "title": "OpenHarmony 适配方案路由",
+  "description": "根据设备类型和内核要求，自动选择最适合的适配方案",
+  "refs": {
+    "deviceTypes": [
+      { 
+        "value": "L0_module", 
+        "label": "L0 模组", 
+        "desc": "蓝牙/WiFi/NB-IoT/CAT1/CAT4 等无线模组，无屏或简单段码屏"
+      },
+      { 
+        "value": "L1_screen_small", 
+        "label": "L1 带屏小设备", 
+        "desc": "仪表、音箱、家电屏等带屏小设备"
+      },
+      { 
+        "value": "L1_complex", 
+        "label": "L1 复杂设备", 
+        "desc": "中控屏、IPC 摄像头等（暂不支持）"
+      },
+      { 
+        "value": "L2_complex", 
+        "label": "L2 复杂设备", 
+        "desc": "PDA、TV 等复杂设备（暂不支持）"
+      }
+    ],
+    "kernelOptions": [
+      { 
+        "value": "keep_rtos", 
+        "label": "保留原厂三方 RTOS", 
+        "desc": "RT-Thread/Zephyr/FreeRTOS，不切内核"
+      },
+      { 
+        "value": "switch_liteos", 
+        "label": "切到社区 LiteOS 内核", 
+        "desc": "迁移到 OpenHarmony 社区 LiteOS 内核"
+      },
+      { 
+        "value": "switch_linux", 
+        "label": "切到社区 Linux 内核", 
+        "desc": "迁移到 OpenHarmony 社区 Linux 内核"
+      },
+      { 
+        "value": "keep_linux", 
+        "label": "保留原厂 Linux 内核", 
+        "desc": "使用芯片原厂 SDK 中的 Linux 内核"
+      }
+    ],
+    "baselineOptions": [
+      { "value": "mini", "label": "OpenHarmony mini 系统" },
+      { "value": "small", "label": "OpenHarmony small 系统" },
+      { "value": "standard", "label": "OpenHarmony standard 系统" },
+      { "value": "unknown", "label": "不确定" }
+    ]
+  },
+  "groups": [
+    {
+      "id": "A",
+      "title": "设备信息",
+      "fields": [
+        {
+          "key": "device_type",
+          "label": "目标设备类型",
+          "required": true,
+          "type": "radio",
+          "optionsRef": "deviceTypes",
+          "hint": "选择最接近的设备形态"
+        },
+        {
+          "key": "chip_model",
+          "label": "芯片型号（可选）",
+          "type": "text",
+          "placeholder": "如 nrf52832、d21x、rk3568"
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "title": "内核策略",
+      "fields": [
+        {
+          "key": "kernel_requirement",
+          "label": "内核要求",
+          "required": true,
+          "type": "radio",
+          "optionsRef": "kernelOptions",
+          "hint": "决定是否切换到 OpenHarmony 社区内核"
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "title": "基线信息（可选）",
+      "fields": [
+        {
+          "key": "baseline_code",
+          "label": "基线代码",
+          "type": "radio",
+          "optionsRef": "baselineOptions"
+        },
+        {
+          "key": "notes",
+          "label": "补充说明（可选）",
+          "type": "textarea",
+          "placeholder": "其他需要说明的信息"
+        }
+      ]
+    }
+  ]
+}

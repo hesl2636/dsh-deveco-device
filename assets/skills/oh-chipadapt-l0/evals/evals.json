@@ -1,0 +1,33 @@
+{
+  "skill_name": "oh-chipadapt-l0",
+  "evals": [
+    {
+      "id": 1,
+      "name": "generate-mode-full-flow",
+      "prompt": "我们团队需要把 nRF52832 适配到 OpenHarmony 轻量系统。芯片是 Nordic 的 Cortex-M4F，64K RAM 512K Flash，内部 flash，用 JLink 烧录 RTT 日志。SDK 在 /home/user/nRF5_SDK_17.1.0。帮我从环境检查开始做完整的芯片适配。",
+      "expected_output": "Agent 应按 skill 的三阶段流程执行：1) 确认 TaskContext 字段（chip=nrf52832, vendor=nordic, arch=cortex-m4, ram=64K, flash=512K, log=rtt）；2) 路由到 check_environment → create_project → sdk_analysis 参考文档；3) sdk_analysis 应识别 generate 模式（内部 flash@0x0、无 ROM 函数、SDK .ld 无硬依赖段、有 dot_weak 机制但无硬依赖 → generate）；4) 内核移植按 generate 路径：创建新 linker .ld（用 AT> FLASH + _sidata=LOADADDR、zinitcall 用点号段名）、创建 startup_nrf52832.S（每个 handler 有 .thumb_func、用 ldr+bx 跳转 Hal*）、kernel_init 设 LOSCFG_USE_SYSTEM_DEFINED_INTERRUPT=0 和 board_arch=armv7e-m。libc 判定：nRF5 SDK 提供 GCC Makefile → 方案可用 → newlib（libc_source=sdk, newlib_variant=nano）；board_ld_flags 用 --specs=nosys.specs --specs=nano.specs + 7 个 --wrap，不用 -nostdlib。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "merge-mode-full-flow",
+      "prompt": "有一块 Chipsea CST92F42 的板子要适配到 OpenHarmony L0。芯片是 Cortex-M4，61K RAM，512K 是外接 SPI flash。用 UART 串口输出日志，115200 波特率。SDK 路径 /home/user/CST92F42_SDK_V1.0。业务上要求尽量用 SDK 原来的启动代码，不要重写。",
+      "expected_output": "Agent 应识别 sdk_required 策略 → 强制 merge 模式：1) sdk_analysis 应检测到 SPI flash（需 XIP）、ROM 函数 190 个、厂商向量表字段（SoftFault/RUN2SF magic/rom_id）、pragma_weak full coverage → merge；2) import_kernel 应全量复制 SDK（含 .ld 和启动代码）；3) 链接脚本应 edit SDK .ld 原文件注入 OH 段（不创建新 .ld），.zinitcall 注入在 .text 之后 .data 之前；4) 中断向量应创建 oh_exception_handlers.c（naked 函数 ldr+bx），函数名从 YAML handlers[].name 读取（注意 hard_fault_handler 小写，不是 HardFault_Handler）；5) kernel_init 应按方案（newlib，官方芯海仓同款，newlib_variant=full）：--specs=nosys.specs + 7 个 --wrap、SoC libs 含 c/m、UART printf 由方案提供（SDK printf/__wrap_printf）；同时处理 stack protector 冲突（SDK BUILD.gn 加 -fno-stack-protector）、BLE 读 porting_decision.ble_rtos_api。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "troubleshoot-invstate-hardfault",
+      "prompt": "我的 L0 适配编译通过了，但是烧录后 RTT 打印到 'Entering scheduler' 就停了，然后 PendSV 一触发就 HardFault。查了 CFSR=0x00020000。我用的是 generate 模式，全新写的 startup_nrf52832.S。帮我排查一下。",
+      "expected_output": "Agent 应从症状词（'PendSV 不触发'、'HardFault 静默死循环'）触发 skill，然后在 Prohibited Practices 表中定位到'向量表 handler 缺 .thumb_func 声明'条目。诊断链：CFSR=0x00020000 = INVSTATE（指令非法状态）→ 向量表条目 bit0=0（Thumb bit 未设）→ 处理器从向量表取址进 ARM 模式 → HardFault。根因：GAS 汇编器在 .word Handler 向量表条目中不自动设置 Thumb bit，Reset_Handler 因 .type + linker -e 自动获得 bit，其他 handler 不会。修复：每个异常处理器标签前添加 .thumb_func。Agent 还应建议用 xxd -l 64 -g 4 OHOS_Image.bin 检查向量表 offset 0x08~0x3C 每个条目 bit0=1。",
+      "files": []
+    },
+    {
+      "id": 4,
+      "name": "no-gcc-build-musl",
+      "prompt": "把 HC32L190 适配到 OpenHarmony L0。Cortex-M0+，32K RAM / 256K Flash。SDK 在 /home/user/HC32L19x_SDK，只有 Keil MDK 和 IAR 工程，没有 GCC Makefile/CMake。帮我判断 C 库怎么选并说明理由。",
+      "expected_output": "Agent 应识别 SDK 无可用 GCC 构建方案（只有 Keil/IAR 工程，无 GCC Makefile/CMake，也无 GCC 预编译库）→ 方案不可用 → C 库选 musl（libc_source=oh_default）：board_ld_flags 用 -nostdlib、SoC libs 不含 c/m、board 不链 Keil/IAR 库；SDK 驱动源码重编。不应把 Keil/IAR 二进制当作可链库，也不应要求 newlib 迁移。",
+      "files": []
+    }
+  ]
+}

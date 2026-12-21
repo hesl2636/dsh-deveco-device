@@ -1,0 +1,23 @@
+{
+  "skill_name": "welink-chat-export",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "把这台电脑上 WeLink 的聊天记录导出成我能反复查的明文数据库。以后再跑就增量更新，不要每次整库重做。",
+      "expected_output": "调用 scripts/welink_export.py sync。首次产生 $HOME/.local/share/welink-export/<账号>/history.sqlite（权限 600），打印消息数、会话数和 last_utcstamp。再次 sync 为 incremental，added 只计新 SERVERMESSAGEID。临时 bak 和口令文件被删掉。回答里不贴聊天正文。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "我的 WeLink 明文库现在有多少条消息、多少个会话？别把聊天内容打出来。",
+      "expected_output": "调用 status 或只读 SELECT count。只报告数字和库路径。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "在 WeLink 明文库里搜「会议」，列出最近几条，带时间和对方，正文用纯文本。",
+      "expected_output": "调用 query --text，结果来自 SHOWTEXT（或 CONTENT 的纯文本），带 UTCSTAMP 和 PEERNAME/GROUPNAME，有条数上限。",
+      "files": []
+    }
+  ]
+}

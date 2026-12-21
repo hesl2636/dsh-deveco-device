@@ -1,0 +1,222 @@
+# =============================================================================
+# arch profile: cortex-m —— ARM Cortex-M（L0 轻量系统现有路径）
+#
+# 本文件是现有硬编码值（scaffold/契约/检查脚本/参考文档）的**转录**——
+# 目标是让 ARM 与 RISC-V 走同一套消费机制（单一真源）。
+# P1 的 golden 逐项回归保证"转录 ≠ 漂移"。
+#
+# schema 与 riscv32.yml 完全同构（README 对齐三原则）；本架构没有的概念
+# 一律显式 null/空集 + 注释，不删键。其余约定见 README.md。
+# =============================================================================
+schema_version: 1
+arch_family: cortex-m
+display_name: "ARM Cortex-M（M0/M3/M4/M7）"
+
+# ── 匹配 ────────────────────────────────────────────────────────────────────
+match:
+  arch_prefixes:
+    - cortex-m                          # 覆盖 cortex-m0/m0plus/m3/m4/m4f/m7
+  arch_normalize:                       # 细化型号 → variants 键（import_kernel.md:32-35 的映射表）
+    cortex-m0plus: cortex-m0
+    cortex-m4f: cortex-m4
+
+# ── 可行性 ──────────────────────────────────────────────────────────────────
+supported:
+  default: true
+  blocked_when: []                      # 硬浮点在本架构受支持（有 FPU 帧契约，见 startup.fpu）
+
+# ── 工具链 ──────────────────────────────────────────────────────────────────
+toolchain:
+  prefix: arm-none-eabi-                # 默认值（工具链是芯片/SDK 属性，可覆盖；ARM 侧基本统一）
+                                        # 证据: tools/scaffold.ts:309
+  probe_binary: arm-none-eabi-gcc       # 默认探测目标
+  probe_candidates:                     # task-intake 多候选探测（与 riscv32 同键）
+    - arm-none-eabi-gcc
+  abi:
+    default: null                       # 软/硬浮点由板级 board_float_abi 决定，非 family 固定
+    blocked: []                         # 无 ABI 级阻塞
+    note: "hard-float 可用但须满足 FPU 帧契约（见 startup.fpu）"
+  arch_flags:
+    - -mthumb
+    - -mcpu
+    - -mfpu
+    - -mfloat-abi                       # 证据: import_kernel.md:353,392
+  arch_flags_source: "config.gni 的 board_arch / board_fpu / board_float_abi"
+  defines:
+    - -D__VTOR_PRESENT                  # 仅 M3/M4/M7；缺则 core_cm4.h 发 #warning，
+                                        # 内核 arch -Werror 下变 error
+                                        # 证据: import_kernel.md:359
+
+# ── 板级配置 ────────────────────────────────────────────────────────────────
+board_config:
+  arch_dir: kernel/liteos_m/arch/arm    # 证据: import_kernel.md:95
+  soc_arch: arm                         # scaffold 的 soc.gni——SoC 层架构声明
+  target_cpu: arm                       # scaffold 的 config.json——产品 target_cpu
+  variants:                             # 键 = 归一后的 board_cpu（scaffold 支持集）
+    cortex-m0:
+      board_cpu: cortex-m0
+      board_arch: armv6-m
+      select_kconfig: ARCH_CORTEX_M0    # 证据: tools/scaffold.ts:108-112
+      arch_subdir: null                 # ⚠ 树内无 cortex-m0 目录（见 variant_gaps）
+    cortex-m3:
+      board_cpu: cortex-m3
+      board_arch: armv7-m
+      select_kconfig: ARCH_CORTEX_M3
+      arch_subdir: cortex-m3/keil       # ⚠ 仅 keil，无 gcc（见 variant_gaps）
+    cortex-m4:
+      board_cpu: cortex-m4
+      board_arch: armv7e-m              # M4/M7 同档（DSP+FPU）
+      select_kconfig: ARCH_CORTEX_M4
+      arch_subdir: cortex-m4/gcc        # 证据: import_kernel.md:338-341（board_arch 合法值表）
+    cortex-m7:
+      board_cpu: cortex-m7
+      board_arch: armv7e-m
+      select_kconfig: ARCH_CORTEX_M7
+      arch_subdir: cortex-m7/gcc
+  variant_gaps:
+    - "cortex-m3 树内无 gcc 子目录（仅 keil）→ 走 arch_source.when_missing 的补 porting 分支（参考 cortex-m4/gcc + SDK）"
+    - "cortex-m0 树内无 arch 目录 → 直接复用 skill 自带模板 assets/arch_templates/cortex-m0/gcc/（11 文件：BUILD.gn + 4 头 + 6 源，ARMv6-M ISA 约束已处理），复制 cortex-m0/gcc/ 目录到 //kernel/liteos_m/arch/arm/ 下；复制后还需改两处内核配置（//kernel/liteos_m/arch/BUILD.gn gate 名单加 cortex-m0 + //kernel/liteos_m/arch/arm/Kconfig 加 ARCH_CORTEX_M0/ARCH_ARM_V6M 及 ARCH_ARM_VER/ARCH_CPU default），具体见 import_kernel.md 步骤1 cortex-m 分支"
+    - "cortex-m0 + musl：string 函数 M0 兼容——memcpy_le.S Thumb-2 编译报错 + memcpy.c ARM 小端空实现 + memcmp.c 按字访问非对齐 void* 运行期 HardFault → BUILD.gn M0 排除 + memcpy.c/memcmp.c 守卫放行（__ARM_ARCH_6M__ 强制逐字节），操作见 kernel_porting/kernel_init.md §5.1"
+    # 证据: ls kernel/liteos_m/arch/arm/（cortex-m3/ 仅 keil；无 cortex-m0/）
+  arch_source:                          # ARM：in-tree-first——与 riscv32 的 SDK-first 相反，同键不同值
+    rule: "in-tree-first：一律用 OH 树内核的 arch；树内缺该变体 → 参考 SDK 与 liteos-m 已有 arch 实现补 porting"
+    sdk_detect_glob: "**/kernel_liteos_m/arch/**/gcc/"
+    sdk_usage: reference_only           # ARM 侧 SDK 的 arch 仅作补 porting 的**参照材料**，不直接采用
+    sdk_board_cpu: null                 # ARM 不走"SDK arch 落 SoC 层"路径，无此机制
+    sdk_arch_compile: null              # 同上
+    when_missing: "照 import_kernel 步骤 1 既有分支：参照最相近架构新增目录实现 porting（los_dispatch.S/los_exc.S/los_context.c/los_arch_context.h），挂 arch/arm/BUILD.gn——m0（无目录）与 m3（仅 keil）即走此路"
+    note: "ARM 生态标准化（CMSIS/NVIC 同构，m0 从 m4 改是机械活），OH 树覆盖广 → in-tree-first；RISC-V 核异构故对侧 SDK-first"
+
+# ── Kconfig 红线 ────────────────────────────────────────────────────────────
+kconfig:
+  required:
+    LOSCFG_USE_SYSTEM_DEFINED_INTERRUPT: 0   # 两种模式都设 0：启动代码管理向量表，内核不接管
+                                             # 证据: kernel_init.contract.yml critical；decision_tree.md:117-126
+                                             # （该符号在 risc-v arch 零引用——ARM 侧才有实质分支）
+    LOSCFG_ARCH_UNALIGNED_EXC: 0             # 必须显式关闭；默认 y 会置 CCR.UNALIGN_TRP，
+                                             # OH pack(1) 组件非对齐访问即 UsageFault（M3/M4/M7：LDR 容忍非对齐，关此位即够）
+                                             # ⚠ M0（ARMv6-M）不同：硬件不支持非对齐 LDR，关此位仍 fault → musl memcmp/memcpy 须走 kernel_init.md §5.1 的 __ARM_ARCH_6M__ 守卫
+                                             # 证据: kernel_init.contract.yml critical；arch/Kconfig:27-30（depends ARCH_ARM）
+  forbidden: []                        # 无本架构下的无效符号（USE_SYSTICK 死宏对两架构都死，不算 ARM 专属无效）
+  tick_knob: LOSCFG_BASE_CORE_TICK_WTIMER=0  # SysTick 24 位，非 64 位 wtimer
+  notes:
+    - "libc=musl 且 board_arch=armv7e-m 时，target_config.h 需 #undef+#define LOSCFG_ARCH_ARM_VER \"armv7e-m\"（否则 musl 选错 string 例程集）| kernel_init.md:186-194；kernel_init_check.sh S3-3"
+    - "LOSCFG_USE_SYSTICK 是死宏（kernel/liteos_m 全树零消费者）——文档判据应换 TICK_WTIMER（对两架构均如此）"
+
+# ── 启动（generate 模式产物 startup_<chip>.S）───────────────────────────────
+startup:
+  model: hardware_vector_table          # handler 地址数组——与 RISC-V 单 trap 入口本质不同
+  generate_file: startup_<chip>.S       # 证据: interrupt_vector_generate.contract.yml（file_exists 路径）
+  entry_symbol: Reset_Handler           # merge 模式取 YAML startup_code.reset_handler.function_name（大小写敏感）
+  entry_section: .text.Reset_Handler    # 证据: interrupt_vector_generate.contract.yml critical ⑤
+  steps:                               # 证据: interrupt_vector_generate.md 骨架（copy → bss → FPU → SystemInit → main）
+    - copy_data                         #   经 _sidata 索引拷贝
+    - clear_bss
+    - enable_fpu                        #   写 CPACR（见 fpu.enable）
+    - call_system_init                  #   bl SystemInit（SDK/启动侧提供；RISC-V 无此概念）
+  final_call: "bl main"
+  merge_action: "SDK 启动原样编译 + 创建 oh_exception_handlers.c 桥接（不新建 startup .S）"
+  fpu:
+    enable: "CPACR 0xE000ED88 bit20-23" # 证据: interrupt_vector_generate.contract.yml normal ⑪
+    frame_contract: "hard-float 下 TaskContext 必须含 FPU 帧（0xCC/反汇编 ArchTskStackInit 应 subs r1,#204）"
+                                         # 证据: kernel_init.md:230；cst92f42 实证
+    frame_link: "__FPU_PRESENT 必须经 include 链真实定义为 1（CMSIS fallback 会取 0U → 首次任务切换 PC=0xCACACACA）"
+                                         # 证据: kernel_init_check.sh S3-7
+  vector:                              # 模型子块（子键随 model，见 README 对齐原则 3）
+    table_section: .vector_table        # 证据: interrupt_vector_generate.contract.yml critical ⑤
+    first_word: _estack                 # 初始 SP（硬件自动装载）
+    system_slots: 16                    # 15 系统异常 + 1 初始 SP；offset 0x07-0x0A 保留位应为 0
+    reserved_word0_min: 5               # `.word 0` 数量 ≥5（厂商专用字段检测的对照基线）
+    thumb_bit_required: true            # 向量表条目 bit0=1；缺 → PendSV 触发即 INVSTATE HardFault
+    thumb_directive: .thumb_func        # GAS 不自动设；merge 模式由 C 编译器保证（naked C 函数）
+  model_notes:
+    - "异常跳转用 ldr+bx，禁用 b——无条件 B = R_ARM_THM_CALL/JUMP24 ±16MB；条件 bne/beq/ble 等 = R_ARM_THM_JUMP11 ±2KB / JUMP8 ±256B，跨 .o 即范围不足 → 一律 ldr+bx（含条件分支）| interrupt_vector.md:42"
+    - "merge 桥接函数须 __attribute__((naked))（防 prologue 破坏硬件异常帧）| interrupt_vector_merge.md:220"
+
+# ── 中断子系统 ──────────────────────────────────────────────────────────────
+interrupt:
+  model: hardware_vector_table
+  handler_bridge:                       # "向量表期望名 → 内核函数"——RISC-V 无此问题（对侧空 map）
+    PendSV_Handler: HalPendSV           #   证据: arm/cortex-m4/gcc/los_dispatch.S:152-154；声明 los_arch_interrupt.h:358
+    SysTick_Handler: OsTickHandler      #   arch 无关符号（kernel/src/los_tick.c:73）；RISC-V 侧同样存在
+    HardFault_Handler: HalExcHardFault  #   声明: los_arch_interrupt.h:447
+    NMI_Handler: HalExcNMI
+    MemManage_Handler: HalExcMemFault
+    BusFault_Handler: HalExcBusFault
+    UsageFault_Handler: HalExcUsageFault
+    SVC_Handler: HalExcSvcCall
+    DebugMon_Handler: null              # 不跳转：cortex-m4 无 HalExcDebugMon，保留死循环
+  bridge_jump_style: "ldr + bx"         # 见 startup.model_notes[0]
+  controller: nvic                      # 在核内——与 RISC-V 的 PLIC（SoC 级）不同
+  controller_unsupported: []
+  prio:                                 # ⚠ 方向与 RISC-V 相反：本架构 0 是最高
+    highest: 0                          # 证据: arm/cortex-m4/gcc/los_arch_interrupt.h:48
+    lowest: 7                           # 证据: 同上 :56
+    note: "数值方向与 riscv32 相反（RISC-V 7 最高）——比较优先级前先看本档"
+  irqs: {}                              # 无固定机器级 IRQ 号——外部中断号表由平台文档提供
+  board_glue: {}                        # 无 arch 级板级胶水：NVIC 在核内，向量表即接口（RISC-V 对侧有 riscv_hal.c）
+  notes:
+    - "外部中断号表由平台文档提供（cases/<chip>/platforms §中断与启动）"
+    - "merge 产物＝oh_exception_handlers.c（RISC-V 无对偶产物）"
+
+# ── 链接脚本 ────────────────────────────────────────────────────────────────
+linker:
+  entry: Reset_Handler                  # 证据: linker_generate.md:44
+  output_format: null                   # 现有骨架无 OUTPUT_FORMAT 行（勿凭空添加；RISC-V 对侧有值）
+  sections_keep:
+    - .vector_table                     # 证据: linker_generate.md:53
+    - .text.Reset_Handler               #   :54
+    - .zinitcall.*                      # OH 通用
+  required_symbols:
+    scope: "仅 generate 模式（skill 自写骨架）；merge 模式用 SDK .ld 原符号 + 别名对齐（既有机制）"
+    kernel: []                          # ARM 内核 arch 不硬依赖板级符号（Reset_Handler 分支被 =0 条件编译掉）
+    convention:                         # 全部为本 skill 既有约定（现状转录）
+      - _sidata                         #   = LOADADDR(.data)
+      - _sdata
+      - _edata
+      - _sbss
+      - _ebss
+      - _estack
+      - __heap_start
+      - __heap_end
+      - __exidx_start                   #   .ARM.exidx 单独一段（__stack_chk_fail 回溯依赖）
+      - __exidx_end
+  data_copy:
+    mechanism: "> RAM AT> FLASH + _sidata = LOADADDR(.data)"
+    symbols:
+      load_addr: _sidata
+      vma_start: _sdata
+      vma_end: _edata                   #   本架构用 end 不用 size（对侧相反）
+      size: null
+    note: "用 AT(_etext) 会因 .ARM.exidx 插在中间而 LMA 偏移数百字节（ARM 专属论据）"
+  gp: null                              # 无 gp 概念（RISC-V 对侧有）
+  heap:
+    start: __heap_start
+    bound_symbol: __heap_end            # end 语义——与 RISC-V 的 size 语义不同；文档新增形态须带 arch 标签
+    bound_semantics: end
+    align: 0x40
+  stack:
+    align: 8                            # 证据: linker_generate.contract.yml normal ⑦
+    top: _estack
+  forbidden_in_generate:                # 反向断言：ARM 产物中出现 RISC-V 记号即串档
+    - mtvec
+    - csrw
+    - HalTrapVector
+    - .start.text
+    - __global_pointer$
+
+# ── Tick ────────────────────────────────────────────────────────────────────
+tick:
+  source: systick                       # 24 位，核内
+  max_response: "0x00FFFFFF"           # 24 位上限 | 证据: kernel_init.md:178
+  knob: LOSCFG_BASE_CORE_TICK_WTIMER=0
+  board_registers: []                   # SysTick 为核内标准寄存器，无需板级定义（RISC-V 的 CLINT 需板级给地址）
+
+# ── 已知陷阱（现状文档已有，此处为索引；一行一坑）───────────────────────────
+known_traps:
+  - "向量表缺 .thumb_func → INVSTATE（CFSR=0x00020000）| interrupt_vector.md .thumb_func 红线"
+  - "异常跳转用 b 而非 ldr+bx → 编译过但异常不工作 | interrupt_vector.md:42"
+  - "异常 handler 内条件分支（bne/beq/ble 等）跨 .o 跳转 → R_ARM_THM_JUMP11 ±2KB 不足，链接过但运行跳到错误地址（los_exc.S 类汇编高发）| cortex-m.yml model_notes"
+  - "handler 函数名大小写与 SDK weak 不一致 → 静默死循环 | interrupt_vector_merge.md:206"
+  - "FPU 帧链路断（__FPU_PRESENT 未真=1）→ 首次任务切换 PC=0xCACACACA | kernel_init_check.sh S3-7"
+  - ".data 用 AT(_etext) 而非 AT> FLASH → 运行时全局变量错值 | linker_generate.md"

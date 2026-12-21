@@ -1,0 +1,255 @@
+{
+  "version": 1,
+  "refs": {
+    "tiers": [
+      {
+        "value": "64k",
+        "kb": 64,
+        "label": "64K及以上",
+        "pros": "覆盖大内存芯片，XTS单镜像"
+      },
+      {
+        "value": "32k",
+        "kb": 32,
+        "label": "32K及以上",
+        "pros": "覆盖小内存芯片，XTS分镜像"
+      }
+    ],
+    "taskTypes": [
+      { "value": "chip-adapt", "label": "芯片适配", "desc": "从零完成芯片的 OpenHarmony 最小系统适配" },
+      { "value": "xts", "label": "XTS 测试", "desc": "运行 OpenHarmony XTS 最小集测试" },
+      { "value": "chip-adapt+xts", "label": "芯片适配 + XTS 测试", "desc": "完成芯片 OpenHarmony 最小系统适配后，继续运行 XTS 最小集测试" }
+    ],
+    "toolchainKinds": [
+      { "value": "arm", "label": "ARM 架构", "desc": "arm-none-eabi-gcc", "toolchain": "arm-none-eabi-gcc" },
+      { "value": "riscv32", "label": "RISC-V 架构", "desc": "riscv32-unknown-elf-gcc", "toolchain": "riscv32-unknown-elf-gcc" },
+      { "value": "other", "label": "其他架构", "toolchain": "" }
+    ],
+    "flashMethods": [
+      { "value": "jlink", "label": "JLink" },
+      { "value": "other", "label": "其他", "custom": true }
+    ],
+    "logSources": [
+      { "value": "rtt", "label": "RTT" },
+      { "value": "serial", "label": "串口" },
+      { "value": "other", "label": "其他", "custom": true }
+    ]
+  },
+  "groups": [
+    {
+      "id": "A",
+      "title": "芯片身份",
+      "fields": [
+        { "key": "chip", "label": "芯片型号", "required": true, "type": "text", "placeholder": "e.g. nrf52832" },
+        { "key": "vendor", "label": "SoC 厂商", "required": true, "type": "text", "placeholder": "e.g. nordic" },
+        {
+          "key": "arch",
+          "label": "内核架构",
+          "required": true,
+          "type": "text",
+          "placeholder": "e.g. cortex-m4",
+          "hint": "<b>Cortex-M</b> 系列、<b>RISC-V</b> 系列或 <b>ARM9</b> 系列。"
+        },
+        {
+          "key": "toolchain",
+          "label": "交叉工具链",
+          "required": true,
+          "type": "toolchain",
+          "optionsRef": "toolchainKinds",
+          "customPlaceholder": "e.g. my-custom-elf-gcc 或 /opt/toolchain/bin/xxx-gcc"
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "title": "产品身份",
+      "fields": [
+        { "key": "product_name", "label": "产品名", "required": true, "type": "text", "placeholder": "e.g. nrf52832" },
+        { "key": "prod_vendor", "label": "产品厂商", "required": true, "type": "text", "placeholder": "e.g. nordic" },
+        {
+          "key": "board_name",
+          "label": "板级名",
+          "type": "text",
+          "placeholder": "默认与产品名相同",
+          "defaultFrom": "product_name"
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "title": "内存与方案",
+      "fields": [
+        { "key": "ram_size", "label": "RAM 大小", "required": true, "type": "number", "unit": "KB", "placeholder": "e.g. 64" },
+        { "key": "flash_size", "label": "Flash 大小", "required": true, "type": "number", "unit": "KB", "placeholder": "e.g. 512" },
+        {
+          "key": "solution_tier",
+          "label": "适配方案",
+          "required": true,
+          "type": "tiers",
+          "optionsRef": "tiers",
+          "defaultRule": "maxTierByRam"
+        },
+        { "key": "ram_base", "label": "RAM 起始地址", "type": "text", "placeholder": "e.g. 0x20000000" }
+      ]
+    },
+    {
+      "id": "D",
+      "title": "源码位置",
+      "fields": [
+        { "key": "kernel_source", "label": "内核源码路径", "required": true, "type": "text", "default": "kernel/liteos_m" },
+        {
+          "key": "chip_sdk_source",
+          "label": "芯片 SDK 路径",
+          "required": true,
+          "type": "text",
+          "hint": "请填写芯片 SDK 的本地路径。",
+          "placeholder": "e.g. /home/user/sdk/nrf5-sdk"
+        }
+      ]
+    },
+    {
+      "id": "E",
+      "title": "任务范围",
+      "fields": [
+        {
+          "key": "task_type",
+          "label": "任务类型",
+          "required": true,
+          "type": "select",
+          "default": "chip-adapt",
+          "optionsRef": "taskTypes"
+        },
+        {
+          "key": "system_level",
+          "label": "系统层级",
+          "required": true,
+          "type": "radio",
+          "default": "L0",
+          "options": [
+            { "value": "L0", "label": "L0 轻量（LiteOS-M）", "desc": "当前支持" },
+            { "value": "L1", "label": "L1 小型", "desc": "暂不支持", "disabled": true },
+            { "value": "L2", "label": "L2 标准", "desc": "暂不支持", "disabled": true }
+          ]
+        },
+        {
+          "key": "adapt_mode",
+          "label": "适配方式",
+          "type": "radio",
+          "default": "fresh",
+          "options": [
+            { "value": "fresh", "label": "全新适配（fresh）", "desc": "正常完整流程" },
+            { "value": "reuse", "label": "复用已有工程（reuse）", "desc": "已有板级/产品配置" }
+          ],
+          "visibleWhen": {
+            "all": [
+              { "field": "chip", "notEmpty": true },
+              { "field": "vendor", "notEmpty": true }
+            ]
+          }
+        },
+        {
+          "key": "reuse_product",
+          "label": "选择已有产品（可选）",
+          "type": "select",
+          "optionsFrom": "detected.products",
+          "visibleWhen": {
+            "all": [
+              { "field": "adapt_mode", "equals": "reuse" },
+              { "detected": "products", "notEmpty": true }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F",
+      "title": "烧录与日志",
+      "fields": [
+        {
+          "key": "flash_method",
+          "label": "烧录方式",
+          "required": true,
+          "type": "select-custom",
+          "optionsRef": "flashMethods",
+          "default": "jlink",
+          "customPlaceholder": "e.g. 厂家烧录工具"
+        },
+        {
+          "key": "jlink_device",
+          "label": "JLink 器件库名",
+          "required": true,
+          "type": "text",
+          "placeholder": "e.g. nRF52832_xxAA",
+          "hint": "JLink 器件库名，<b class=\"warn\">不是芯片型号</b>。",
+          "visibleWhen": { "field": "flash_method", "equals": "jlink" }
+        },
+        {
+          "key": "log_source",
+          "label": "日志来源",
+          "required": true,
+          "type": "select-custom",
+          "optionsRef": "logSources",
+          "default": "rtt",
+          "customPlaceholder": "e.g. 厂家日志工具"
+        }
+      ]
+    },
+    {
+      "id": "G",
+      "title": "适配偏好",
+      "fields": [
+        {
+          "key": "sdk_startup_policy",
+          "label": "SDK 启动代码策略",
+          "type": "radio",
+          "default": "auto",
+          "options": [
+            { "value": "auto", "label": "由工具自动判断（auto）" },
+            { "value": "sdk_required", "label": "必须使用 SDK 启动代码" },
+            { "value": "oh_preferred", "label": "优先使用 OpenHarmony 启动代码" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H",
+      "title": "多核判定",
+      "fields": [
+        {
+          "key": "multicore",
+          "label": "芯片核数",
+          "required": true,
+          "type": "radio",
+          "options": [
+            { "value": "false", "label": "单核", "desc": "1 个 CPU 核" },
+            { "value": "true", "label": "多核", "desc": "异构或 SMP" },
+            { "value": "unknown", "label": "其他", "desc": "不确定或需要说明" }
+          ]
+        },
+        {
+          "key": "multicore_other",
+          "label": "其他说明",
+          "required": true,
+          "type": "text",
+          "placeholder": "e.g. 双核，但不确定运行 OpenHarmony 的核",
+          "visibleWhen": { "field": "multicore", "equals": "unknown" }
+        },
+        {
+          "key": "target_core",
+          "label": "运行 OpenHarmony 的核",
+          "required": true,
+          "type": "text",
+          "placeholder": "e.g. AP 核",
+          "visibleWhen": { "field": "multicore", "equals": "true" }
+        }
+      ]
+    },
+    {
+      "id": "I",
+      "title": "备注",
+      "fields": [
+        { "key": "notes", "label": "补充说明", "type": "textarea", "placeholder": "e.g. 其他需要说明的限制或要求" }
+      ]
+    }
+  ]
+}

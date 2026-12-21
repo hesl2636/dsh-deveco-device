@@ -1,0 +1,44 @@
+# generate_interrupt_vector (generate 模式) — 中断向量与启动代码契约
+# 对应文档: references/kernel_porting/interrupt_vector_generate.md（cortex-m）
+#           references/kernel_porting/interrupt_vector_riscv.md（riscv32，单篇覆盖两模式）
+# 模式来源: sdk_analysis_<chip>.yml 的 mode_decision.startup_mode == "generate"
+# 调用方式: --task generate_interrupt_vector_generate
+# 两级门禁：
+#   critical  → 步骤3 快速校验（编译必失败：缺向量表/缺关键跳转/缺段 → 启动必失败）
+#   normal    → 步骤8 全量校验
+#
+# 契约只放 **arch 中立** 断言（引擎无 when 谓词，arch 分叉一律下沉脚本）：
+#   ① 「最后调 main」——cortex-m 是 `bl main`，riscv32 是 `tail main`（any_of 两形态）
+#   ② 调用语义检查脚本（arch 断言全在里面，按 profile 自推导）
+# 架构断言（startup 文件名 startup_<chip>.S vs los_start.S、_sidata、向量表、
+# .thumb_func、SystemInit、riscv_hal.c、asm/soc.h、反向断言）全部在
+# scripts/interrupt_vector_generate_check.sh。
+# 语义映射：原契约 critical → 脚本 ✗(bad)；原 normal → 脚本 ⚠(warn)——见脚本头部迁移映射表。
+#
+# 单独复跑（调试用；正常只需跑本契约）：
+#   bash .opencode/skills/oh-chipadapt-l0/scripts/interrupt_vector_generate_check.sh \
+#     --vendor {{vendor}} --chip {{chip}} --board {{board}}
+name: generate_interrupt_vector_generate
+apply_to: generate_interrupt_vector_generate
+description: 启动代码生成节点静态校验（generate 模式；arch 中立断言 + 架构断言脚本）
+
+post:
+  # ── critical：启动必失败项（两架构通用形态） ──
+  # ① 启动汇编制终点是 main（cortex-m `bl main`；riscv32 `tail main`——不复位 ra）
+  - name: 启动代码最终调 main
+    type: any_of
+    min: 1
+    checks:
+      # cortex-m：startup_<chip>.S
+      - { type: "text_contains", path: "device/board/{{vendor}}/{{board}}/liteos_m/src/startup_{{chip}}.S", pattern: "bl[[:space:]]+main" }
+      # riscv32：los_start.S
+      - { type: "text_contains", path: "device/board/{{vendor}}/{{board}}/liteos_m/src/los_start.S", pattern: "tail[[:space:]]+main" }
+    severity: critical
+    # 文件路径因 arch 而异（startup_<chip>.S vs los_start.S）→ any_of 覆盖两形态；
+    # 其余逐符号断言（入口/段名/拷贝/栈/胶水）按 profile 在脚本里做。
+
+  # ── 架构断言（按 profile 求值） ──
+  - name: 架构断言脚本（interrupt_vector_generate_check.sh，按 arch profile）
+    type: command_succeeds
+    command: bash .opencode/skills/oh-chipadapt-l0/scripts/interrupt_vector_generate_check.sh --vendor {{vendor}} --chip {{chip}} --board {{board}}
+    severity: critical

@@ -1,0 +1,13 @@
+device {{jlink_device}}
+si SWD
+speed {{speed}}
+connect
+h
+mem32 {{g_losTask_addr}} 16
+mem32 {{reset_reason_addr}} 1
+mem32 0xe000ed28 6
+mem8 {{rtt_buffer_addr}} 500
+regs
+exit
+// log_source=serial 芯片：删除 mem8 {{rtt_buffer_addr}} 行（无 RTT 缓冲）
+// 内核变量/复位原因寄存器地址来自 nm 预取，每次编译后刷新

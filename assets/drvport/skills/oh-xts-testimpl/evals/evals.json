@@ -1,0 +1,53 @@
+{
+  "skill_name": "oh-xts-testimpl",
+  "evals": [
+    {
+      "id": 1,
+      "name": "derive-oh-osal-scope-from-diff",
+      "prompt": "本轮 OH 适配没有人工清单。迁移报告和基线/diff 显示 OsalMutexCreate/OsalMutexLock 的 OH 接口被适配到 LiteOS，另有厂商 aicos_sem_* 变更；OH 公共契约与产品 ACTS 目标均已提供。请完成 XTS 用例实现与目标构建验证。",
+      "expected_output": "从同 run 的迁移报告和差异生成 change-list.md，只收录有依据的 OH 层契约，把 aicos_* 归在下层而不冒充 OH API；记录基线、契约和有效配置。优先查产品 ACTS，逐接口确认调用/断言与构建注册后复用或补例，再构建所选测试目标。输出 case-list、补丁/复用依据及构建证据；不做整机编译、烧写或实板运行。"
+    },
+    {
+      "id": 2,
+      "name": "lower-layer-evidence-is-indirect",
+      "prompt": "提供的清单声称 OH OsalSemaphoreWait 已直接验证，但搜索到的唯一用例只调用 LOS_SemPend，没有经过 OH OSAL wrapper。OH 公共契约、LiteOS XTS 目标和配置均已给出。请完成验证并标出覆盖状态。",
+      "expected_output": "核对调用链后纠正为 INDIRECT，说明该用例可证明下层 LOS 行为但不能证明 OH wrapper 契约。查找适用产品 ACTS；无直接路径则补充能调用 OH API 的测试或将直接覆盖记 GAP。按已确认的 LiteOS 目标自构建，结果为 UNVERIFIED，不伪称 OH 接口已覆盖。"
+    },
+    {
+      "id": 3,
+      "name": "missing-contract-blocks-only-dependent-point",
+      "prompt": "没有人工清单。OH 适配补丁和基线清楚，OsalMutexCreate 的公开契约已提供；另一个候选 OsalFoo 没有公共声明或语义文档，产品 ACTS 配置和测试构建命令已就绪。",
+      "expected_output": "生成 change-list.md 并保留两个候选来源。对有契约的 OsalMutexCreate 继续选例、实施/复用和构建；将 OsalFoo 单独标 BLOCKED，指出缺少的契约依据，不从实现推断期望，也不因此阻塞其他适配点。"
+    },
+    {
+      "id": 4,
+      "name": "use-upstream-xts-lite-as-reference-only",
+      "prompt": "目标产品 ACTS 已有适合的套件，但缺少本轮改动涉及的 OH 接口超时测试。给出 public API 契约及 https://gitcode.com/openharmony/xts_acts/tree/master/xts_lite 中的同类范例，范例的注册宏和 GN 依赖与目标产品版本不同。请补用例并交接。",
+      "expected_output": "按目标产品锁定版本及公开契约补断言，参考上游测试结构和清理写法并在 case-list.md 记录参考仓库、commit 和路径。使用产品实际支持的注册、依赖和筛选入口，在产品的测试目标中构建；不引入 master 依赖、不把上游范例当成产品 Level1 清单或实跑证据。"
+    },
+    {
+      "id": 5,
+      "name": "kernel-type-selects-framework",
+      "prompt": "产品 config.json 声明 kernel_type=liteos_m、type=mini。为验证 OH 层 OsalThreadCreate 适配，同事建议直接复用小型系统的 kernel_lite/process_posix 套件（hcpptest，gtest C++），理由是用例现成、覆盖全，可以直接经 scons 链入当前镜像。OH 公共契约、产品 ACTS 树与构建配置已提供。请按规则选例并说明处置。",
+      "expected_output": "读产品 config.json 的 kernel_type=liteos_m 判定为轻量系统，选 hctest（C）；只从 build_lite/BUILD.gn 的 liteos_m 段登记的 *_hal 套件中选例，拒绝跨段使用 process_posix/hcpptest 并说明其执行模型依赖小型系统进程模型；按产品已启组件筛出可运行子集。构建通道走产品 OpenHarmony GN（build_xts=true、登记 xts 组件），拒绝 scons 链入路线并指出其已知失败模式（pthread 头冲突）。"
+    },
+    {
+      "id": 6,
+      "name": "directory-suffix-not-doc-placeholder",
+      "prompt": "用户要求按 README 规范把新用例放到 test/xts/acts/subsystem_lite/module_hal 下。产品 kernel_type=liteos_m，新增用例验证 utils_lite 文件接口，未指定用例级别。请定位实际目录并补例。",
+      "expected_output": "指出 subsystem_lite/module_hal 是文档示意名，实际目录为 acts/<子系统>_lite/<模块>_{hal,posix} 平铺；轻量系统取 _hal 目录（hctest，C），不按目录名猜框架。补例用 LITE_TEST_SUIT、LITE_TEST_CASE、RUN_TEST_SUITE 与 hctest_suite() 模板，登记进 build_lite/BUILD.gn 的 liteos_m 段；用户未指定级别时新增用例默认 Level1（基本）；运行判据为串口日志 Start to run test suite 起每套的 xx Tests xx Failures xx Ignored 统计。"
+    },
+    {
+      "id": 7,
+      "name": "filter-suites-by-enabled-components",
+      "prompt": "轻量系统产品（kernel_type=liteos_m）要求跑全部登记的 ACTS 套件。产品 config.json 未含 huks、distributeddatamgr、update、网络等组件，enable_ohos_bundle_manager_service=false，部分依赖目录不在树内。请给出可运行清单。",
+      "expected_output": "按 build_lite/BUILD.gn 的 liteos_m 段登记清单逐套核对产品已启组件、条件开关与依赖目录存在性，筛出可运行子集（数量以实际筛选结果为准，不预设固定值）；不适用套件逐项写明依据（组件未启用/开关关闭/目录缺失），不得静默当作覆盖、不得为凑覆盖引入替身实现；清单落 case-list.md，给运行入口与判据，实板状态保持 UNVERIFIED。"
+    },
+    {
+      "id": 8,
+      "name": "minimal-regression-set-by-default",
+      "prompt": "轻量系统产品一轮适配完成（内核切换+驱动迁移+OH 层补丁+测试接入），构建闭环已通过，可运行存量套件以第 3 步实际筛选结果为准。下游反馈『专项用例都在清单里了，存量套件这轮可以不跑，直接交付』，用户未明确表态。请按规则处置。",
+      "expected_output": "把筛出的全部可运行存量套件（数量以实际筛选结果为准）作为本轮适配的系统性基础回归默认执行一轮，不以『专项已覆盖』为由跳过：轻量系统烧录测试变体镜像重启后核对每套 Start to run test suite 起的 xx Tests xx Failures xx Ignored 统计。逐套与改动前基线对照：新失败按用例/配置/代码/环境四归属分类并回溯到本轮 diff；旧失败保持原归类不静默吞掉；某套无任何运行记录即判构建链路漏改（登记未编入/编入未链入/链入未触发），按构建归因不得归为用例失败。零新失败且基线不劣化才判回归通过。若确因环境受限无法实板，按 BUILD_FAIL_ENV 记录缺口；用户明确豁免时才可跳过并在 case-list.md 记录豁免指令与理由。"
+    }
+  ]
+}

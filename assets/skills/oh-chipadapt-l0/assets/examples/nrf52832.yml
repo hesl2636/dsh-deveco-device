@@ -1,0 +1,256 @@
+# nRF52832 SDK 分析结果参考示例
+# 芯片: nRF52832 (Nordic Semiconductor)
+# 架构: Cortex-M4F, 512K Flash @ 0x0, 64K RAM @ 0x20000000
+# 特征: 内部 flash + RTT 日志 + 无 ROM 函数 + 标准 CMSIS 向量表 + .ld 简单
+# 适配模式: generate（OH-first）
+#
+# 本示例展示"SDK 简单、无厂商特殊依赖"场景的分析结果。
+# 决策路径: SDK 启动可用 → 有 weak → SDK .ld 无硬依赖段 → generate
+
+chip: nrf52832
+vendor: nordic
+sdk_path: <SDK 路径>/nRF5_SDK_17.1.0
+analyzed_at: 2026-08-03
+
+# ============================================================
+# 步骤 1：sdk_index
+# ============================================================
+sdk_index:
+  base_path: <SDK 路径>/nRF5_SDK_17.1.0
+  toolchain: gcc
+  toolchain_libc: newlib-nano
+  scheme_source: "components/toolchain/gcc/Makefile.common"
+  modules:
+    startup:
+      description: "启动代码与链接脚本"
+      files:
+        - { path: "modules/nrfx/mdk/gcc_startup_nrf52.S", type: "asm", purpose: "向量表+Reset_Handler+weak handler", source: true }
+        - { path: "modules/nrfx/mdk/nrf52832_xxaa.ld", type: "ld", purpose: "内存区域定义", source: true }
+        - { path: "modules/nrfx/mdk/nrf_common.ld", type: "ld", purpose: "通用段布局", source: true }
+    system_init:
+      description: "SystemInit 实现"
+      files:
+        - { path: "modules/nrfx/mdk/system_nrf52.c", type: "c", purpose: "SystemInit（FPU使能+errata修复）", source: true }
+      functions: ["SystemInit", "SystemCoreClock"]
+      source_available: true
+    clock:
+      description: "时钟驱动"
+      files:
+        - { path: "modules/nrfx/drivers/src/nrfx_clock.c", type: "c", purpose: "HFCLK/LFCLK 启动", source: true }
+        - { path: "modules/nrfx/drivers/include/nrfx_clock.h", type: "h", purpose: "时钟 API", source: true }
+      source_available: true
+    peripheral:
+      description: "外设驱动（nrfx 系列）"
+      files:
+        - { path: "modules/nrfx/drivers/src/nrfx_uart.c", type: "c", purpose: "UART 驱动", source: true }
+        - { path: "modules/nrfx/drivers/src/nrfx_gpio.c", type: "c", purpose: "GPIO 驱动", source: true }
+        - { path: "modules/nrfx/drivers/src/nrfx_spi.c", type: "c", purpose: "SPI 驱动", source: true }
+      source_available: true
+    ble:
+      description: "SoftDevice（BLE 协议栈，独立二进制 s132_nrf52_7.x.x_softdevice.hex）"
+      source_available: false
+      depends_on: "无（SoftDevice 是独立 hex，不与 app 链接）"
+    rom:
+      description: "ROM 函数库"
+      symbol_file: null
+      function_count: 0
+      # nRF52832 无 ROM 函数库，所有驱动从源码编译
+    log:
+      description: "日志输出（SEGGER RTT）"
+      files:
+        - { path: "external/segger_rtt/SEGGER_RTT.c", type: "c", purpose: "RTT 实现", source: true }
+        - { path: "external/segger_rtt/SEGGER_RTT_printf.c", type: "c", purpose: "RTT printf", source: true }
+        - { path: "external/segger_rtt/SEGGER_RTT.h", type: "h", purpose: "RTT 头文件", source: true }
+        - { path: "external/segger_rtt/SEGGER_RTT_Conf.h", type: "h", purpose: "RTT 配置", source: true }
+    toolchain:
+      description: "工具链配置"
+      files:
+        - { path: "modules/nrfx/mdk/Makefile.posix", type: "makefile", purpose: "GCC 工具链路径", source: true }
+    misc:
+      description: "其他"
+      files:
+        - { path: "components/libraries/", type: "dir", purpose: "Nordic 工具库（延时/队列/util）", source: true }
+
+# ============================================================
+# 步骤 2：启动特性（flash/xip/vtor/clock/log）
+# ============================================================
+flash:
+  origin: 0x00000000
+  length: 512K
+  mapped_at_zero: true
+  type: internal
+  reason: "nRF52832 内部 flash，CPU 复位后从 0x0 取指令，VTOR 默认值正确"
+
+xip:
+  needed: false
+  rom_func: null
+  rom_addr: null
+  call_timing: not_needed
+  reason: "内部 flash，CPU 可直接执行，无需 XIP 控制器"
+
+vtor:
+  needed: false
+  set_timing: not_needed
+  target: not_needed
+  reason: "flash.mapped_at_zero=true，VTOR 默认值 (0x00000000) 正确，ROM bootloader 不修改 VTOR"
+
+clock:
+  default_source: internal
+  target_source: hfclk
+  needs_startup: false
+  rom_func: null
+  rom_addr: null
+  top_clock: 64000000
+  os_sys_clock: 64000000
+  reason: "SystemInit (system_nrf52.c) 不含时钟启动，但 OH 的 BoardInit 调 nrfx_clock 启动 HFCLK。system_nrf52.c 只做 errata 修复和 FPU 使能"
+
+log:
+  channel: rtt
+  printf_needs_mutex_guard: false
+  reason: "RTT 直接写内存（SEGGER_RTT_WriteString），不经过 C 库 vsnprintf→vfprintf 链"
+
+# ============================================================
+# 步骤 3：startup_code
+# ============================================================
+startup_code:
+  sdk_file: "modules/nrfx/mdk/gcc_startup_nrf52.S"
+  language: asm
+
+  reset_handler:
+    function_name: "Reset_Handler"
+    reusable: true
+    naked: false                  # 汇编 .S 文件，编译器不插 canary
+    special_steps: []
+    # nRF52832 的 Reset_Handler 无特殊步骤——标准 Cortex-M 流程：
+    # 拷 .data (用 __etext/__data_start__/__bss_start__) → 清 .bss → bl SystemInit → bl __START
+    oh_required_steps:
+      - { name: "set_msp", present: false, note: "nRF52832 reset_handler 不显式设 MSP，靠向量表[0]" }
+      - { name: "copy_data", present: true, note: "引用 __etext/__data_start__/__bss_start__" }
+      - { name: "zero_bss", present: false, note: "依赖 C 库 __START 做，非 reset_handler 直接做" }
+      - { name: "enable_fpu", present: false, note: "SystemInit (system_nrf52.c) 做" }
+      - { name: "call_system_init", present: true, note: "" }
+      - { name: "call_main", present: true, note: "通过 __START → main" }
+
+  weak_mechanism:
+    type: dot_weak
+    coverage: full
+    # nRF52832 的 gcc_startup_nrf52.S 用 .weak + .thumb_set 定义所有 handler
+    handlers:
+      - { name: "PendSV_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "HalPendSV" }
+      - { name: "SysTick_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "OsTickHandler" }
+      - { name: "HardFault_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "HalExcHardFault" }
+      - { name: "NMI_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "HalExcNMI" }
+      - { name: "MemoryManagement_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "HalExcMemFault" }
+      - { name: "BusFault_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "HalExcBusFault" }
+      - { name: "UsageFault_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "HalExcUsageFault" }
+      - { name: "SVC_Handler", sdk_default: "Default_Handler", needs_override: true, oh_target: "HalExcSvcCall" }
+
+  exception_handlers:
+    reusable: false
+    override_method: weak_override
+    reason: "SDK handler 全部跳 Default_Handler (b .)，需跳转 LiteOS-M Hal* 函数。有 .weak 机制，可用非 weak 覆盖"
+
+  vector_table:
+    reusable: true
+    section_name: ".isr_vector"
+    sdk_vma: flash
+    irq_count: 39
+    special_fields: []
+    preserve_special_fields: false
+    reason: "标准 Cortex-M 向量表，offset 0x07-0x0A 全为 0，无厂商专用字段。有 weak 机制，handler 可覆盖"
+
+  compile_compatibility:
+    stack_protector_conflict: false    # 汇编 .S 文件，编译器不插 canary
+    precompiled_lib_needed: false      # SystemInit 在 system_nrf52.c（源码可用）
+    precompiled_lib_symbols_to_stub: []
+
+# ============================================================
+# 步骤 4：linker_script
+# ============================================================
+linker_script:
+  sdk_file: "modules/nrfx/mdk/nrf_common.ld"
+  reusable: none
+
+  memory_regions:
+    flash: { origin: 0x00000000, length: 512K }
+    ram: { origin: 0x20000000, length: 64K }
+    # SDK 还有 CODE_RAM 区域（0x800000），用于从 RAM 执行代码，OH 不需要
+
+  hard_dependent_sections: []
+  # nRF52832 的 Reset_Handler 只引用 __etext/__data_start__/__bss_start__
+  # 这些是标准 .data/.bss 段符号，不是独立段
+  # 没有向量表拷贝段、没有 .ramtext 段 → 无硬依赖段
+
+  performance_sections: []
+  # nRF52832 SDK 的 .ld 无性能优化段
+
+  oh_required_sections:
+    - { name: ".zinitcall", action: "inject", reason: "OHOS_SystemInit 注册表" }
+    - { name: ".ARM.exidx", action: "fix", reason: "SDK 有但混在 .text 中（__exidx_start/end 在 .text 之后），OH 需单独段" }
+    - { name: ".heap", action: "modify", reason: "SDK heap 用 COPY 属性 + __HeapBase/__HeapLimit，OH 需 NOLOAD + __heap_start/__heap_end + ALIGN(0x40)" }
+    - { name: "/DISCARD/", action: "inject", reason: "丢弃 .comment/.note/.debug" }
+
+  symbol_aliases:
+    - { sdk: "__etext", oh: "_sidata", reason: ".data 加载地址符号名不同（SDK 用 __etext，OH 用 _sidata）" }
+    - { sdk: "__data_start__", oh: "_sdata", reason: ".data 起点符号名不同" }
+    - { sdk: "__data_end__", oh: "_edata", reason: ".data 终点符号名不同" }
+    - { sdk: "__bss_start__", oh: "_sbss", reason: ".bss 起点符号名不同" }
+    - { sdk: "__bss_end__", oh: "_ebss", reason: ".bss 终点符号名不同" }
+    - { sdk: "__HeapBase", oh: "__heap_start", reason: "heap 符号名不同" }
+    - { sdk: "__HeapLimit", oh: "__heap_end", reason: "heap 符号名不同" }
+    - { sdk: "__StackTop", oh: "_estack", reason: "栈顶符号名不同" }
+
+  sdk_heap_config:
+    size: 4096
+    oh_required_size: 40960             # heap 下限（64K 档）；heap 本体取余量
+    oh_heap_strategy: "固定值"
+
+  rom_symbol_files: []
+
+  ram_budget:
+    total_ram: 65536
+    baseline_usage: ".bss(~8K) + .heap(32K) + .stack(4K) = ~44K"
+    hard_dependent_overhead: 0
+    performance_overhead_if_kept: 0
+    remaining_with_merge: 21536
+
+# ============================================================
+# 步骤 5：mode_decision
+# ============================================================
+mode_decision:
+  startup_mode: generate
+  linker_mode: generate
+  conflicts: none
+  reason: "SDK 启动代码可用 + weak 机制 full coverage + 无硬依赖段 → generate。SDK .ld 符号体系与 OH 完全不同（8 个别名），重写比 merge 更简洁"
+
+# ============================================================
+# 步骤 6：porting_decision
+# ============================================================
+porting_decision:
+  libc: newlib
+  newlib_variant: nano
+  libc_source: sdk
+  libc_reason: "nRF5 SDK 提供 GCC Makefile，C 库为 newlib（方案可用）"
+
+  tick_source: systick
+  tick_api: null
+  tick_frequency: null
+  tick_reason: "标准 Cortex-M4，使用 SysTick 作为内核 tick 源"
+
+  needs_compile_summary:
+    skip_files: []
+    # 所有驱动源码可用，无预编译库重复
+
+  ble_rtos_api: false
+  ble_rtos_schedule_func: null
+  # SoftDevice 是独立 hex，不与 app 链接，无需 RTOS 适配层
+
+  heap_symbols:
+    addr_symbol: "__HeapBase"
+    size_symbol: null
+    limit_symbol: "__HeapLimit"
+
+  cmsis_rtos2: true
+  cmsis_rtos2_reason: "OH 的 kal/cmsis/ 目录有 cmsis_liteos2.c"
+
+  third_party_modules: []

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E3A5F"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="32" y1="32" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg)"/>
+  <g stroke="#38BDF8" stroke-width="4" stroke-linecap="round" opacity="0.85">
+    <line x1="44" y1="22" x2="44" y2="34"/>
+    <line x1="64" y1="22" x2="64" y2="34"/>
+    <line x1="84" y1="22" x2="84" y2="34"/>
+    <line x1="44" y1="94" x2="44" y2="106"/>
+    <line x1="64" y1="94" x2="64" y2="106"/>
+    <line x1="84" y1="94" x2="84" y2="106"/>
+    <line x1="22" y1="44" x2="34" y2="44"/>
+    <line x1="22" y1="64" x2="34" y2="64"/>
+    <line x1="22" y1="84" x2="34" y2="84"/>
+    <line x1="94" y1="44" x2="106" y2="44"/>
+    <line x1="94" y1="64" x2="106" y2="64"/>
+    <line x1="94" y1="84" x2="106" y2="84"/>
+  </g>
+  <rect x="34" y="34" width="60" height="60" rx="12" fill="#0B1220" stroke="url(#accent)" stroke-width="4"/>
+  <circle cx="64" cy="64" r="14" stroke="url(#accent)" stroke-width="4.5" fill="none"/>
+  <circle cx="64" cy="64" r="5" fill="#38BDF8"/>
+</svg>

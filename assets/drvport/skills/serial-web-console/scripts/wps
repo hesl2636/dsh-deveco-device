@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# wps — 在 Windows 上跑 PowerShell / 任意 Windows 程序。
+#
+#   wps -Command 'Get-Date'
+#   wps -File 'C:\Users\Public\x.ps1'
+#   wps -File 'C:\Users\Public\x.ps1' -Tool list_apps
+#   wps -Exe 'C:\Program Files\AiBurn\upgcmd.exe' -d 1:8 -l
+#
+# 为什么要这层包装：这台机器在普通 shell 里直接 exec /mnt/c/*.exe 会报
+# "Invalid argument"（WSL interop 在会话命名空间里没接上），从 PID 1 起的
+# 进程才正常。所以默认走 `sudo systemd-run --wait --pipe --quiet`。
+# 没有 systemd 或没有免密 sudo 时自动退回直接 exec。
+set -uo pipefail
+
+PS=${WPS_POWERSHELL:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}
+
+RUN=()
+if sudo -n true 2>/dev/null && systemctl --version >/dev/null 2>&1; then
+  RUN=(sudo systemd-run --wait --pipe --quiet)
+fi
+
+mode=${1:-}
+case "$mode" in
+  -Exe)
+    shift
+    exe=$1; shift
+    # systemd-run 在 PID 1 命名空间里只认 Linux 路径；把 C:\... 映射成 /mnt/c/...
+    if [[ "$exe" =~ ^[A-Za-z]: ]]; then
+      drive=$(printf '%s' "${exe:0:1}" | tr 'A-Z' 'a-z')
+      rest=$(printf '%s' "${exe:2}" | tr '\\' '/')
+      exe="/mnt/$drive$rest"
+    fi
+    "${RUN[@]}" "$exe" "$@"
+    ;;
+  -File|-Command|-EncodedCommand|"")
+    if [ -z "$mode" ]; then
+      echo "usage: wps -Command '<ps>' | -File '<win path>' [args...] | -Exe '<win exe>' [args...]" >&2
+      exit 2
+    fi
+    "${RUN[@]}" "$PS" -NoProfile -ExecutionPolicy Bypass "$@"
+    ;;
+  *)
+    echo "wps: unknown mode '$mode' (use -Command / -File / -Exe)" >&2
+    exit 2
+    ;;
+esac
+exit $?

@@ -1,0 +1,12 @@
+# Loads dsh-deveco-device into the DeepSeek Harness profile.
+# Optional config overrides can be provided in the profile's own cordis.patch.yml
+# under id: dsh-deveco-device:
+#   casesDir: custom writable directory for /oh-feedback case promotions
+#   projectDir: explicit OpenHarmony workspace root override
+#   enableLegacyCommandAliases: register /code-review and /debug when unclaimed (default: true)
+#   keilWorkRoot: custom root directory for Keil MDK conversion workspaces
+#   keilConverterUrl: custom git repository URL for the Keil converter templates
+- insert:
+    - id: dsh-deveco-device
+      name: dsh-deveco-device
+      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === 'dsh-deveco-device' && e.options.id !== 'dsh-deveco-device' && !e.disabled)"

@@ -1,0 +1,26 @@
+# generate_interrupt_vector (merge 模式) — 启动代码契约
+# 对应文档: references/kernel_porting/interrupt_vector_merge.md（cortex-m）
+#           references/kernel_porting/interrupt_vector_riscv.md（riscv32，单篇覆盖两模式）
+# 调用方式: --task generate_interrupt_vector_merge
+#
+# merge 模式：cortex-m = SDK 启动代码原样编译 + 创建 oh_exception_handlers.c 桥接；
+#             riscv32 = SDK 启动的 mtvec 指向内核 HalTrapVector（无桥接产物）。
+#
+# 契约只放 **arch 中立** 断言——本节点连产物路径都因 arch 而异
+# （oh_exception_handlers.c 是 cortex-m 专属；riscv32 无此产物），file_exists 也下沉脚本：
+# 原契约 ①「oh_exception_handlers.c 存在」[critical] → 脚本 S0 的 cortex-m 分支（bad）。
+# 其余语义（handlers 逐条比对 / mtvec 指向 / riscv_hal.c / 边界）全在
+# scripts/interrupt_vector_check.sh，按 arch profile 自推导后求值。
+#
+# 单独复跑（调试用；正常只需跑本契约）：
+#   bash .opencode/skills/oh-chipadapt-l0/scripts/interrupt_vector_check.sh --vendor {{vendor}} --chip {{chip}}
+name: generate_interrupt_vector_merge
+apply_to: generate_interrupt_vector_merge
+description: 启动代码节点静态校验（merge 模式：SDK 原样编译 + handler 桥接 / mtvec 指向）
+
+post:
+  # ① 语义检查（脚本内部按 arch 分叉：cortex-m 逐条比对 YAML handlers；riscv32 查 mtvec 指向与板级胶水）
+  - name: 语义检查脚本（arch 分叉：handlers 逐条比对 / mtvec 指向 + riscv_hal.c）
+    type: command_succeeds
+    command: bash .opencode/skills/oh-chipadapt-l0/scripts/interrupt_vector_check.sh --vendor {{vendor}} --chip {{chip}}
+    severity: critical

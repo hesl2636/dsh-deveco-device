@@ -1,0 +1,1184 @@
+/**
+ * Native DSH Right Sidebar Panel UI component for `dsh-deveco-device`.
+ *
+ * Uses React.createElement with DSH CSS variables (`--dsh-*` with graceful fallbacks)
+ * so the panel blends natively into both Light and Dark themes in Electron Desktop & Web
+ * without needing external CSS loaders.
+ */
+import type {
+  DashboardSnapshot,
+  PanelActionRequest,
+  PanelActionResponse,
+  PipelineStepItem,
+} from '../panel/types.js';
+
+export interface PanelClientApi {
+  getSnapshot(sessionId: string, forceRefresh?: boolean): Promise<DashboardSnapshot>;
+  setWslBinding(
+    sessionId: string,
+    distro: string,
+    linuxWorkdir: string,
+  ): Promise<{ ok: boolean; error?: string; binding?: { distro: string; linuxWorkdir: string } }>;
+  runEnvCheck(sessionId: string, platform?: string): Promise<unknown>;
+  installPack(sessionId: string, force?: boolean): Promise<{ ok: boolean; message?: string; files?: number }>;
+  dispatchAction(sessionId: string, action: PanelActionRequest): Promise<PanelActionResponse>;
+  getFallbackSessionId?: () => string;
+  subscribeRefresh(sessionId: string, onRefresh: () => void): () => void;
+}
+
+type ReactLike = {
+  createElement: (...args: any[]) => any;
+  useState: <T>(init: T | (() => T)) => [T, (v: T | ((prev: T) => T)) => void];
+  useEffect: (fn: () => void | (() => void), deps?: unknown[]) => void;
+  useCallback: <T extends (...args: any[]) => any>(fn: T, deps: unknown[]) => T;
+  useRef?: <T>(init: T) => { current: T };
+  Component?: new (props: any) => any;
+};
+
+type SubTabId = 'pipeline' | 'control' | 'wsl' | 'serial';
+
+const styles = {
+  root: {
+    display: 'flex',
+    flexDirection: 'column',
+    height: '100%',
+    minHeight: 0,
+    overflow: 'hidden',
+    color: 'var(--dsh-color-text-primary, inherit)',
+    backgroundColor: 'var(--dsh-color-bg-surface, transparent)',
+    fontSize: '12.5px',
+    lineHeight: '1.45',
+    fontFamily: 'var(--dsh-font-sans, system-ui, -apple-system, sans-serif)',
+  },
+  header: {
+    padding: '10px 12px 8px',
+    borderBottom: '1px solid var(--dsh-color-border-subtle, rgba(128,128,128,0.22))',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+    flexShrink: 0,
+  },
+  headerTop: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+  },
+  titleGroup: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    minWidth: 0,
+  },
+  title: {
+    fontWeight: 600,
+    fontSize: '13px',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  badge: (tone: 'ok' | 'warn' | 'err' | 'info' | 'muted') => {
+    const map = {
+      ok: { bg: 'rgba(16, 185, 129, 0.16)', fg: '#10b981' },
+      warn: { bg: 'rgba(245, 158, 11, 0.16)', fg: '#f59e0b' },
+      err: { bg: 'rgba(239, 68, 68, 0.16)', fg: '#ef4444' },
+      info: { bg: 'rgba(59, 130, 246, 0.16)', fg: '#3b82f6' },
+      muted: { bg: 'rgba(148, 163, 184, 0.16)', fg: 'var(--dsh-color-text-secondary, #94a3b8)' },
+    }[tone];
+    return {
+      display: 'inline-flex',
+      alignItems: 'center',
+      padding: '1px 7px',
+      borderRadius: '999px',
+      fontSize: '11px',
+      fontWeight: 500,
+      backgroundColor: map.bg,
+      color: map.fg,
+      whiteSpace: 'nowrap',
+    };
+  },
+  tabBar: {
+    display: 'flex',
+    gap: '4px',
+    padding: '6px 12px 0',
+    borderBottom: '1px solid var(--dsh-color-border-subtle, rgba(128,128,128,0.22))',
+    flexShrink: 0,
+    overflowX: 'auto',
+  },
+  tabBtn: (active: boolean) => ({
+    border: 'none',
+    background: 'transparent',
+    color: active
+      ? 'var(--dsh-color-text-primary, inherit)'
+      : 'var(--dsh-color-text-secondary, rgba(148,163,184,0.9))',
+    fontWeight: active ? 600 : 400,
+    fontSize: '12px',
+    padding: '6px 8px 7px',
+    borderBottom: active ? '2px solid #3b82f6' : '2px solid transparent',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  }),
+  body: {
+    flex: 1,
+    minHeight: 0,
+    overflowY: 'auto',
+    padding: '12px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+  },
+  card: {
+    border: '1px solid var(--dsh-color-border-subtle, rgba(128,128,128,0.22))',
+    borderRadius: '8px',
+    padding: '10px 12px',
+    backgroundColor: 'var(--dsh-color-bg-elevated, rgba(128,128,128,0.05))',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+  },
+  cardTitle: {
+    fontWeight: 600,
+    fontSize: '12px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+  },
+  muted: {
+    color: 'var(--dsh-color-text-secondary, rgba(148,163,184,0.9))',
+    fontSize: '11.5px',
+  },
+  mono: {
+    fontFamily: 'var(--dsh-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace)',
+    fontSize: '11.5px',
+    wordBreak: 'break-all',
+  },
+  btn: (variant: 'primary' | 'secondary' | 'danger' = 'secondary') => {
+    const colors =
+      variant === 'primary'
+        ? { bg: '#2563eb', fg: '#ffffff', bd: '#2563eb' }
+        : variant === 'danger'
+          ? { bg: 'rgba(239,68,68,0.14)', fg: '#ef4444', bd: 'rgba(239,68,68,0.35)' }
+          : {
+              bg: 'transparent',
+              fg: 'var(--dsh-color-text-primary, inherit)',
+              bd: 'var(--dsh-color-border-subtle, rgba(128,128,128,0.3))',
+            };
+    return {
+      padding: '5px 10px',
+      borderRadius: '6px',
+      border: `1px solid ${colors.bd}`,
+      backgroundColor: colors.bg,
+      color: colors.fg,
+      fontSize: '12px',
+      fontWeight: 500,
+      cursor: 'pointer',
+      whiteSpace: 'nowrap',
+    };
+  },
+  input: {
+    width: '100%',
+    boxSizing: 'border-box',
+    padding: '6px 8px',
+    borderRadius: '6px',
+    border: '1px solid var(--dsh-color-border-subtle, rgba(128,128,128,0.3))',
+    backgroundColor: 'var(--dsh-color-bg-input, rgba(128,128,128,0.08))',
+    color: 'var(--dsh-color-text-primary, inherit)',
+    fontSize: '12px',
+    outline: 'none',
+  },
+  progressTrack: {
+    height: '6px',
+    borderRadius: '999px',
+    backgroundColor: 'rgba(148, 163, 184, 0.22)',
+    overflow: 'hidden',
+  },
+  pre: {
+    margin: 0,
+    padding: '8px',
+    borderRadius: '6px',
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+    fontFamily: 'var(--dsh-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace)',
+    fontSize: '11px',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+    maxHeight: '220px',
+    overflowY: 'auto',
+  },
+};
+
+function stepTone(status: PipelineStepItem['status']): 'ok' | 'warn' | 'err' | 'info' | 'muted' {
+  if (status === 'done' || status === 'skipped') return 'ok';
+  if (status === 'active') return 'info';
+  if (status === 'paused') return 'warn';
+  if (status === 'failed') return 'err';
+  return 'muted';
+}
+
+function formatDuration(sec?: number): string {
+  if (sec === undefined || !Number.isFinite(sec)) return '-';
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}m ${s}s`;
+}
+
+export function createDrvportPanelComponent(React: ReactLike, api: PanelClientApi) {
+  const h = React.createElement;
+
+  function DrvportSidebarPanelInner(props: {
+    sessionId?: string;
+    useTabInfo?: () => { tab?: { actions?: { bindCommands?: (c: { refresh?: () => void }) => () => void } } };
+  }) {
+    const rawSessionId = props?.sessionId?.trim() || '';
+    const sessionId = rawSessionId || api.getFallbackSessionId?.() || '';
+    const tabInfo = typeof props?.useTabInfo === 'function' ? props.useTabInfo() : undefined;
+
+    const [activeTab, setActiveTab] = React.useState<SubTabId>('pipeline');
+    const [snapshot, setSnapshot] = React.useState<DashboardSnapshot | null>(null);
+    const [loading, setLoading] = React.useState<boolean>(true);
+    const [busy, setBusy] = React.useState<string | null>(null);
+    const [notice, setNotice] = React.useState<{ ok: boolean; text: string; transient?: boolean } | null>(null);
+
+    // Form state: /hm2b-run
+    const [platform, setPlatform] = React.useState<string>('d21x');
+    const [vendorUrl, setVendorUrl] = React.useState<string>('');
+    const [targetUrl, setTargetUrl] = React.useState<string>('');
+    const [drivers, setDrivers] = React.useState<string>('');
+    const [reuseBaseline, setReuseBaseline] = React.useState<string>('');
+    const [allowLocalGates, setAllowLocalGates] = React.useState<boolean>(false);
+
+    // Form state: cancel confirmation
+    const [confirmCancel, setConfirmCancel] = React.useState<boolean>(false);
+
+    // Form state: WSL binding
+    const [wslDistroInput, setWslDistroInput] = React.useState<string>('');
+    const [wslDirInput, setWslDirInput] = React.useState<string>('');
+
+    const reqSeqRef = typeof React.useRef === 'function' ? React.useRef(0) : { current: 0 };
+
+    // Reset session-scoped WSL form inputs when switching sessions
+    React.useEffect(() => {
+      setWslDistroInput('');
+      setWslDirInput('');
+      setConfirmCancel(false);
+    }, [sessionId]);
+
+    const loadSnapshot = React.useCallback(async (opts?: { forceRefresh?: boolean; silent?: boolean }) => {
+      const seq = ++reqSeqRef.current;
+      if (!opts?.silent) setLoading(true);
+      try {
+        const data = await api.getSnapshot(sessionId, opts?.forceRefresh === true);
+        if (seq !== reqSeqRef.current) return;
+        if (!data || typeof data !== 'object' || !data.target || !data.drvport) {
+          throw new Error('返回的状态数据格式异常，请点击刷新重试');
+        }
+        setSnapshot(data);
+        setNotice((prev) => (prev?.transient ? null : prev));
+        setWslDistroInput((prev) => prev || data.target.distro || data.wslDistros?.[0]?.name || '');
+        setWslDirInput((prev) => prev || data.target.linuxWorkdir || '');
+      } catch (err) {
+        if (seq !== reqSeqRef.current) return;
+        setNotice({
+          ok: false,
+          transient: true,
+          text: `读取控制台状态失败：${err instanceof Error ? err.message : String(err)}`,
+        });
+      } finally {
+        if (seq === reqSeqRef.current && !opts?.silent) setLoading(false);
+      }
+    }, [sessionId]);
+
+    const isVisible = (tabInfo as { tab?: { visible?: boolean } } | undefined)?.tab?.visible !== false;
+
+    React.useEffect(() => {
+      if (!isVisible) return;
+      void loadSnapshot();
+      const timer = setInterval(() => {
+        void loadSnapshot({ silent: true });
+      }, 30_000);
+      const unsub = api.subscribeRefresh(sessionId, () => {
+        void loadSnapshot({ forceRefresh: true, silent: true });
+      });
+      return () => {
+        reqSeqRef.current += 1;
+        clearInterval(timer);
+        unsub();
+      };
+    }, [sessionId, isVisible, loadSnapshot]);
+
+    React.useEffect(() => {
+      const bind = tabInfo?.tab?.actions?.bindCommands;
+      if (typeof bind === 'function') {
+        return bind({ refresh: () => void loadSnapshot({ forceRefresh: true }) });
+      }
+      return undefined;
+    }, [tabInfo?.tab?.actions, loadSnapshot]);
+
+    const runAction = async (label: string, action: PanelActionRequest) => {
+      setBusy(label);
+      setNotice(null);
+      try {
+        const res = await api.dispatchAction(sessionId, action);
+        setNotice({ ok: res.ok, text: res.message });
+        setConfirmCancel(false);
+        await loadSnapshot();
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      } finally {
+        setBusy(null);
+      }
+    };
+
+    const handleSaveWsl = async () => {
+      setBusy('save-wsl');
+      setNotice(null);
+      try {
+        const res = await api.setWslBinding(sessionId, wslDistroInput, wslDirInput);
+        if (res.ok) {
+          setNotice({
+            ok: true,
+            text: `已切换 WSL 绑定到 ${res.binding?.distro} (${res.binding?.linuxWorkdir})`,
+          });
+          await loadSnapshot();
+        } else {
+          setNotice({ ok: false, text: res.error ?? '保存失败' });
+        }
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      } finally {
+        setBusy(null);
+      }
+    };
+
+    const handleEnvCheck = async () => {
+      setBusy('env-check');
+      setNotice(null);
+      try {
+        await api.runEnvCheck(sessionId, platform || 'd21x');
+        setNotice({ ok: true, text: 'WSL 环境与 d21x 平台自检已完成。' });
+        await loadSnapshot();
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      } finally {
+        setBusy(null);
+      }
+    };
+
+    const handleInstallPack = async (force = false) => {
+      setBusy('install-pack');
+      setNotice(null);
+      try {
+        const res = await api.installPack(sessionId, force);
+        setNotice({
+          ok: res.ok,
+          text: res.ok
+            ? `已校验并安装 drvport 能力包（${res.files ?? 611} 个文件）。`
+            : res.message ?? '安装失败',
+        });
+        await loadSnapshot();
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      } finally {
+        setBusy(null);
+      }
+    };
+
+    const targetLabel = snapshot
+      ? snapshot.target.mode === 'wsl'
+        ? `WSL: ${snapshot.target.distro}`
+        : '本地 Linux'
+      : '连接中…';
+
+    const runBadgeTone: 'ok' | 'warn' | 'err' | 'info' | 'muted' = !snapshot?.drvport.installed
+      ? 'muted'
+      : snapshot.drvport.waitingForUser
+        ? 'warn'
+        : snapshot.drvport.runStatus === 'running'
+          ? 'info'
+          : snapshot.drvport.runStatus === 'completed'
+            ? 'ok'
+            : snapshot.drvport.runStatus === 'failed'
+              ? 'err'
+              : 'muted';
+
+    const renderPipelineTab = () => {
+      if (!snapshot) return h('div', { style: styles.muted }, '正在读取流水线状态…');
+      const d = snapshot.drvport;
+      const doneSteps = d.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+      const totalSteps = d.steps.length || 23;
+      const pct = Math.min(100, Math.round((doneSteps / Math.max(1, totalSteps)) * 100));
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+        // Overview card
+        h(
+          'div',
+          { style: styles.card },
+          h(
+            'div',
+            { style: styles.cardTitle },
+            h('span', null, d.runId ? `Run: ${d.runId}` : '23 步驱动迁移流水线'),
+            h('span', { style: styles.badge(runBadgeTone) }, d.runStatus || (d.installed ? '待启动' : '未安装')),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', ...styles.muted } },
+            h('span', null, `进度：${doneSteps}/${totalSteps} 步（${pct}%）`),
+            h('span', null, `门禁：通过 ${d.gatesPassed} · 失败 ${d.gatesFailed}`),
+          ),
+          h(
+            'div',
+            { style: styles.progressTrack },
+            h('div', {
+              style: {
+                width: `${pct}%`,
+                height: '100%',
+                backgroundColor: d.gatesFailed > 0 ? '#ef4444' : '#3b82f6',
+                transition: 'width 0.25s ease',
+              },
+            }),
+          ),
+          // 3 stages
+          h(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginTop: '2px' } },
+            ...d.stages.map((st) =>
+              h(
+                'div',
+                {
+                  key: st.id,
+                  style: {
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    border: '1px solid var(--dsh-color-border-subtle, rgba(128,128,128,0.22))',
+                    backgroundColor:
+                      st.active > 0 ? 'rgba(59,130,246,0.10)' : 'transparent',
+                  },
+                },
+                h('div', { style: { fontWeight: 600, fontSize: '11px' } }, st.label.split(' ')[0]),
+                h('div', { style: styles.muted }, `${st.done}/${st.total || '-'} 步`),
+              ),
+            ),
+          ),
+          !d.installed
+            ? h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '4px' } },
+                h('span', { style: styles.muted }, '当前目标目录尚未安装 .hm2b 能力包'),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: styles.btn('primary'),
+                    disabled: busy !== null,
+                    onClick: () => void handleInstallPack(false),
+                  },
+                  busy === 'install-pack' ? '安装中…' : '一键安装能力包',
+                ),
+              )
+            : null,
+        ),
+
+        // Current active step / waiting banner
+        d.currentStepId || d.waitingForUser
+          ? h(
+              'div',
+              { style: styles.card },
+              h(
+                'div',
+                { style: styles.cardTitle },
+                h('span', null, `当前步骤：${d.currentStepId ?? '-'}`),
+                d.elapsedSec !== undefined
+                  ? h('span', { style: styles.muted }, `耗时 ${formatDuration(d.elapsedSec)}`)
+                  : null,
+              ),
+              d.currentStepTitle ? h('div', null, d.currentStepTitle) : null,
+              d.waitingForUser
+                ? h(
+                    'div',
+                    {
+                      style: {
+                        padding: '6px 8px',
+                        borderRadius: '6px',
+                        backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                        color: '#f59e0b',
+                        fontSize: '12px',
+                      },
+                    },
+                    `等待人工操作${d.waitReasonCode ? ` [${d.waitReasonCode}]` : ''}：${d.waitNote || '请确认后恢复流水线'}`,
+                  )
+                : null,
+              d.lastRejection
+                ? h(
+                    'div',
+                    {
+                      style: {
+                        padding: '6px 8px',
+                        borderRadius: '6px',
+                        backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                        color: '#ef4444',
+                        fontSize: '11.5px',
+                      },
+                    },
+                    `门禁拒绝${d.lastRejection.stepId ? ` [${d.lastRejection.stepId}]` : ''}：${d.lastRejection.message || '请查看门禁输出'}`,
+                  )
+                : null,
+              d.lastRejection?.stderrTail ? h('pre', { style: styles.pre }, d.lastRejection.stderrTail) : null,
+              d.taskExcerpt ? h('pre', { style: styles.pre }, d.taskExcerpt) : null,
+            )
+          : null,
+
+        // Step list
+        h(
+          'div',
+          { style: styles.card },
+          h(
+            'div',
+            { style: styles.cardTitle },
+            h('span', null, `步骤与门禁明细（${d.steps.length}）`),
+            d.bundle ? h('span', { style: styles.muted }, d.bundle) : null,
+          ),
+          d.steps.length === 0
+            ? h('div', { style: styles.muted }, '暂无活跃 run；可在「控制与证据」页签启动 /hm2b-run。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                ...d.steps.map((step, idx) =>
+                  h(
+                    'div',
+                    {
+                      key: step.id,
+                      style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        padding: '5px 7px',
+                        borderRadius: '6px',
+                        backgroundColor:
+                          step.status === 'active'
+                            ? 'rgba(59, 130, 246, 0.12)'
+                            : 'rgba(128, 128, 128, 0.04)',
+                      },
+                    },
+                    h(
+                      'div',
+                      { style: { minWidth: 0, flex: 1 } },
+                      h(
+                        'div',
+                        { style: { fontWeight: step.status === 'active' ? 600 : 500, fontSize: '12px' } },
+                        `${idx + 1}. ${step.id}`,
+                      ),
+                      step.title !== step.id
+                        ? h('div', { style: styles.muted }, step.title)
+                        : null,
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
+                      step.gateStatus && step.gateStatus !== 'na'
+                        ? h(
+                            'span',
+                            {
+                              style: styles.badge(
+                                step.gateStatus === 'pass'
+                                  ? 'ok'
+                                  : step.gateStatus === 'fail'
+                                    ? 'err'
+                                    : 'muted',
+                              ),
+                            },
+                            step.gateStatus === 'pass' ? '门禁✓' : step.gateStatus === 'fail' ? '门禁✗' : '待检',
+                          )
+                        : null,
+                      h('span', { style: styles.badge(stepTone(step.status)) }, step.status),
+                    ),
+                  ),
+                ),
+              ),
+        ),
+      );
+    };
+
+    const renderControlTab = () => {
+      const d = snapshot?.drvport;
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+        // Launch /hm2b-run form
+        h(
+          'div',
+          { style: styles.card },
+          h('div', { style: styles.cardTitle }, h('span', null, '启动驱动迁移（/hm2b-run）')),
+          h(
+            'label',
+            { style: styles.muted },
+            '平台 ID',
+            h('input', {
+              style: { ...styles.input, marginTop: '3px' },
+              value: platform,
+              placeholder: 'd21x',
+              onChange: (e: any) => setPlatform(e.target.value),
+            }),
+          ),
+          h(
+            'label',
+            { style: styles.muted },
+            '厂商原始代码链接（含驱动）',
+            h('input', {
+              style: { ...styles.input, marginTop: '3px' },
+              value: vendorUrl,
+              placeholder: 'https://gitcode.com/gcw_xMTB3PXk/luban-lite-d21x',
+              onChange: (e: any) => setVendorUrl(e.target.value),
+            }),
+          ),
+          h(
+            'label',
+            { style: styles.muted },
+            '目标 LiteOS 代码链接',
+            h('input', {
+              style: { ...styles.input, marginTop: '3px' },
+              value: targetUrl,
+              placeholder: 'https://gitcode.com/openharmony/kernel_liteos_m/tree/...',
+              onChange: (e: any) => setTargetUrl(e.target.value),
+            }),
+          ),
+          h(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+            h(
+              'label',
+              { style: styles.muted },
+              '目标驱动 (--drivers)',
+              h('input', {
+                style: { ...styles.input, marginTop: '3px' },
+                value: drivers,
+                placeholder: 'gpio,psadc（可选）',
+                onChange: (e: any) => setDrivers(e.target.value),
+              }),
+            ),
+            h(
+              'label',
+              { style: styles.muted },
+              '复用基线 (--reuse-baseline)',
+              h('input', {
+                style: { ...styles.input, marginTop: '3px' },
+                value: reuseBaseline,
+                placeholder: 'run-id（可选）',
+                onChange: (e: any) => setReuseBaseline(e.target.value),
+              }),
+            ),
+          ),
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: '6px', ...styles.muted, cursor: 'pointer' } },
+            h('input', {
+              type: 'checkbox',
+              checked: allowLocalGates,
+              onChange: (e: any) => setAllowLocalGates(Boolean(e.target.checked)),
+            }),
+            '启用本地平台门禁信任链 (--allow-local-gates)',
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '2px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('primary'),
+                disabled: busy !== null,
+                onClick: () =>
+                  void runAction('hm2b-run', {
+                    kind: 'hm2b-run',
+                    platform,
+                    vendorSource: vendorUrl,
+                    targetSource: targetUrl,
+                    drivers: drivers || undefined,
+                    reuseBaseline: reuseBaseline || undefined,
+                    allowLocalGates,
+                  }),
+              },
+              busy === 'hm2b-run' ? '启动中…' : '启动 23 步迁移',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('secondary'),
+                disabled: busy !== null,
+                onClick: () => void runAction('hm2b-pause', { kind: 'hm2b-pause' }),
+              },
+              '暂停',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('secondary'),
+                disabled: busy !== null,
+                onClick: () => void runAction('hm2b-resume', { kind: 'hm2b-resume' }),
+              },
+              '恢复',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('secondary'),
+                disabled: busy !== null,
+                onClick: () => void runAction('hm2b-resume-retry', { kind: 'hm2b-resume', retry: true }),
+              },
+              '重试失败步',
+            ),
+            !confirmCancel
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: styles.btn('danger'),
+                    disabled: busy !== null,
+                    onClick: () => setConfirmCancel(true),
+                  },
+                  '取消 Run',
+                )
+              : h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: '4px' } },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: styles.btn('danger'),
+                      disabled: busy !== null,
+                      onClick: () => void runAction('hm2b-cancel', { kind: 'hm2b-cancel', confirmed: true }),
+                    },
+                    '确认取消(不可恢复)',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: styles.btn('secondary'),
+                      onClick: () => setConfirmCancel(false),
+                    },
+                    '返回',
+                  ),
+                ),
+          ),
+        ),
+
+        // Hook traces
+        h(
+          'div',
+          { style: styles.card },
+          h(
+            'div',
+            { style: styles.cardTitle },
+            h('span', null, `最近 Hook 轨迹（${snapshot?.hookTraces.length ?? 0}）`),
+          ),
+          !snapshot || snapshot.hookTraces.length === 0
+            ? h('div', { style: styles.muted }, '暂无 `.hm2b/runs/.hooks/trace/dsh.jsonl` 记录。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '180px', overflowY: 'auto' } },
+                ...[...snapshot.hookTraces].reverse().slice(0, 15).map((tr, i) =>
+                  h(
+                    'div',
+                    {
+                      key: `${tr.time}-${i}`,
+                      style: {
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                        fontSize: '11px',
+                        padding: '3px 6px',
+                        borderRadius: '4px',
+                        backgroundColor: 'rgba(128,128,128,0.06)',
+                      },
+                    },
+                    h(
+                      'span',
+                      { style: styles.mono },
+                      `${tr.hook}${tr.toolName ? `(${tr.toolName})` : ''}${tr.stepId ? ` · ${tr.stepId}` : ''}`,
+                    ),
+                    h(
+                      'span',
+                      { style: styles.badge(tr.delivered ? 'info' : 'muted') },
+                      tr.reason || (tr.delivered ? 'delivered' : 'pass'),
+                    ),
+                  ),
+                ),
+              ),
+        ),
+
+        // Evidence files
+        h(
+          'div',
+          { style: styles.card },
+          h('div', { style: styles.cardTitle }, h('span', null, `工作区证据与报告（${d?.evidencePaths.length ?? 0}）`)),
+          !d || d.evidencePaths.length === 0
+            ? h('div', { style: styles.muted }, '暂无已生成的证据/报告文件。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: '3px' } },
+                ...d.evidencePaths.map((p) => h('div', { key: p, style: styles.mono }, p)),
+              ),
+        ),
+      );
+    };
+
+    const renderWslTab = () => {
+      const env = snapshot?.envReport;
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+        h(
+          'div',
+          { style: styles.card },
+          h(
+            'div',
+            { style: styles.cardTitle },
+            h('span', null, 'WSL 透明桥接绑定'),
+            h('span', { style: styles.badge(snapshot?.target.mode === 'wsl' ? 'info' : 'ok') }, snapshot?.target.source ?? '-'),
+          ),
+          h(
+            'label',
+            { style: styles.muted },
+            'WSL 发行版',
+            snapshot && snapshot.wslDistros.length > 0
+              ? h(
+                  'select',
+                  {
+                    style: { ...styles.input, marginTop: '3px' },
+                    value: wslDistroInput,
+                    onChange: (e: any) => setWslDistroInput(e.target.value),
+                  },
+                  ...snapshot.wslDistros.map((d) =>
+                    h('option', { key: d.name, value: d.name }, `${d.isDefault ? '★ ' : ''}${d.name} (${d.state}, WSL${d.version})`),
+                  ),
+                )
+              : h('input', {
+                  style: { ...styles.input, marginTop: '3px' },
+                  value: wslDistroInput,
+                  placeholder: 'Ubuntu-24.04',
+                  onChange: (e: any) => setWslDistroInput(e.target.value),
+                }),
+          ),
+          h(
+            'label',
+            { style: styles.muted },
+            'WSL Linux 工作目录（建议 ext4 路径，如 ~/work/d21x）',
+            h('input', {
+              style: { ...styles.input, marginTop: '3px' },
+              value: wslDirInput,
+              placeholder: '~/dsh-drvport/d21x',
+              onChange: (e: any) => setWslDirInput(e.target.value),
+            }),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('primary'),
+                disabled: busy !== null,
+                onClick: () => void handleSaveWsl(),
+              },
+              busy === 'save-wsl' ? '保存中…' : '保存绑定',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('secondary'),
+                disabled: busy !== null,
+                onClick: () => void handleEnvCheck(),
+              },
+              busy === 'env-check' ? '检测中…' : '一键环境 & d21x 自检',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('secondary'),
+                disabled: busy !== null,
+                onClick: () => void handleInstallPack(false),
+              },
+              busy === 'install-pack' ? '安装中…' : '安装/校验能力包',
+            ),
+          ),
+        ),
+
+        // Env report card
+        h(
+          'div',
+          { style: styles.card },
+          h(
+            'div',
+            { style: styles.cardTitle },
+            h('span', null, '环境自检结果'),
+            env ? h('span', { style: styles.badge(env.ok ? 'ok' : 'warn') }, env.ok ? '就绪' : '存在缺项') : null,
+          ),
+          !env
+            ? h('div', { style: styles.muted }, '点击上方「一键环境 & d21x 自检」运行检测。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                ...[
+                  ['OS', env.os ? `${env.os} (${env.kernel ?? '-'})` : '-'],
+                  ['Node.js', env.node || '未安装'],
+                  ['Git', env.git || '未安装'],
+                  ['Python2 / Python3', `${env.python2 || '缺失'} / ${env.python3 || '缺失'}`],
+                  ['SCons', env.scons || '未检测到'],
+                  ['RISC-V GCC', env.riscvGcc || '未在 PATH 中（构建阶段从 SDK 解压）'],
+                  ['drvport 能力包', env.drvportInstalled ? '已安装' : '未安装'],
+                  [
+                    'platform check d21x',
+                    env.platformCheckOk === undefined ? '未运行' : env.platformCheckOk ? 'PASS' : 'FAIL',
+                  ],
+                ].map(([k, v]) =>
+                  h(
+                    'div',
+                    { key: k, style: { display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+                    h('span', { style: styles.muted }, k),
+                    h('span', { style: styles.mono }, v),
+                  ),
+                ),
+                env.platformCheckOutput
+                  ? h('pre', { style: { ...styles.pre, marginTop: '6px' } }, env.platformCheckOutput)
+                  : null,
+              ),
+        ),
+      );
+    };
+
+    const renderSerialTab = () => {
+      const s = snapshot?.serial;
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+        h(
+          'div',
+          { style: styles.card },
+          h(
+            'div',
+            { style: styles.cardTitle },
+            h('span', null, `宿主机串口列表（${s?.ports.length ?? 0}）`),
+            h(
+              'button',
+              { type: 'button', style: styles.btn('secondary'), disabled: loading, onClick: () => void loadSnapshot({ forceRefresh: true }) },
+              loading ? '扫描中…' : '刷新串口',
+            ),
+          ),
+          !s || s.ports.length === 0
+            ? h('div', { style: styles.muted }, s?.error || '未检测到可用 COM/TTY 串口设备。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                ...s.ports.map((p) =>
+                  h(
+                    'div',
+                    {
+                      key: p.port,
+                      style: {
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        padding: '5px 7px',
+                        borderRadius: '6px',
+                        backgroundColor: 'rgba(128,128,128,0.06)',
+                      },
+                    },
+                    h('strong', { style: styles.mono }, p.port),
+                    h('span', { style: styles.muted }, p.description),
+                  ),
+                ),
+              ),
+        ),
+
+        h(
+          'div',
+          { style: styles.card },
+          h('div', { style: styles.cardTitle }, h('span', null, `最近镜像产物（${s?.recentImages.length ?? 0}）`)),
+          !s || s.recentImages.length === 0
+            ? h('div', { style: styles.muted }, '暂无 `tmp/img/*.img` 归档镜像。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                ...s.recentImages.map((img) =>
+                  h(
+                    'div',
+                    { key: img.path, style: { display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+                    h('span', { style: styles.mono }, img.name),
+                    h(
+                      'span',
+                      { style: styles.muted },
+                      img.sizeBytes ? `${(img.sizeBytes / 1024 / 1024).toFixed(1)} MB` : '-',
+                    ),
+                  ),
+                ),
+              ),
+        ),
+
+        h(
+          'div',
+          { style: styles.card },
+          h('div', { style: styles.cardTitle }, h('span', null, `最近串口日志（${s?.recentLogs.length ?? 0}）`)),
+          !s || s.recentLogs.length === 0
+            ? h('div', { style: styles.muted }, '暂无串口日志记录（支持扫描工作区与 C:\\Users\\Public\\uartlog\\）。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                ...s.recentLogs.map((log) =>
+                  h(
+                    'div',
+                    { key: log.path, style: { display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+                    h('span', { style: styles.mono }, log.name),
+                    h('span', { style: styles.muted }, log.mtimeIso ? log.mtimeIso.slice(11, 19) : '-'),
+                  ),
+                ),
+              ),
+        ),
+      );
+    };
+
+    return h(
+      'div',
+      { style: styles.root, 'data-deveco-panel': 'drvport' },
+      // Top header
+      h(
+        'div',
+        { style: styles.header },
+        h(
+          'div',
+          { style: styles.headerTop },
+          h(
+            'div',
+            { style: styles.titleGroup },
+            h('span', { style: styles.title }, 'DevEco 驱动迁移'),
+            h('span', { style: styles.badge(snapshot?.target.mode === 'wsl' ? 'info' : 'ok') }, targetLabel),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: styles.btn('secondary'),
+              disabled: loading,
+              onClick: () => void loadSnapshot({ forceRefresh: true }),
+            },
+            loading ? '刷新中…' : '刷新',
+          ),
+        ),
+        snapshot
+          ? h(
+              'div',
+              { style: { ...styles.muted, ...styles.mono } },
+              snapshot.target.linuxWorkdir,
+            )
+          : null,
+        notice
+          ? h(
+              'div',
+              {
+                style: {
+                  padding: '5px 8px',
+                  borderRadius: '6px',
+                  fontSize: '11.5px',
+                  backgroundColor: notice.ok ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)',
+                  color: notice.ok ? '#10b981' : '#ef4444',
+                },
+              },
+              notice.text,
+            )
+          : null,
+      ),
+
+      // Sub-tab bar
+      h(
+        'div',
+        { style: styles.tabBar },
+        ...(
+          [
+            ['pipeline', '23 步流水线'],
+            ['control', '控制与证据'],
+            ['wsl', 'WSL 环境'],
+            ['serial', '串口与烧录'],
+          ] as const
+        ).map(([id, label]) =>
+          h(
+            'button',
+            {
+              key: id,
+              type: 'button',
+              style: styles.tabBtn(activeTab === id),
+              onClick: () => setActiveTab(id),
+            },
+            label,
+          ),
+        ),
+      ),
+
+      // Body
+      h(
+        'div',
+        { style: styles.body },
+        activeTab === 'pipeline'
+          ? renderPipelineTab()
+          : activeTab === 'control'
+            ? renderControlTab()
+            : activeTab === 'wsl'
+              ? renderWslTab()
+              : renderSerialTab(),
+      ),
+    );
+  }
+
+  // Wrap in a React ErrorBoundary when React.Component is available so a runtime error
+  // inside the sidebar can never blank out or freeze DSH Desktop.
+  if (typeof React.Component === 'function') {
+    const BaseComponent = React.Component as unknown as new (props: any) => {
+      props: any;
+      state: { error: Error | null };
+      setState: (s: { error: Error | null }) => void;
+    };
+    class PanelErrorBoundary extends BaseComponent {
+      static getDerivedStateFromError(error: Error) {
+        return { error };
+      }
+      constructor(props: any) {
+        super(props);
+        this.state = { error: null };
+      }
+      render() {
+        if (this.state.error) {
+          return h(
+            'div',
+            { style: { ...styles.root, padding: '14px', gap: '8px' } },
+            h('div', { style: { fontWeight: 600, color: '#ef4444' } }, 'DevEco 驱动迁移控制台渲染异常'),
+            h('pre', { style: styles.pre }, this.state.error.message || String(this.state.error)),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.btn('primary'),
+                onClick: () => this.setState({ error: null }),
+              },
+              '重试渲染',
+            ),
+          );
+        }
+        return h(DrvportSidebarPanelInner, this.props);
+      }
+    }
+    return function DrvportSidebarPanel(props: any) {
+      return h(PanelErrorBoundary, props);
+    };
+  }
+
+  return DrvportSidebarPanelInner;
+}

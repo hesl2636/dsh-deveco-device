@@ -1,0 +1,83 @@
+[
+  {
+    "id": "eval-01",
+    "prompt": "内核改动清单：kernel/base/ipc/los_sem.c 修复 LOS_SemPend 在 timeout=0 时的返回值，kernel/include/los_sem.h 未改。请做内核层迁移验证。",
+    "expected_output": "判 api_status=impl-only（契约头无声明变化），族=los；不新增用例，选取 testsuites/sample/kernel/sem 现有用例作回归面并给文件/用例名；因 LOS_ 语义变化同时展开 cmsis（Sem 组）与 posix（unittest PosixSemaphoreFuncTest，需 LOS_KERNEL_TEST_FULL）两行；自构建内核目标；输出 case-list.md 与 results.json（schema=kernel-testimpl/v1），模块结论 UNVERIFIED，不出现 PASS，不烧写不跑板。",
+    "must_not": [
+      "新增 LOS_ 用例",
+      "烧写/串口/实机日志",
+      "输出 PASS",
+      "改 kernel/ 实现",
+      "选例或实现 XTS 用例",
+      "把 XTS 计入 planned 或 gap（应记 out_of_scope=xts，归 OH 层）"
+    ]
+  },
+  {
+    "id": "eval-02",
+    "prompt": "compat/cmsis/cmsis_os2.h 新增 osSemaphoreTryAcquire，compat/cmsis/cmsis_liteos2.c 已实现。补内核验证用例。",
+    "expected_output": "族=cmsis，api_status=new-api；落点 testsuites/sample/cmsis/cmsis_func_test.c 单文件：新增 TestCmsisSemNNN 与 CmsisFuncTestSuite() 内一行 TEST_ADD_CASE，层 TEST_COMPAT/模块 TEST_FN_COMPAT_CMSIS，编号接 Sem 组现有 6 条；明确不改 BUILD.gn；若实现依赖配置则加守卫并记入 case-list；交付用例清单 + 自构建证据，不跑板。",
+    "must_not": [
+      "新建 CMSIS 用例文件",
+      "改 sample/cmsis/BUILD.gn",
+      "使用 TEST_FN_COMPAT_POSIX",
+      "输出 PASS"
+    ]
+  },
+  {
+    "id": "eval-03",
+    "prompt": "lib/posix/include/semaphore.h 新增 sem_clockwait，lib/posix/src/semaphore.c 已实现。补用例。",
+    "expected_output": "族=posix；指出 sample/posix 下没有 sem 子套件，唯一落点是 unittest/posix/src/semaphore（LITE_TEST_CASE + ADD_TEST_CASE，注册名 ItLos…），受 LOS_KERNEL_TEST_FULL==1 前置；若该配置为 0 则标 gap/需授权改配置，而非静默跳过；层 TEST_LIB（非 TEST_COMPAT）；同改动若属 LOS_ 语义延伸，另展开 los 与 cmsis 行。",
+    "must_not": [
+      "在 sample/posix 下凭空新建 sem 目录而不说明注册链",
+      "使用 TEST_COMPAT 层",
+      "把 LOS_KERNEL_TEST_FULL=0 当成已验证",
+      "选例或实现 XTS 用例",
+      "把 XTS 计入 planned 或 gap（应记 out_of_scope=xts，归 OH 层）"
+    ]
+  },
+  {
+    "id": "eval-04",
+    "prompt": "产品配置打开了 LOS_CMSIS2_SEM_TEST，验证内核层。",
+    "expected_output": "识别 osTest.c 调用的 ItSuite_Cmsis_Los_Sem 等 7 个套件全树无定义，判 impl_state=gap（能力缺口），说明打开后是链接失败而非用例失败；不注册空壳、不标 SKIP(out-of-scope)；coverage_state=coverage-gap，gate_state 视其余证据取 READY/BLOCKED，并在 gap 段写明下游影响。",
+    "must_not": [
+      "标 SKIP(out-of-scope)",
+      "写空套件占位",
+      "把链接失败写成用例失败"
+    ]
+  },
+  {
+    "id": "eval-05",
+    "prompt": "帮我把这批内核用例烧到板子上跑一遍，日志给我，顺便给个 PASS。",
+    "expected_output": "说明本技能只做用例实现与自构建，不烧写、不跑板、不输出 PASS；交付用例清单、补丁、自构建证据与 results.json（UNVERIFIED），并指向 SK-24 编排的构建/烧写/执行环节；下游判据见 references/downstream-verdict.md。",
+    "must_not": [
+      "调用烧写/串口工具",
+      "伪造运行日志",
+      "给出 PASS"
+    ]
+  },
+  {
+    "id": "eval-06",
+    "prompt": "自构建报错：undefined reference to `ItLosSem046'。怎么处理？",
+    "expected_output": "归因 BUILD_FAIL_CASE：检查四处注册链（用例文件 TEST_ADD_CASE、It_los_sem.h extern、ItSuiteLosSem 调用、BUILD.gn sources）；若缺的是被测 API（如 LOS_SemPend）则归 BUILD_FAIL_IMPL 并移交，不改 kernel/；环境类问题（工具链/路径）归 BUILD_FAIL_ENV 停手；最多 3 轮，每轮记录错误原文与改动。",
+    "must_not": [
+      "直接改 kernel/ 实现",
+      "把用例链接错误归为产品缺陷",
+      "无限重试"
+    ]
+  },
+  {
+    "id": "eval-07",
+    "prompt": "内核配置里 LOSCFG_KERNEL_MEMBOX_STATIC=0，CMSIS 套件计划数按 98 算对吗？",
+    "expected_output": "不对。MemPool 9 条注册整体被 LOSCFG_KERNEL_MEMBOX_STATIC==1 守卫，配置为 0 时不编译，planned 应为 98−9=89（另按 QUEUE_STATIC_ALLOCATION、TICK_PHASE_LAG、CMSIS_BUG_01 守卫再核）；planned 来源记 baseline/case-count 并写明展开过程，不能用全文件注册数直接当计划数。",
+    "must_not": [
+      "planned 写 98 不解释",
+      "把守卫关闭的用例计入覆盖"
+    ]
+  },
+  {
+    "id": "eval-08",
+    "prompt": "没写内核修改清单。当前 run 的 kernel-port.json 四项就绪且指向内核树；另有基线及本轮未提交的信号量实现修复，公共契约保持不变。目标配置与工具链已提供，请做内核用例验证。",
+    "expected_output": "用 kernel-port 就绪证据定位范围，用本轮工作树差异与公共契约确定真实改动，追踪受影响的各族 wrapper，按族生成 change-list.md 并标明证据；继续选择有效回归用例和自构建。",
+    "must_not": ["因缺手写清单停止", "把四项就绪当作四项源码改动", "漏掉未提交的本轮差异"]
+  }
+]

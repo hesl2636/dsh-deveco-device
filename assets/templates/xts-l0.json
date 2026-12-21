@@ -1,0 +1,95 @@
+{
+  "type": "task-template",
+  "name": "xts-l0",
+  "skill": "validate",
+  "description": "OpenHarmony L0 (LiteOS-M) XTS 兼容性测试全流程模板。适用于 MCU 类芯片（如 nRF52832: Cortex-M4, 64K RAM/512K Flash），覆盖 XTS 工程配置→依赖初始化→编译→验证（烧录+采集+报告+修复循环）。与芯片适配(chip-adapt-l0)为同层级对等长任务，可按需结合。",
+  "applicable_when": "任务包含'XTS'/'兼容性测试'/'xts'/'acts'/'hctest'且系统层级为 L0（mini/liteos_m），需要从配置到报告的全流程",
+  "system_level": ["L0"],
+  "scenarios": ["xts", "XTS", "兼容性测试", "acts测试", "hctest", "测试套件", "xts报告", "跑测试"],
+  "nodes": [
+    {
+      "id": "XE",
+      "name": "环境检查",
+      "task": "check_environment",
+      "executor": "conductor-direct",
+      "priority": "blocker",
+      "eta": 60,
+      "risk": "L0",
+      "params": { "toolchain": "{{toolchain}}", "flash_tool": "{{flash_method}}", "xts": true },
+      "phase": "xts"
+    },
+    {
+      "id": "XC",
+      "name": "XTS工程配置",
+      "task": "xts_config",
+      "executor": "conductor-direct",
+      "priority": "high",
+      "eta": 600,
+      "risk": "L1",
+      "params": {},
+      "phase": "xts"
+    },
+    {
+      "id": "XI",
+      "name": "XTS依赖初始化",
+      "task": "xts_init",
+      "executor": "conductor-direct",
+      "priority": "high",
+      "eta": 300,
+      "risk": "L1",
+      "params": {
+        "entry": "OHOS_SystemInit",
+        "entry_location": "device/board/{{vendor}}/{{board_name}}/liteos_m/src/main.c",
+        "task_stack": 4096,
+        "service": "hctest",
+        "service_init_macro": "SYSEX_SERVICE_INIT_PRI(Init, 4)",
+        "zinitcall_sections": [".zinitcall.test0.init", ".zinitcall.test1.init", ".zinitcall.test2.init", ".zinitcall.test3.init", ".zinitcall.test4.init"]
+      },
+      "phase": "xts"
+    },
+    {
+      "id": "XK",
+      "name": "XTS编译",
+      "task": "xts_compile",
+      "executor": "code-agent",
+      "priority": "high",
+      "eta": 1200,
+      "risk": "L1",
+      "params": {
+        "build_xts": true,
+        "gn_args": ["build_xts=true"],
+        "image_output": "out/{{board_name}}/{{board_name}}/OHOS_Image.bin",
+        "mirror_loop": "RAM ≤48K 分镜像：本节点只编译首个镜像，产出交接 XV（流程见 xts-l0-32k.md 每轮流程）"
+      },
+      "phase": "xts"
+    },
+    {
+      "id": "XV",
+      "name": "XTS验证",
+      "task": "xts_verify",
+      "executor": "code-agent",
+      "priority": "high",
+      "eta": 900,
+      "risk": "L3",
+      "retryable": true,
+      "rollbackable": true,
+      "params": {
+        "flash_method": "{{flash_method}}",
+        "device": "{{jlink_device}}",
+        "interface": "SWD",
+        "speed": 4000,
+        "log_source": "{{log_source}}",
+        "finish_flag": "All the test suites finished!",
+        "mirror_loop": "RAM ≤48K 分镜像：本节点是循环体——从首个镜像的烧录验证开始，逐镜像执行每轮流程（含再编译）至全部完成（见 xts-l0-32k.md 每轮流程）"
+      },
+      "resources": [{ "kind": "board", "id": "default", "exclusive": true }],
+      "phase": "xts"
+    }
+  ],
+  "edges": [
+    { "from": "XE", "to": "XC", "type": "hard" },
+    { "from": "XC", "to": "XI", "type": "hard" },
+    { "from": "XI", "to": "XK", "type": "hard" },
+    { "from": "XK", "to": "XV", "type": "hard" }
+  ]
+}
