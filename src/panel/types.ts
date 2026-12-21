@@ -95,6 +95,7 @@ export interface ParallelWorkerSnapshot {
 
 export interface ParallelWaveSnapshot {
   waveId: string;
+  runId?: string;
   stepId: string;
   mode: ParallelWorkerMode;
   concurrency: number;

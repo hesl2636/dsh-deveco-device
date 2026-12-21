@@ -4,70 +4,16 @@
  * Avoids colliding with DSH's built-in `/feedback` (`@deepseek-ai/dsh-command-feedback`)
  * by naming the case-library promotion command `/oh-feedback`.
  */
-import crypto from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
-import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { CommandResult, CommandRuntime } from '@deepseek-ai/dsh-commands';
+import type { CommandRuntime } from '@deepseek-ai/dsh-commands';
 import { getActiveConfig } from '../config.js';
 import { createTool as createConductorStatus } from '../tools/conductor_status.js';
 import {
   registerDrvportCommands,
   type RegisterDrvportCommandsOptions,
 } from '../drvport/register-drvport.js';
+import { wakeAgent, wrapCommandWithReceipt } from './command-helpers.js';
 import { resolveSessionDirectory } from './tool-adapter.js';
-
-type AgentUserMessage = Parameters<Agent['followup']>[0];
-
-function createUserMessage(text: string): AgentUserMessage {
-  return Object.freeze({
-    id: crypto.randomUUID(),
-    role: 'user',
-    content: Object.freeze([Object.freeze({ type: 'text', text })]),
-    source: Object.freeze({ kind: 'user' }),
-  }) as unknown as AgentUserMessage;
-}
-
-function createContextMessage(text: string, summary: string): AgentUserMessage {
-  return Object.freeze({
-    id: crypto.randomUUID(),
-    role: 'user',
-    content: Object.freeze([Object.freeze({ type: 'text', text })]),
-    source: Object.freeze({
-      kind: 'dsh-deveco-device',
-      form: 'notice',
-      summary,
-    }),
-  }) as unknown as AgentUserMessage;
-}
-
-function wakeAgent(
-  agent: Agent | undefined,
-  opts: {
-    displayLine: string;
-    instructions: string;
-    contextSummary: string;
-    receiptText?: string;
-  },
-): CommandResult {
-  if (!agent || typeof agent.followup !== 'function') {
-    return { kind: 'error', text: '当前 DSH 会话不支持自动继续对话，请直接把指令发给 Agent。' };
-  }
-  const agentWithInject = agent as Agent & {
-    inject?: (msg: AgentUserMessage) => void;
-    status?: string;
-  };
-  const canInjectSeparately =
-    typeof agentWithInject.inject === 'function' &&
-    (agentWithInject.status === undefined || agentWithInject.status === 'idle');
-
-  if (canInjectSeparately) {
-    agentWithInject.inject!(createContextMessage(opts.instructions, opts.contextSummary));
-    agent.followup(createUserMessage(opts.displayLine));
-  } else {
-    agent.followup(createUserMessage(`${opts.displayLine}\n\n${opts.instructions}`));
-  }
-  return opts.receiptText ? { kind: 'success', text: opts.receiptText } : { kind: 'success' };
-}
 
 export function registerAllCommands(
   ctx: Context,
@@ -83,22 +29,7 @@ export function registerAllCommands(
 
   const safeRegister = (def: Parameters<CommandRuntime['register']>[0]) => {
     try {
-      const wrapped: Parameters<CommandRuntime['register']>[0] = drvportOptions?.onCommandResult
-        ? {
-            ...def,
-            async handler(invocation) {
-              const res = await def.handler(invocation);
-              try {
-                const sid = invocation.agent?.id ? String(invocation.agent.id) : '';
-                drvportOptions.onCommandResult?.(sid, def.name, res);
-              } catch {
-                // ignore feedback dispatch errors
-              }
-              return res;
-            },
-          }
-        : def;
-      const dispose = commands.register(wrapped);
+      const dispose = commands.register(wrapCommandWithReceipt(def, drvportOptions?.onCommandResult));
       if (typeof dispose === 'function') disposers.push(dispose);
     } catch (error) {
       ctx.logger?.warn?.(

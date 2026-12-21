@@ -8,11 +8,17 @@
  * - `/hm2b-wsl`    — Inspect/switch WSL distro & Linux workdir binding and probe environment
  * - `/hm2b-ui`     — Open the native DSH Right Sidebar control panel (or fallback dashboard)
  */
-import crypto from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
-import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { CommandResult, CommandRuntime } from '@deepseek-ai/dsh-commands';
 import { getActiveConfig } from '../config.js';
+import {
+  parseSubcommandBatch,
+  parseSubcommandBatchStrict,
+  stripInlineComment,
+  tokenizeCommandLine,
+  wakeAgent,
+  wrapCommandWithReceipt,
+} from '../dsh/command-helpers.js';
 import { resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import {
   drvportParallelManager,
@@ -32,113 +38,7 @@ import {
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
 
-type AgentUserMessage = Parameters<Agent['followup']>[0];
-
-function createUserMessage(text: string): AgentUserMessage {
-  return Object.freeze({
-    id: crypto.randomUUID(),
-    role: 'user',
-    content: Object.freeze([Object.freeze({ type: 'text', text })]),
-    source: Object.freeze({ kind: 'user' }),
-  }) as unknown as AgentUserMessage;
-}
-
-function createContextMessage(text: string, summary: string): AgentUserMessage {
-  return Object.freeze({
-    id: crypto.randomUUID(),
-    role: 'user',
-    content: Object.freeze([Object.freeze({ type: 'text', text })]),
-    source: Object.freeze({
-      kind: 'dsh-deveco-device',
-      form: 'notice',
-      summary,
-    }),
-  }) as unknown as AgentUserMessage;
-}
-
-function wakeAgent(
-  agent: Agent | undefined,
-  opts: {
-    displayLine: string;
-    instructions: string;
-    contextSummary: string;
-    receiptText?: string;
-  },
-): CommandResult {
-  if (!agent || typeof agent.followup !== 'function') {
-    return { kind: 'error', text: '当前 DSH 会话不支持自动继续对话，请直接把指令发给 Agent。' };
-  }
-  const agentWithInject = agent as Agent & {
-    inject?: (msg: AgentUserMessage) => void;
-    status?: string;
-  };
-  const canInjectSeparately =
-    typeof agentWithInject.inject === 'function' &&
-    (agentWithInject.status === undefined || agentWithInject.status === 'idle');
-
-  if (canInjectSeparately) {
-    // Inject internal workflow instructions as a collapsed context notice (hidden from user bubble),
-    // and wake the turn with the user's clean slash command line as the visible user bubble.
-    agentWithInject.inject!(createContextMessage(opts.instructions, opts.contextSummary));
-    agent.followup(createUserMessage(opts.displayLine));
-  } else {
-    agent.followup(createUserMessage(`${opts.displayLine}\n\n${opts.instructions}`));
-  }
-  return opts.receiptText ? { kind: 'success', text: opts.receiptText } : { kind: 'success' };
-}
-
-/**
- * Strip shell-style inline `# ...` comments outside single/double quotes and URLs (`://...#anchor`).
- */
-export function stripInlineComment(line: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (ch === '#' && !inSingle && !inDouble) {
-      if (i === 0 || /\s/.test(line[i - 1])) {
-        return line.slice(0, i).trim();
-      }
-    }
-  }
-  return line.trim();
-}
-
-/**
- * Parse single- or multi-line input for zero-LLM subcommand handlers (e.g. when a user
- * pastes an entire README code block containing multiple `/hm2b-wsl ... # comment` lines).
- */
-export function parseSubcommandBatch(commandName: string, rawInput: string): string[][] {
-  const prefixRe = new RegExp(`^/${commandName}(?:\\s+|$)`, 'i');
-  const lines = rawInput.split(/\r?\n/);
-  const batch: string[][] = [];
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const cleaned = stripInlineComment(lines[i]);
-    if (!cleaned) continue;
-    let body = cleaned;
-    if (i > 0) {
-      if (prefixRe.test(cleaned)) {
-        body = cleaned.replace(prefixRe, '').trim();
-      } else if (cleaned.startsWith('/')) {
-        continue;
-      }
-    } else if (prefixRe.test(cleaned)) {
-      body = cleaned.replace(prefixRe, '').trim();
-    }
-    batch.push(body.split(/\s+/).filter(Boolean));
-  }
-
-  return batch.length > 0 ? batch : [[]];
-}
+export { parseSubcommandBatch, stripInlineComment, tokenizeCommandLine };
 
 export const HM2B_RUN_USAGE = [
   '用法：',
@@ -206,22 +106,7 @@ export function registerDrvportCommands(
 
   const safeRegister = (def: Parameters<CommandRuntime['register']>[0]) => {
     try {
-      const wrapped: Parameters<CommandRuntime['register']>[0] = options?.onCommandResult
-        ? {
-            ...def,
-            async handler(invocation) {
-              const res = await def.handler(invocation);
-              try {
-                const sid = invocation.agent?.id ? String(invocation.agent.id) : '';
-                options.onCommandResult?.(sid, def.name, res);
-              } catch {
-                // ignore feedback dispatch errors
-              }
-              return res;
-            },
-          }
-        : def;
-      const dispose = commands.register(wrapped);
+      const dispose = commands.register(wrapCommandWithReceipt(def, options?.onCommandResult));
       if (typeof dispose === 'function') disposers.push(dispose);
     } catch (error) {
       ctx.logger?.warn?.(
@@ -288,7 +173,7 @@ export function registerDrvportCommands(
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',
           '5. 启动成功后，由 DSH drvport 自动续推钩子接管步骤推进：每步严格按 runner 下发的任务书执行，完成后执行 `node .hm2b/bin/hm2b.js submit --step <id>`，直至 validation 阶段收尾。',
-          '6. **批内强制并发调度（覆盖旧单代理任务书串行限制）**：批间严格保持 `C0 → C1 → C2 → C3` 阶梯顺序；但当进入 `survey` / `osapi-scan` / `osapi-map`（`mode="readonly"`）或 `driver-port` / `consume` / `cases` / `integrate`（`mode="scoped_write"`）且待处理驱动/模块数 ≥ 2、并发未关闭时，**必须优先调用工具 `oh_drvport_parallel`** 按驱动切分互不重叠分片并发执行（插件自动实施写域硬锁、防 `index.lock`/`scons` 互踩与反作弊检查），收束后由主控代理统一合入共享文件并执行单次构建与 `hm2b submit`。',
+          '6. **批内强制并发调度（覆盖旧单代理任务书 `tasks/migrate-driver-port.md` 串行限制）**：批间严格保持 `C0 → C1 → C2 → C3` 阶梯顺序（同一波次不得跨批混派）；进入 `survey` / `osapi-scan` / `osapi-map`（`mode="readonly"`）或 `driver-port` / `consume` / `cases` / `integrate`（`mode="scoped_write"`）且待处理驱动/模块数 ≥ 2、并发未关闭时，**必须优先调用工具 `oh_drvport_parallel`** 按驱动切分互不重叠分片并发执行（插件自动实施写域硬锁、防 `index.lock`/`scons` 互踩与反作弊检查）；每波次复核告警与阻塞项，整步所有波次收束后由主控代理统一合入共享文件、执行单次构建并只提交一次 `hm2b submit`。',
         ]
           .filter(Boolean)
           .join('\n'),
@@ -297,17 +182,41 @@ export function registerDrvportCommands(
     },
   });
 
-  // 2. /hm2b-status — Instant zero-LLM runner status query
+  // 2. /hm2b-status — Instant zero-LLM runner status query (defaults to current sessionId, preserves --json)
   safeRegister({
     name: 'hm2b-status',
     description: '查看当前驱动迁移 run 的步骤、最近活动和等待原因（无需调用模型，自动走 WSL 桥接）',
     input: { hint: '[--json | --session-id <id>]' },
-    async handler({ agent, rawInput }) {
+    async handler({ agent, rawInput, signal }) {
+      if (signal?.aborted) {
+        return { kind: 'error', text: '命令已取消。' };
+      }
       const cwd = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(cwd);
+      const cleanedInput = stripInlineComment(rawInput);
+      const parsedTokens = tokenizeCommandLine(cleanedInput);
+      if (!parsedTokens.ok) {
+        return { kind: 'error', text: parsedTokens.error };
+      }
+      const extraArgs = [...parsedTokens.tokens];
+      const wantsJson = extraArgs.includes('--json');
+
       const installedState = await isDrvportInstalledInTarget(target);
+      if (signal?.aborted) {
+        return { kind: 'error', text: '命令已取消。' };
+      }
       const where = target.mode === 'wsl' ? `WSL (${target.distro}) \`${target.linuxWorkdir}\`` : `\`${target.linuxWorkdir}\``;
       if (!installedState.installed) {
+        if (wantsJson) {
+          return {
+            kind: 'error',
+            text: JSON.stringify({
+              ok: false,
+              code: 'DRVPORT_NOT_INSTALLED',
+              message: `drvport pack is not installed in ${target.linuxWorkdir}`,
+            }),
+          };
+        }
         return {
           kind: 'success',
           text: [
@@ -317,12 +226,28 @@ export function registerDrvportCommands(
         };
       }
 
-      const cleanedInput = stripInlineComment(rawInput);
-      const extraArgs = cleanedInput
-        .split(/\s+/)
-        .filter((part) => part.length > 0);
-      const res = await runHm2bInTarget(target, ['status', ...extraArgs], { timeoutMs: 20_000 });
+      // Default to current DSH session ID for multi-session isolation unless user passed --session-id explicitly
+      const hasExplicitSession = extraArgs.some((a) => a === '--session-id' || a.startsWith('--session-id='));
+      const sessionId = agent?.id ? String(agent.id).trim() : '';
+      if (!hasExplicitSession && sessionId) {
+        extraArgs.push('--session-id', sessionId);
+      }
+
+      const res = await runHm2bInTarget(target, ['status', ...extraArgs], { timeoutMs: 20_000, signal });
+      if (signal?.aborted) {
+        return { kind: 'error', text: '命令已取消。' };
+      }
       const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
+
+      // Preserve raw structured JSON output when `--json` is explicitly requested
+      if (wantsJson) {
+        const jsonOut = res.stdout.trim() || res.stderr.trim();
+        return {
+          kind: res.exitCode === 0 ? 'success' : 'error',
+          text: jsonOut || JSON.stringify({ ok: false, code: 'EMPTY_OUTPUT', exitCode: res.exitCode }),
+        };
+      }
+
       const prefix = target.mode === 'wsl' ? `[WSL:${target.distro} ${target.linuxWorkdir}]\n` : '';
       if (res.exitCode !== 0 && /no active run/i.test(combined)) {
         return {
@@ -452,12 +377,19 @@ export function registerDrvportCommands(
     name: 'hm2b-wsl',
     description: '查看/切换 WSL 桥接发行版与 Linux 工作目录，或执行 WSL 环境与 d21x 自检（无需调用模型）',
     input: { hint: '[status | list | set <distro> <linux-dir> | clear | check]' },
-    async handler({ agent, rawInput }) {
+    async handler({ agent, rawInput, signal }) {
       const cwd = resolveSessionDirectory(ctx, agent);
       const sessionId = agent?.id ? String(agent.id) : '';
-      const batch = parseSubcommandBatch('hm2b-wsl', rawInput);
+      const batch = parseSubcommandBatchStrict('hm2b-wsl', rawInput);
 
-      const runOne = async (parts: string[]): Promise<CommandResult> => {
+      const runOne = async (entry: { tokens: string[]; error?: string }): Promise<CommandResult> => {
+        if (signal?.aborted) {
+          return { kind: 'error', text: '命令已取消。' };
+        }
+        if (entry.error) {
+          return { kind: 'error', text: entry.error };
+        }
+        const parts = entry.tokens;
         const sub = (parts[0] ?? 'status').toLowerCase();
 
         if (sub === 'list') {
@@ -479,11 +411,14 @@ export function registerDrvportCommands(
         if (sub === 'set') {
           const distro = parts[1];
           const linuxDir = parts[2];
-          if (!distro || !linuxDir) {
+          if (!distro || !linuxDir || parts.length > 3) {
             return {
               kind: 'error',
-              text: '用法：`/hm2b-wsl set <发行版> <Linux工作目录>`（例如 `/hm2b-wsl set Ubuntu-24.04 ~/work/d21x`）',
+              text: '用法：`/hm2b-wsl set <发行版> <Linux工作目录>`（目录含空格请用引号包裹，如 `/hm2b-wsl set Ubuntu-24.04 "/home/user/my work"`）',
             };
+          }
+          if (signal?.aborted) {
+            return { kind: 'error', text: '命令已取消。' };
           }
           const saved = saveWslBinding(cwd, distro, linuxDir);
           options?.onRefreshPanel?.(sessionId, 'wsl-binding-updated');
@@ -494,6 +429,9 @@ export function registerDrvportCommands(
         }
 
         if (sub === 'clear') {
+          if (signal?.aborted) {
+            return { kind: 'error', text: '命令已取消。' };
+          }
           const cleared = clearWslBinding(cwd);
           if (cleared) options?.onRefreshPanel?.(sessionId, 'wsl-binding-cleared');
           return {
@@ -504,7 +442,10 @@ export function registerDrvportCommands(
 
         if (sub === 'check') {
           const target = resolveDrvportTarget(cwd);
-          const report = await probeWslEnvironment(target, { runPlatformCheck: true, platform: 'd21x' });
+          const report = await probeWslEnvironment(target, { runPlatformCheck: true, platform: 'd21x', signal });
+          if (signal?.aborted) {
+            return { kind: 'error', text: '命令已取消。' };
+          }
           options?.onRefreshPanel?.(sessionId, 'wsl-env-checked');
           const lines = [
             `WSL 环境自检（${report.ok ? '就绪' : '存在缺失项'}）：`,
@@ -558,10 +499,20 @@ export function registerDrvportCommands(
 
       const sections: string[] = [];
       let anyError = false;
-      for (const parts of batch) {
-        const res = await runOne(parts);
+      for (const entry of batch) {
+        if (signal?.aborted) {
+          anyError = true;
+          sections.push('▶ 命令已取消，已停止执行剩余子命令。');
+          break;
+        }
+        const res = await runOne(entry);
+        if (signal?.aborted) {
+          anyError = true;
+          sections.push('▶ 命令已取消，已停止执行剩余子命令。');
+          break;
+        }
         if (res.kind === 'error') anyError = true;
-        const label = parts.length > 0 ? `/hm2b-wsl ${parts.join(' ')}` : '/hm2b-wsl status';
+        const label = entry.tokens.length > 0 ? `/hm2b-wsl ${entry.tokens.join(' ')}` : '/hm2b-wsl status';
         sections.push(`▶ ${label}\n${res.text ?? ''}`);
       }
       return {
@@ -594,11 +545,18 @@ export function registerDrvportCommands(
     name: 'hm2b-parallel',
     description: '查看、配置或中止 drvport 步骤内并发子代理（status | on | off | max <1-8> | timeout <秒> | stop [shard]）',
     input: { hint: '[status | on | off | max <1-8> | timeout <60-1800> | stop [shard_id]]' },
-    async handler({ agent, rawInput }) {
+    async handler({ agent, rawInput, signal }) {
       const sessionId = agent?.id ? String(agent.id) : '';
-      const batch = parseSubcommandBatch('hm2b-parallel', rawInput);
+      const batch = parseSubcommandBatchStrict('hm2b-parallel', rawInput);
 
-      const runOne = async (tokens: string[]): Promise<CommandResult> => {
+      const runOne = async (entry: { tokens: string[]; error?: string }): Promise<CommandResult> => {
+        if (signal?.aborted) {
+          return { kind: 'error', text: '命令已取消。' };
+        }
+        if (entry.error) {
+          return { kind: 'error', text: entry.error };
+        }
+        const tokens = entry.tokens;
         const sub = (tokens[0] ?? 'status').toLowerCase();
 
         if (sub === 'on' || sub === 'enable') {
@@ -696,10 +654,20 @@ export function registerDrvportCommands(
 
       const sections: string[] = [];
       let anyError = false;
-      for (const tokens of batch) {
-        const res = await runOne(tokens);
+      for (const entry of batch) {
+        if (signal?.aborted) {
+          anyError = true;
+          sections.push('▶ 命令已取消，已停止执行剩余子命令。');
+          break;
+        }
+        const res = await runOne(entry);
+        if (signal?.aborted) {
+          anyError = true;
+          sections.push('▶ 命令已取消，已停止执行剩余子命令。');
+          break;
+        }
         if (res.kind === 'error') anyError = true;
-        const label = tokens.length > 0 ? `/hm2b-parallel ${tokens.join(' ')}` : '/hm2b-parallel status';
+        const label = entry.tokens.length > 0 ? `/hm2b-parallel ${entry.tokens.join(' ')}` : '/hm2b-parallel status';
         sections.push(`▶ ${label}\n${res.text ?? ''}`);
       }
       return {

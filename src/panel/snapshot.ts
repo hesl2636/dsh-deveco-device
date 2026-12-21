@@ -267,33 +267,89 @@ try {
   }
 } catch {}
 
+const runStartMs = (() => {
+  const raw = out.state && (out.state.created_at || out.state.started_at);
+  if (typeof raw !== 'string') return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+})();
+
+function isFreshForRun(filePath) {
+  if (!runId) return false;
+  if (runStartMs === null) return true;
+  try {
+    return fs.statSync(filePath).mtimeMs >= runStartMs - 5000;
+  } catch {
+    return false;
+  }
+}
+
+// 1. Read archived hm2b.evidence/v2 step envelopes from .hm2b/runs/<runId>/evidence/<step>.json
+//    Validate schema, run_id, platform, step id, and strictly require step status === done/passed/completed (never skipped).
+const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'green-compare'];
+try {
+  if (runId && out.state && Array.isArray(out.state.steps)) {
+    const doneStepSet = new Set(
+      out.state.steps
+        .filter((st) => st && typeof st === 'object' && typeof st.id === 'string' && /^(done|completed|passed|pass)$/i.test(String(st.status || '')))
+        .map((st) => st.id),
+    );
+    const evDir = path.join(root, '.hm2b', 'runs', runId, 'evidence');
+    for (const stepId of evidenceSteps) {
+      if (!doneStepSet.has(stepId)) continue;
+      const evPath = path.join(evDir, stepId + '.json');
+      if (fs.existsSync(evPath)) {
+        try {
+          const ev = JSON.parse(fs.readFileSync(evPath, 'utf8'));
+          const schemaOk = ev && typeof ev === 'object' && !Array.isArray(ev) && ev.schema === 'hm2b.evidence/v2';
+          const runOk = ev && ev.run_id === runId;
+          const stepOk = ev && ev.step === stepId;
+          const platOk = !ev.platform || typeof ev.platform !== 'string' || ev.platform === platName;
+          if (schemaOk && runOk && stepOk && platOk && ev.facts && typeof ev.facts === 'object') {
+            out.driverProbe.stepFacts[stepId] = ev.facts;
+            continue;
+          }
+        } catch {}
+      }
+      // Fallback: inline facts on a genuinely done step entry (legacy / synthetic states)
+      const stObj = out.state.steps.find((s) => s && s.id === stepId);
+      if (stObj && stObj.facts && typeof stObj.facts === 'object') {
+        out.driverProbe.stepFacts[stepId] = stObj.facts;
+      }
+    }
+  }
+} catch {}
+
+// 2. Read fresh current-run workspace progress logs (ignored when no run or older than current run start)
 try {
   const scanDir = path.join(root, 'logs', 'scan');
-  if (fs.existsSync(scanDir)) {
+  if (runId && fs.existsSync(scanDir)) {
     out.driverProbe.scanDrivers = fs
       .readdirSync(scanDir)
-      .filter((f) => /\\.(txt|log|json)$/i.test(f))
+      .filter((f) => /\\.(txt|log|json)$/i.test(f) && isFreshForRun(path.join(scanDir, f)))
       .map((f) => f.replace(/\\.[^.]+$/, ''));
   }
 } catch {}
 
 try {
   const mapDir = path.join(root, 'logs', 'map');
-  if (fs.existsSync(mapDir)) {
+  if (runId && fs.existsSync(mapDir)) {
     out.driverProbe.mapDrivers = fs
       .readdirSync(mapDir)
-      .filter((f) => /\\.(txt|md|json)$/i.test(f))
+      .filter((f) => /\\.(txt|md|json)$/i.test(f) && isFreshForRun(path.join(mapDir, f)))
       .map((f) => f.replace(/\\.[^.]+$/, ''));
   }
 } catch {}
 
 try {
   const halDir = path.join(root, 'logs', 'halseq');
-  if (fs.existsSync(halDir)) {
+  if (runId && fs.existsSync(halDir)) {
     for (const f of fs.readdirSync(halDir)) {
       if (!/\\.json$/i.test(f)) continue;
+      const fp = path.join(halDir, f);
+      if (!isFreshForRun(fp)) continue;
       try {
-        const j = JSON.parse(fs.readFileSync(path.join(halDir, f), 'utf8'));
+        const j = JSON.parse(fs.readFileSync(fp, 'utf8'));
         const drv = f.replace(/\\.json$/i, '').toLowerCase();
         const v = String((j && j.verdict) || '').toLowerCase();
         if (v === 'pass' || v === 'fail') out.driverProbe.halseq[drv] = v;
@@ -302,47 +358,64 @@ try {
   }
 } catch {}
 
-// Bounded scan for generated native driver files (drv_<x>_native.c / aic_drv_<x>_native.h / test_<x>_native.c)
+// 3. Targeted + bounded scan for generated native driver files (covers deep paths like code/sdk/bsp/artinchip/drv/<drv>/drv_<drv>_native.c)
 try {
-  const skipDirs = new Set(['.git', 'node_modules', 'out', 'output', '.hm2b', '.venv', 'logs', 'tmp']);
+  const skipDirs = new Set(['.git', 'node_modules', 'out', 'output', '.hm2b', '.venv', 'logs', 'tmp', '.cache', 'toolchains']);
   const nativeRe = /^(?:aic_)?(?:drv|test)_([a-z0-9]+(?:_[a-z0-9]+)?)_native\\.(?:c|h)$/i;
+  const seenFiles = new Set();
   let visited = 0;
-  function walkNative(dir, depth) {
-    if (depth > 5 || visited > 1500) return;
+
+  function recordNative(fullPath, fileName) {
+    if (seenFiles.has(fullPath)) return;
+    seenFiles.add(fullPath);
+    const m = nativeRe.exec(fileName);
+    if (!m) return;
+    const drv = m[1].toLowerCase();
+    const rel = path.relative(root, fullPath).replace(/\\\\/g, '/');
+    if (!out.driverProbe.nativeFilesByDriver[drv]) out.driverProbe.nativeFilesByDriver[drv] = [];
+    if (out.driverProbe.nativeFilesByDriver[drv].length < 8) {
+      out.driverProbe.nativeFilesByDriver[drv].push(rel);
+    }
+  }
+
+  function walkNative(dir, depth, maxDepth) {
+    if (depth > maxDepth || visited > 4000) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (visited > 1500) return;
+      if (visited > 4000) return;
+      const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (skipDirs.has(e.name)) continue;
-        walkNative(path.join(dir, e.name), depth + 1);
+        walkNative(full, depth + 1, maxDepth);
       } else if (e.isFile()) {
         visited += 1;
-        const m = nativeRe.exec(e.name);
-        if (m) {
-          const drv = m[1].toLowerCase();
-          const rel = path.relative(root, path.join(dir, e.name)).replace(/\\\\/g, '/');
-          if (!out.driverProbe.nativeFilesByDriver[drv]) out.driverProbe.nativeFilesByDriver[drv] = [];
-          if (out.driverProbe.nativeFilesByDriver[drv].length < 8) {
-            out.driverProbe.nativeFilesByDriver[drv].push(rel);
-          }
-        }
+        recordNative(full, e.name);
       }
     }
   }
-  walkNative(root, 0);
-} catch {}
 
-// Extract relevant step facts from state.json
-try {
-  if (out.state && Array.isArray(out.state.steps)) {
-    for (const st of out.state.steps) {
-      if (!st || typeof st !== 'object' || typeof st.id !== 'string') continue;
-      if (st.facts && typeof st.facts === 'object' && ['driver-port', 'green-compare', 'goal', 'survey', 'osapi-map'].includes(st.id)) {
-        out.driverProbe.stepFacts[st.id] = st.facts;
+  // First prioritize explicit SDK/source roots from archived fetch facts + common drv roots
+  const targetedRoots = [];
+  const fetchFacts = out.driverProbe.stepFacts.fetch;
+  if (fetchFacts && typeof fetchFacts === 'object') {
+    for (const key of ['sdk_root', 'vendor_root', 'target_root', 'compile_root', 'bsp_root', 'drv_dir']) {
+      const val = fetchFacts[key];
+      if (typeof val === 'string' && val.trim()) {
+        const resolved = path.isAbsolute(val) ? val : path.resolve(root, val);
+        if (fs.existsSync(resolved)) targetedRoots.push(resolved);
       }
     }
   }
+  for (const relCandidate of ['code/sdk/bsp', 'code/sdk', 'bsp', 'sdk/bsp', 'vendor', 'src']) {
+    const full = path.join(root, relCandidate);
+    if (fs.existsSync(full)) targetedRoots.push(full);
+  }
+  for (const tr of targetedRoots) {
+    walkNative(tr, 0, 6);
+  }
+  // General bounded fallback walk up to depth 8
+  walkNative(root, 0, 8);
 } catch {}
 
 process.stdout.write(JSON.stringify(out));
@@ -684,7 +757,11 @@ export async function collectDashboardSnapshot(
   const winUartLogs = scanWindowsPublicUartLogs();
 
   const parallelState = drvportParallelManager.getPanelState(ctx, sessionId);
-  const driverMatrix = buildDriverMatrix(driverProbe, steps, parallelState);
+  const driverMatrix = buildDriverMatrix(driverProbe, steps, parallelState, {
+    runId,
+    currentStepId,
+    targetDrivers: drivers,
+  });
 
   return {
     generatedAt: new Date().toISOString(),

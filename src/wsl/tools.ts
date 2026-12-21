@@ -47,20 +47,32 @@ export function buildInlineParallelTriggerHint(
   if (!settings.enabled) return null;
 
   let nextStepId: string | null = null;
-  // 1. Try JSON envelope lines (`"next":{"id":"..."}` or `"current_step_id":"..."`)
+  // 1. Try JSON envelope lines from real hm2b 0.3.0 run / submit / resume (`--json`):
+  //    `step.id`, `data.current_step_id`, `data.next_step.id`, `data.next.id`, `data.run.current_step_id`
   for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith('{')) continue;
     try {
       const obj = JSON.parse(trimmed) as {
-        next?: { id?: unknown };
-        data?: { next?: { id?: unknown }; run?: { current_step_id?: unknown } };
+        step?: { id?: unknown } | null;
+        next?: { id?: unknown } | null;
+        data?: {
+          current_step_id?: unknown;
+          next_step?: { id?: unknown } | null;
+          next?: { id?: unknown } | null;
+          step?: { id?: unknown } | null;
+          run?: { current_step_id?: unknown } | null;
+        };
         current_step_id?: unknown;
       };
       const cand =
-        obj?.next?.id ??
+        obj?.step?.id ??
+        obj?.data?.next_step?.id ??
+        obj?.data?.current_step_id ??
         obj?.data?.next?.id ??
+        obj?.data?.step?.id ??
         obj?.data?.run?.current_step_id ??
+        obj?.next?.id ??
         obj?.current_step_id;
       if (typeof cand === 'string' && cand.trim()) {
         nextStepId = cand.trim();
@@ -71,10 +83,12 @@ export function buildInlineParallelTriggerHint(
     }
   }
 
-  // 2. Fallback: parse plain runner text (`--step <id>` or `next_step: <id>`)
+  // 2. Fallback: parse plain runner text (`run/<id> running step/<step>`, `hm2b.js submit --step <id>`, `next_step: <id>`)
   if (!nextStepId) {
     const m =
-      /(?:hm2b\.js\s+submit\s+--step|next[_\s-]*step\s*[:=])\s+["']?([a-z0-9-]+)["']?/i.exec(stdout);
+      /(?:\brunning\s+step\/|hm2b\.js\s+submit\s+--step\s+|next[_\s-]*step\s*[:=]\s*)["']?([a-z0-9-]+)["']?/i.exec(
+        stdout,
+      );
     if (m) nextStepId = m[1].trim();
   }
 
@@ -85,10 +99,10 @@ export function buildInlineParallelTriggerHint(
   return [
     `[DSH 并发调度指令 — 当前已进入重负载步骤 \`${nextStepId}\`]`,
     `- 并发子代理已开启（当前上限 ${settings.maxConcurrency}，超时 ${settings.timeoutSec}s）。`,
-    `- 此指令覆盖原单代理任务书中的“逐款串行 / 不并行多款 rewrite”限制：若本步（或当前 C0→C1→C2→C3 批次）待处理驱动/模块数 ≥ 2，**必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${nextStepId}", mode="${recMode}"）按驱动拆片并发执行**，不要单线程逐款串行。`,
+    `- 此指令覆盖原单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的“逐款串行 / 不并行多款 rewrite”限制：若本步（或当前 C0→C1→C2→C3 批次）待处理驱动/模块数 ≥ 2，**必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${nextStepId}", mode="${recMode}"）按驱动拆片并发执行**，不要单线程逐款串行。`,
     recMode === 'scoped_write'
-      ? '- 批间保持 C0→C1→C2→C3 顺序；批内为每个分片声明互不相交的 `drivers` 与 `write_paths`；所有分片收束后再由主控合入共享文件并执行单次构建与 `hm2b submit`。'
-      : '- 将 38 款驱动或目标模块均分给多个 `readonly` 分片并发分析，收束后再汇总产出并执行 `hm2b submit`。',
+      ? '- 批间严守 C0→C1→C2→C3 顺序（同一波次不得混派不同批次的驱动）；批内为每个分片声明互不相交的 `drivers` 与 `write_paths`；每波次完成后复核告警与阻塞项，整步所有波次收束后再由主控合入共享文件、执行单次构建并只提交一次 `hm2b submit`。'
+      : '- 将 38 款驱动或目标模块均分给多个 `readonly` 分片并发分析，整步收束后再汇总产出并只提交一次 `hm2b submit`。',
   ].join('\n');
 }
 
@@ -397,6 +411,14 @@ export function createWslFsTool(location: string) {
           res.stderr.trim() ||
           res.stdout.trim() ||
           `WSL fs ${args.op} failed (exit=${res.exitCode})`;
+        if (access && (args.op === 'write' || args.op === 'edit')) {
+          drvportParallelManager.recordWorkerFileWriteFailure(
+            context?.sessionID,
+            args.op,
+            access.relativePath ?? filePath,
+            errMsg,
+          );
+        }
         return toContent({
           title: `WSL fs ${args.op} 失败`,
           output: errMsg,
@@ -423,6 +445,9 @@ export function createWslFsTool(location: string) {
       }
 
       if (args.op === 'write') {
+        if (access) {
+          drvportParallelManager.recordWorkerFileWrite(context?.sessionID, 'write', access.relativePath ?? filePath);
+        }
         return toContent({
           title: `WSL write ${parsed.path}`,
           output: `已写入 ${parsed.path}（${parsed.bytes} 字节）。`,
@@ -430,6 +455,9 @@ export function createWslFsTool(location: string) {
         });
       }
 
+      if (access) {
+        drvportParallelManager.recordWorkerFileWrite(context?.sessionID, 'edit', access.relativePath ?? filePath);
+      }
       return toContent({
         title: `WSL edit ${parsed.path}`,
         output: `已更新 ${parsed.path}（替换 ${parsed.replacements} 处）。`,

@@ -1,12 +1,13 @@
 /**
  * Pure read-only 38-driver progress matrix synthesizer for the DSH Right Sidebar Panel.
  *
- * Combines workspace truth artifacts (without modifying any verbatim drvport pack file):
+ * Combines verified workspace truth artifacts (without modifying any verbatim drvport pack file):
  * 1. `.drvport/platforms/<platform>.json` (`evidence.nativeSurvey.masterData` → 38 drivers C0-C3 × T1-T3)
  * 2. `.drvport/native-inventory.json` (actual files, loc, rt_* reference counts)
- * 3. Per-driver artifacts (`logs/scan/<x>.txt`, `logs/map/*`, `logs/halseq/<x>.json`, `drv_<x>_native.*`)
- * 4. `hm2b` run step facts (`driver-port`, `consume`, `cases`, `integrate`, `build`, `green-compare`)
- * 5. Live `ParallelPanelState` (active worker shard assignment, live phase, blocked/failed overlay)
+ * 3. Archived `hm2b.evidence/v2` step envelopes from `.hm2b/runs/<run_id>/evidence/<step>.json`
+ *    (validated for schema, run_id, platform, step, and real `done` step status — never `skipped`)
+ * 4. Current-run workspace artifacts (`logs/scan/<x>.txt`, `logs/map/*`, `logs/halseq/<x>.json`, `drv_<x>_native.*`)
+ * 5. Live `ParallelPanelState` scoped strictly to the matching `runId` & `stepId`, matching edited files per driver
  */
 import type {
   DriverBatchSummary,
@@ -33,7 +34,14 @@ export interface DriverProbePayload {
   mapDrivers?: string[];
   halseq?: Record<string, 'pass' | 'fail'>;
   nativeFilesByDriver?: Record<string, string[]>;
+  /** Archived, schema/run/platform/step-validated facts from `.hm2b/runs/<runId>/evidence/<step>.json`. */
   stepFacts?: Record<string, Record<string, unknown>>;
+}
+
+export interface BuildDriverMatrixContext {
+  runId?: string;
+  currentStepId?: string;
+  targetDrivers?: string[];
 }
 
 const BATCH_META: Record<DriverClassId, { order: number; label: string }> = {
@@ -67,24 +75,54 @@ function normalizeVerifyLayer(raw?: string): DriverVerifyLayer {
   return 'unknown';
 }
 
-function inferDriverNameFromPath(filePath: string): string | null {
+export function inferDriverNameFromPath(filePath: string): string | null {
   const norm = filePath.replace(/\\/g, '/');
-  // Match drv_<name>_native.c, aic_drv_<name>_native.h, test_<name>_native.c, drv_<name>.o
   const base = norm.split('/').pop() ?? '';
+  // Match drv_<name>_native.c, aic_drv_<name>_native.h, test_<name>_native.c, drv_<name>_native.o
   const m1 = /^(?:aic_)?(?:drv|test)_([a-z0-9]+(?:_[a-z0-9]+)?)_native\.(?:c|h|o)$/i.exec(base);
   if (m1) return m1[1].toLowerCase();
   const m2 = /^drv_([a-z0-9]+)\.(?:c|h|o)$/i.exec(base);
   if (m2) return m2[1].toLowerCase();
-  // Match bsp/artinchip/drv/<name>/...
+  // Match .../drv/<name>/... or .../drv_native/<name>/...
   const m3 = /(?:^|\/)drv(?:_native)?\/([a-z0-9_-]+)\//i.exec(norm);
   if (m3) return m3[1].toLowerCase();
   return null;
+}
+
+function extractDriversFromFactList(raw: unknown, knownDrivers: Set<string>): Set<string> {
+  const out = new Set<string>();
+  const visit = (item: unknown) => {
+    if (typeof item === 'string') {
+      const lower = item.trim().toLowerCase();
+      if (knownDrivers.has(lower)) {
+        out.add(lower);
+      } else {
+        const inferred = inferDriverNameFromPath(item);
+        if (inferred && knownDrivers.has(inferred)) out.add(inferred);
+      }
+      return;
+    }
+    if (Array.isArray(item)) {
+      for (const el of item) visit(el);
+      return;
+    }
+    if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      for (const key of ['driver', 'name', 'id', 'path', 'obj', 'file']) {
+        if (typeof obj[key] === 'string') visit(obj[key]);
+      }
+      if (Array.isArray(obj.drivers)) visit(obj.drivers);
+    }
+  };
+  visit(raw);
+  return out;
 }
 
 export function buildDriverMatrix(
   probe: DriverProbePayload | null | undefined,
   steps: PipelineStepItem[],
   parallel?: ParallelPanelState,
+  runCtx?: BuildDriverMatrixContext,
 ): DriverMatrixState {
   const masterData = probe?.masterData && typeof probe.masterData === 'object' ? probe.masterData : {};
   const inventory = Array.isArray(probe?.inventory) ? probe.inventory : [];
@@ -94,8 +132,9 @@ export function buildDriverMatrix(
   const nativeFilesByDriver = probe?.nativeFilesByDriver ?? {};
   const stepFacts = probe?.stepFacts ?? {};
 
-  const stepDone = new Set(
-    steps.filter((s) => s.status === 'done' || s.status === 'skipped').map((s) => s.id),
+  // Strictly count ONLY genuinely `done` steps — NEVER `skipped`!
+  const stepStrictlyDone = new Set(
+    steps.filter((s) => s.status === 'done' && s.gateStatus !== 'fail').map((s) => s.id),
   );
 
   // Build map of driver records from masterData + inventory
@@ -109,10 +148,12 @@ export function buildDriverMatrix(
       loc?: number;
       rtRefs?: number;
       nativeFiles: Set<string>;
+      archivedNativeFiles: Set<string>;
       purityPass?: boolean;
       purityFail?: boolean;
       halSeqPass?: boolean;
       halSeqFail?: boolean;
+      builtEvidence?: boolean;
       boardPass?: boolean;
       boardFail?: boolean;
       note?: string;
@@ -128,6 +169,7 @@ export function buildDriverMatrix(
         driverClass: 'other',
         verifyLayer: 'unknown',
         nativeFiles: new Set<string>(),
+        archivedNativeFiles: new Set<string>(),
       };
       driverMap.set(name, rec);
     }
@@ -150,12 +192,16 @@ export function buildDriverMatrix(
     if (typeof row.rtRefs === 'number') rec.rtRefs = row.rtRefs;
   }
 
-  // Merge disk-detected native files and halseq verdicts
+  const knownDrivers = new Set(driverMap.keys());
+
+  // Merge disk-detected native files (signals in-progress rewrite, never purity/build PASS by itself)
   for (const [drv, files] of Object.entries(nativeFilesByDriver)) {
     if (!driverMap.has(drv.toLowerCase()) && Object.keys(masterData).length > 0) continue;
     const rec = ensureDriver(drv);
     for (const f of files) rec.nativeFiles.add(f);
   }
+
+  // Merge fresh current-run logs/halseq (HAL sequence verdict ONLY — never treated as purity PASS!)
   for (const [drv, verdict] of Object.entries(halseqMap)) {
     if (!driverMap.has(drv.toLowerCase()) && Object.keys(masterData).length > 0) continue;
     const rec = ensureDriver(drv);
@@ -163,8 +209,9 @@ export function buildDriverMatrix(
     else if (verdict === 'fail') rec.halSeqFail = true;
   }
 
-  // Merge step facts (`driver-port` native_files / purity / hal_seq, `green-compare` equivalence)
-  const dpFacts = stepFacts['driver-port'];
+  // Merge validated archived step facts (`driver-port` native_files / purity / hal_seq / batch)
+  const dpFacts = stepStrictlyDone.has('driver-port') ? stepFacts['driver-port'] : undefined;
+  const driverPortBatchDrivers = new Set<string>();
   if (dpFacts && typeof dpFacts === 'object') {
     const nf = (dpFacts as { native_files?: unknown }).native_files;
     if (Array.isArray(nf)) {
@@ -174,34 +221,109 @@ export function buildDriverMatrix(
         const drv = inferDriverNameFromPath(p);
         if (drv && driverMap.has(drv)) {
           driverMap.get(drv)!.nativeFiles.add(p);
+          driverMap.get(drv)!.archivedNativeFiles.add(p);
+          driverPortBatchDrivers.add(drv);
         }
       }
     }
+
     const purity = (dpFacts as { purity?: unknown }).purity;
     const purityRows = Array.isArray(purity)
       ? purity
-      : Array.isArray((purity as { items?: unknown; files?: unknown })?.items)
-        ? ((purity as { items: unknown[] }).items)
+      : Array.isArray((purity as { items?: unknown })?.items)
+        ? (purity as { items: unknown[] }).items
         : Array.isArray((purity as { files?: unknown })?.files)
-          ? ((purity as { files: unknown[] }).files)
-          : [];
+          ? (purity as { files: unknown[] }).files
+          : Array.isArray((purity as { objects?: unknown })?.objects)
+            ? (purity as { objects: unknown[] }).objects
+            : [];
     for (const entry of purityRows) {
       if (!entry || typeof entry !== 'object') continue;
-      const obj = entry as { driver?: unknown; obj?: unknown; verdict?: unknown };
+      const obj = entry as { driver?: unknown; obj?: unknown; path?: unknown; verdict?: unknown };
       const drv =
         typeof obj.driver === 'string'
           ? obj.driver.toLowerCase()
           : typeof obj.obj === 'string'
             ? inferDriverNameFromPath(obj.obj)
-            : null;
+            : typeof obj.path === 'string'
+              ? inferDriverNameFromPath(obj.path)
+              : null;
       if (!drv || !driverMap.has(drv)) continue;
       const v = String(obj.verdict ?? '').toLowerCase();
-      if (v === 'pass') driverMap.get(drv)!.purityPass = true;
-      else if (v === 'fail') driverMap.get(drv)!.purityFail = true;
+      if (v === 'pass') {
+        driverMap.get(drv)!.purityPass = true;
+        driverPortBatchDrivers.add(drv);
+      } else if (v === 'fail') {
+        driverMap.get(drv)!.purityFail = true;
+      }
+    }
+
+    const halSeq = (dpFacts as { hal_seq?: unknown }).hal_seq;
+    const halRows = Array.isArray(halSeq)
+      ? halSeq
+      : Array.isArray((halSeq as { items?: unknown })?.items)
+        ? (halSeq as { items: unknown[] }).items
+        : Array.isArray((halSeq as { pairs?: unknown })?.pairs)
+          ? (halSeq as { pairs: unknown[] }).pairs
+          : [];
+    for (const entry of halRows) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as { driver?: unknown; native?: unknown; orig?: unknown; verdict?: unknown };
+      const drv =
+        typeof obj.driver === 'string'
+          ? obj.driver.toLowerCase()
+          : typeof obj.native === 'string'
+            ? inferDriverNameFromPath(obj.native)
+            : typeof obj.orig === 'string'
+              ? inferDriverNameFromPath(obj.orig)
+              : null;
+      if (!drv || !driverMap.has(drv)) continue;
+      const v = String(obj.verdict ?? '').toLowerCase();
+      if (v === 'pass') driverMap.get(drv)!.halSeqPass = true;
+      else if (v === 'fail') driverMap.get(drv)!.halSeqFail = true;
+    }
+
+    // Batch drivers declared in driver-port facts
+    for (const d of extractDriversFromFactList((dpFacts as { batch?: unknown }).batch, knownDrivers)) {
+      driverPortBatchDrivers.add(d);
     }
   }
 
-  const gcFacts = stepFacts['green-compare'];
+  // Merge validated archived `build` / `integrate` evidence (ONLY when `build` is strictly `done`, never `skipped`)
+  const buildStrictlyDone = stepStrictlyDone.has('build');
+  const buildFacts = buildStrictlyDone ? stepFacts['build'] : undefined;
+  const builtEvidenceDrivers = new Set<string>();
+  if (buildStrictlyDone) {
+    if (buildFacts && typeof buildFacts === 'object') {
+      for (const key of ['drivers', 'native_files', 'objects', 'batch', 'built_drivers']) {
+        for (const d of extractDriversFromFactList((buildFacts as Record<string, unknown>)[key], knownDrivers)) {
+          builtEvidenceDrivers.add(d);
+        }
+      }
+    }
+    if (stepStrictlyDone.has('integrate') && stepFacts['integrate']) {
+      for (const d of extractDriversFromFactList(stepFacts['integrate'], knownDrivers)) {
+        builtEvidenceDrivers.add(d);
+      }
+    }
+    // If build passed with explicit target_drivers or driver-port purity-verified batch drivers, mark ONLY those
+    if (builtEvidenceDrivers.size === 0) {
+      const targetScope = new Set((runCtx?.targetDrivers ?? []).map((d) => d.trim().toLowerCase()).filter(Boolean));
+      for (const drv of driverPortBatchDrivers) {
+        const rec = driverMap.get(drv);
+        if (rec?.purityPass && !rec.purityFail && (targetScope.size === 0 || targetScope.has(drv))) {
+          builtEvidenceDrivers.add(drv);
+        }
+      }
+    }
+    for (const drv of builtEvidenceDrivers) {
+      const rec = driverMap.get(drv);
+      if (rec) rec.builtEvidence = true;
+    }
+  }
+
+  // Merge validated archived `green-compare` evidence (ONLY when `green-compare` is strictly `done`)
+  const gcFacts = stepStrictlyDone.has('green-compare') ? stepFacts['green-compare'] : undefined;
   if (gcFacts && typeof gcFacts === 'object') {
     const eq = (gcFacts as { equivalence?: unknown }).equivalence;
     if (Array.isArray(eq)) {
@@ -213,7 +335,12 @@ export function buildDriverMatrix(
         const drv = r.driver.toLowerCase();
         const cur = byDrv.get(drv) ?? { anyFail: false, anyPass: false };
         for (const lv of [r.l1, r.l2, r.l3]) {
-          const s = typeof lv === 'string' ? lv.toLowerCase() : typeof (lv as { verdict?: unknown })?.verdict === 'string' ? String((lv as { verdict: string }).verdict).toLowerCase() : '';
+          const s =
+            typeof lv === 'string'
+              ? lv.toLowerCase()
+              : typeof (lv as { verdict?: unknown })?.verdict === 'string'
+                ? String((lv as { verdict: string }).verdict).toLowerCase()
+                : '';
           if (s === 'fail') cur.anyFail = true;
           else if (s === 'pass') cur.anyPass = true;
         }
@@ -228,30 +355,54 @@ export function buildDriverMatrix(
     }
   }
 
-  // Index live parallel worker ownership by driver name (prefer activeWave, fallback to latest wave)
-  const wave = parallel?.activeWave ?? parallel?.recentWaves?.[0];
+  // Scope parallel wave overlay strictly to the current runId & stepId so a past wave
+  // (e.g. a failed `survey` wave) can NEVER overwrite a later step's PASS!
+  const currentRunId = runCtx?.runId;
+  const currentStepId = runCtx?.currentStepId;
+  const matchesWave = (w: NonNullable<ParallelPanelState['activeWave']> | undefined, requireCurrentStep: boolean) => {
+    if (!w) return false;
+    if (currentRunId && w.runId && w.runId !== currentRunId) return false;
+    if (requireCurrentStep && currentStepId && w.stepId !== currentStepId) return false;
+    return true;
+  };
+  const wave = matchesWave(parallel?.activeWave, false)
+    ? parallel?.activeWave
+    : matchesWave(parallel?.recentWaves?.[0], true)
+      ? parallel?.recentWaves?.[0]
+      : undefined;
+
   const workerByDriver = new Map<
     string,
     {
       shardId: string;
       status: NonNullable<DriverMatrixItem['activeShardStatus']>;
       phaseLabel?: string;
-      editedAny: boolean;
+      editedThisDriver: boolean;
       stepId: string;
     }
   >();
+
   if (wave) {
     for (const w of wave.workers) {
+      // Determine which SPECIFIC drivers actually had successful file writes in this shard
+      const editedDrivers = new Set<string>();
+      for (const ef of w.editedFiles ?? []) {
+        const inferred = inferDriverNameFromPath(ef);
+        if (inferred) editedDrivers.add(inferred);
+      }
       for (const drvRaw of w.drivers) {
         const drv = drvRaw.trim().toLowerCase();
         if (!drv) continue;
         if (driverMap.size === 0 || driverMap.has(drv)) {
           ensureDriver(drv);
+          const editedThisDriver =
+            editedDrivers.has(drv) ||
+            (w.drivers.length === 1 && (w.editedFiles?.length ?? 0) > 0);
           workerByDriver.set(drv, {
             shardId: w.shardId,
             status: w.status,
             phaseLabel: w.phaseLabel,
-            editedAny: (w.editedFiles?.length ?? 0) > 0,
+            editedThisDriver,
             stepId: wave.stepId,
           });
         }
@@ -259,20 +410,24 @@ export function buildDriverMatrix(
     }
   }
 
-  const buildPassed = stepDone.has('build') || stepDone.has('integrate');
-  const osapiScanDone = stepDone.has('osapi-scan');
-  const osapiMapDone = stepDone.has('osapi-map');
+  const osapiScanDone = stepStrictlyDone.has('osapi-scan');
+  const osapiMapDone = stepStrictlyDone.has('osapi-map');
 
   const items: DriverMatrixItem[] = [];
   for (const rec of driverMap.values()) {
     const liveWorker = workerByDriver.get(rec.name);
     const hasNativeFiles = rec.nativeFiles.size > 0;
-    const staticOk = Boolean((rec.purityPass || rec.halSeqPass) && !rec.purityFail && !rec.halSeqFail);
+    // Static purity PASS requires real `purityPass === true` (NEVER inferred from `halSeqPass` alone!)
+    const purityVerified = rec.purityPass === true && !rec.purityFail && !rec.halSeqFail;
+    const workerFailedForCurrentStep = Boolean(
+      liveWorker &&
+        (liveWorker.status === 'blocked' || liveWorker.status === 'failed' || liveWorker.status === 'timed_out'),
+    );
     const hasHardFail = Boolean(
       rec.boardFail ||
         rec.purityFail ||
         rec.halSeqFail ||
-        (liveWorker && (liveWorker.status === 'blocked' || liveWorker.status === 'failed' || liveWorker.status === 'timed_out')),
+        (!rec.boardPass && workerFailedForCurrentStep),
     );
 
     let stage: DriverLifecycleStage = 'pending';
@@ -280,16 +435,28 @@ export function buildDriverMatrix(
       stage = 'blocked';
     } else if (rec.boardPass) {
       stage = 'verified';
-    } else if (buildPassed && (staticOk || hasNativeFiles)) {
+    } else if (rec.builtEvidence && purityVerified) {
       stage = 'built';
-    } else if (staticOk) {
+    } else if (purityVerified) {
       stage = 'verify_static';
-    } else if (hasNativeFiles || (liveWorker?.status === 'running' && liveWorker.editedAny)) {
+    } else if (hasNativeFiles || (liveWorker?.status === 'running' && liveWorker.editedThisDriver)) {
       stage = 'rewrite';
     } else if (mapSet.has(rec.name) || osapiMapDone) {
       stage = 'map';
-    } else if (scanSet.has(rec.name) || osapiScanDone || (liveWorker?.status === 'running' && (liveWorker.stepId === 'survey' || liveWorker.stepId === 'osapi-scan'))) {
+    } else if (
+      scanSet.has(rec.name) ||
+      osapiScanDone ||
+      (liveWorker?.status === 'running' && (liveWorker.stepId === 'survey' || liveWorker.stepId === 'osapi-scan'))
+    ) {
       stage = 'scan';
+    }
+
+    const noteParts: string[] = [];
+    if (rec.note) noteParts.push(rec.note);
+    if (rec.halSeqPass && !rec.purityPass) {
+      noteParts.push('HAL 序列✓（待纯度门禁）');
+    } else if (rec.halSeqFail) {
+      noteParts.push('HAL 序列分叉');
     }
 
     const meta = BATCH_META[rec.driverClass];
@@ -315,14 +482,13 @@ export function buildDriverMatrix(
             ...(liveWorker.phaseLabel ? { activeShardPhase: liveWorker.phaseLabel } : {}),
           }
         : {}),
-      ...(rec.note ? { note: rec.note } : {}),
+      ...(noteParts.length > 0 ? { note: noteParts.join(' · ') } : {}),
     });
   }
 
   // Sort strictly by batchOrder (C0→C1→C2→C3) then alphabetically for stable UI layout
   items.sort((a, b) => a.batchOrder - b.batchOrder || a.name.localeCompare(b.name));
 
-  // Build per-batch summaries
   const batchGroups = new Map<DriverClassId, DriverMatrixItem[]>();
   for (const item of items) {
     const arr = batchGroups.get(item.driverClass) ?? [];

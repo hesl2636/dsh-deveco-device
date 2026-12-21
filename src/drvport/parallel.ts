@@ -277,7 +277,7 @@ function inferWorkerPhase(
 ): ParallelWorkerPhase {
   const normTool = toolName.trim().toLowerCase();
   if (normTool === 'structured_output') return 'reporting';
-  if (info.isWrite) return 'rewriting';
+  // Note: `rewriting` is entered ONLY after a file write/edit actually succeeds (via `recordWorkerFileWrite`).
   if (prevPhase === 'rewriting') return 'rewriting';
   const p = (info.path ?? '').toLowerCase();
   if (info.op === 'grep' || p.includes('logs/scan') || stepId === 'osapi-scan') {
@@ -296,6 +296,7 @@ function inferWorkerPhase(
 
 interface WaveRecord {
   waveId: string;
+  runId?: string;
   parentSessionId: string;
   stepId: string;
   mode: ParallelWorkerMode;
@@ -346,9 +347,13 @@ export function clampTimeoutSec(value: unknown, fallback = DEFAULT_TIMEOUT_SEC):
 /**
  * Validate a parallel dispatch plan BEFORE spawning any subagent.
  * Catches overlapping write scopes, duplicate drivers, duplicate shard IDs,
- * protected paths, and write-parallelism on hardware/build-exclusive steps.
+ * protected paths, cross-batch mixing (`C0-C3`), and write-parallelism on hardware/build-exclusive steps.
  */
-export function validateParallelPlan(plan: ParallelWavePlan, target?: DrvportExecutionTarget): ParallelValidationResult {
+export function validateParallelPlan(
+  plan: ParallelWavePlan,
+  target?: DrvportExecutionTarget,
+  driverClasses?: Readonly<Record<string, string>>,
+): ParallelValidationResult {
   const errors: string[] = [];
   const stepId = plan.stepId?.trim() || '';
   if (!stepId) {
@@ -456,6 +461,31 @@ export function validateParallelPlan(plan: ParallelWavePlan, target?: DrvportExe
           `写域冲突：分片 "${a.shardId}"（${a.scope}）与分片 "${b.shardId}"（${b.scope}）路径重叠，请拆分为互不相交的目录/文件后再派发。`,
         );
       }
+    }
+  }
+
+  // Cross-batch mixing check for `scoped_write` (preserve C0 -> C1 -> C2 -> C3 ladder order)
+  if (mode === 'scoped_write' && driverClasses && Object.keys(driverClasses).length > 0) {
+    const classToDrivers = new Map<string, string[]>();
+    for (const shard of normalizedShards) {
+      for (const drv of shard.drivers) {
+        const cls = driverClasses[drv.toLowerCase()];
+        if (!cls) continue;
+        const up = cls.trim().toUpperCase();
+        if (!/^C[0-3]$/.test(up)) continue;
+        const list = classToDrivers.get(up) ?? [];
+        list.push(drv);
+        classToDrivers.set(up, list);
+      }
+    }
+    if (classToDrivers.size > 1) {
+      const desc = [...classToDrivers.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([cls, list]) => `${cls}(${list.join(',')})`)
+        .join('、');
+      errors.push(
+        `跨批次混派校验未通过：同一 scoped_write 波次不得混派不同 C0→C1→C2→C3 阶梯批次的驱动（检测到 ${desc}），请按批次顺序逐批并发派发。`,
+      );
     }
   }
 
@@ -613,6 +643,64 @@ for (const p of req.paths || []) {
 process.stdout.write(JSON.stringify({ findings, incomplete }));
 `;
 
+const DRIVER_CLASSES_PROBE_SCRIPT = `
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.cwd();
+const out = {};
+try {
+  const platDir = path.join(root, '.drvport', 'platforms');
+  if (fs.existsSync(platDir)) {
+    for (const f of fs.readdirSync(platDir)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        const pj = JSON.parse(fs.readFileSync(path.join(platDir, f), 'utf8'));
+        const md = pj && pj.evidence && pj.evidence.nativeSurvey && pj.evidence.nativeSurvey.masterData;
+        if (md && typeof md === 'object') {
+          for (const [k, v] of Object.entries(md)) {
+            if (v && typeof v.class === 'string') out[k.toLowerCase()] = v.class;
+          }
+        }
+      } catch {}
+    }
+  }
+} catch {}
+try {
+  const inv = path.join(root, '.drvport', 'native-inventory.json');
+  if (fs.existsSync(inv)) {
+    const ij = JSON.parse(fs.readFileSync(inv, 'utf8'));
+    const rows = Array.isArray(ij && ij.drivers) ? ij.drivers : Array.isArray(ij && ij.units) ? ij.units : [];
+    for (const r of rows) {
+      const name = String((r && (r.driver || r.name || r.id)) || '').trim().toLowerCase();
+      const cls = r && (r.class || r.category);
+      if (name && typeof cls === 'string') out[name] = cls;
+    }
+  }
+} catch {}
+process.stdout.write(JSON.stringify(out));
+`;
+
+async function loadDriverClassesFromTarget(
+  target: DrvportExecutionTarget,
+  signal?: AbortSignal,
+): Promise<Record<string, string>> {
+  const res = await execArgvInTarget(target, ['node', '-e', DRIVER_CLASSES_PROBE_SCRIPT], {
+    timeoutMs: 5_000,
+    signal,
+  });
+  if (res.exitCode !== 0 || !res.stdout.trim()) return {};
+  try {
+    const parsed = JSON.parse(res.stdout.trim()) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string') out[k.toLowerCase()] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 /** Only local providers support reserved identities and the host-side worker guard. */
 export function resolveSubagentProvider(subagents: SubagentRuntime): SubagentProvider | undefined {
   for (const name of ['in-process', 'spawn-in-process', 'local', 'spawn', 'default', 'fork']) {
@@ -754,16 +842,58 @@ export class DrvportParallelManager {
     } else {
       const prevPhase = worker.phase;
       worker.phase = inferWorkerPhase(worker.phase, worker.stepId, toolName, info);
-      if (info.isWrite && verdict.relativePath) {
-        worker.editedFiles.add(verdict.relativePath);
-      }
       const now = Date.now();
-      if (worker.phase !== prevPhase || info.isWrite || now - worker.lastTelemetryEmitAt >= TELEMETRY_EMIT_THROTTLE_MS) {
+      if (worker.phase !== prevPhase || now - worker.lastTelemetryEmitAt >= TELEMETRY_EMIT_THROTTLE_MS) {
         worker.lastTelemetryEmitAt = now;
         this.emitChange(worker.parentSessionId, `worker-activity:${worker.shardId}`);
       }
     }
     return verdict;
+  }
+
+  /**
+   * Record a confirmed successful file write/edit by a managed parallel worker.
+   * Called strictly AFTER `oh_wsl_fs` returns `ok: true` so failed writes never inflate `editedFiles`.
+   */
+  recordWorkerFileWrite(agentId: string | undefined | null, op: 'write' | 'edit', relativePath: string): void {
+    if (!agentId) return;
+    const worker = this.activeByChildId.get(agentId);
+    if (!worker) return;
+    const norm = relativePath.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!norm) return;
+    worker.editedFiles.add(norm);
+    worker.phase = 'rewriting';
+    worker.lastFile = norm;
+    worker.lastAction = `${op} ✓ ${norm}`;
+    worker.lastTelemetryEmitAt = Date.now();
+    this.emitChange(worker.parentSessionId, `worker-write:${worker.shardId}`);
+  }
+
+  /** Record a failed file write/edit attempt without adding the path to `editedFiles`. */
+  recordWorkerFileWriteFailure(
+    agentId: string | undefined | null,
+    op: 'write' | 'edit',
+    relativePath: string,
+    error: string,
+  ): void {
+    if (!agentId) return;
+    const worker = this.activeByChildId.get(agentId);
+    if (!worker) return;
+    const norm = relativePath.replace(/\\/g, '/').replace(/^\.\//, '');
+    const shortErr = error.split(/\r?\n/)[0].slice(0, 80);
+    worker.lastAction = `${op} ✗ ${norm} (${shortErr})`;
+    worker.activities.push({
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      tool: 'oh_wsl_fs',
+      summary: `${op} 失败 ${norm}: ${shortErr}`,
+      path: norm,
+      denied: true,
+    });
+    if (worker.activities.length > MAX_WORKER_ACTIVITIES) {
+      worker.activities.splice(0, worker.activities.length - MAX_WORKER_ACTIVITIES);
+    }
+    worker.lastTelemetryEmitAt = Date.now();
+    this.emitChange(worker.parentSessionId, `worker-write-failed:${worker.shardId}`);
   }
 
   /** Bind the file helper to the exact execution target captured before dispatch. */
@@ -817,6 +947,19 @@ export class DrvportParallelManager {
     if (!isActiveStatus(status) || status.sessionId !== parentSessionId || status.stepId !== plan.stepId.trim()) {
       return reject('当前父会话没有匹配的活动步骤，请用 /hm2b-status 核对会话、运行状态和 step_id。');
     }
+    if (plan.mode === 'scoped_write') {
+      const distinctDrivers = new Set(validation.normalizedShards.flatMap((s) => s.drivers.map((d) => d.toLowerCase())));
+      if (distinctDrivers.size >= 2) {
+        const driverClasses = await loadDriverClassesFromTarget(target, signal).catch(() => undefined);
+        if (signal.aborted) return reject('派发已取消。');
+        if (driverClasses && Object.keys(driverClasses).length > 0) {
+          const batchCheck = validateParallelPlan(plan, target, driverClasses);
+          if (!batchCheck.ok) {
+            return reject(`并发分片方案校验未通过：\n- ${batchCheck.errors.join('\n- ')}`);
+          }
+        }
+      }
+    }
     const settings = this.getSettings(parentSessionId);
     if (!settings.enabled) return reject('当前会话已关闭并发，请串行执行。');
     const subagents = readService<SubagentRuntime>(ctx, 'subagents');
@@ -867,6 +1010,7 @@ export class DrvportParallelManager {
 
     const wave: WaveRecord = {
       waveId,
+      runId: status.runId,
       parentSessionId,
       stepId: plan.stepId.trim(),
       mode: plan.mode,
@@ -1206,6 +1350,7 @@ export class DrvportParallelManager {
       });
       return {
         waveId: w.waveId,
+        ...(w.runId ? { runId: w.runId } : {}),
         stepId: w.stepId,
         mode: w.mode,
         concurrency: w.concurrency,

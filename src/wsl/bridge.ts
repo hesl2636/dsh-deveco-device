@@ -613,7 +613,7 @@ process.stdout.write(JSON.stringify({ mirroredSkills, receiptResync }));
  */
 export async function probeWslEnvironment(
   target: DrvportExecutionTarget,
-  options?: { runPlatformCheck?: boolean; platform?: string },
+  options?: { runPlatformCheck?: boolean; platform?: string; signal?: AbortSignal },
 ): Promise<WslEnvironmentReport> {
   const probeScript = [
     'probe_cmd() {',
@@ -641,6 +641,7 @@ export async function probeWslEnvironment(
   const res = await execBashInTarget(target, probeScript, {
     ensureDir: true,
     timeoutMs: 15_000,
+    signal: options?.signal,
   });
 
   if (res.exitCode !== 0 && !res.stdout.includes('OS=')) {
@@ -662,9 +663,12 @@ export async function probeWslEnvironment(
   const drvportInstalled = kv.INSTALLED === '1';
   let platformCheckD21x: WslEnvironmentReport['platformCheckD21x'];
 
-  if (options?.runPlatformCheck !== false && drvportInstalled) {
+  if (options?.runPlatformCheck !== false && drvportInstalled && !options?.signal?.aborted) {
     const plat = options?.platform?.trim() || 'd21x';
-    const checkRes = await runHm2bInTarget(target, ['platform', 'check', plat], { timeoutMs: 25_000 });
+    const checkRes = await runHm2bInTarget(target, ['platform', 'check', plat], {
+      timeoutMs: 25_000,
+      signal: options?.signal,
+    });
     platformCheckD21x = {
       ran: true,
       ok: checkRes.exitCode === 0,

@@ -334,7 +334,7 @@ export async function handleTurnStopping(params: {
     const recMode = RECOMMENDED_PARALLEL_STEPS[stepId];
     if (parallelSettings.enabled && recMode) {
       hints.push(
-        `[DSH 并发调度指令：当前步骤 \`${stepId}\` 属于重负载多对象步骤，覆盖旧版单代理任务书中的串行约束。若待处理驱动/模块数 ≥ 2，必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，当前上限 ${parallelSettings.maxConcurrency}）在当前 C0→C1→C2→C3 批次内拆片并发执行，收束后再统一合入与 submit。]`,
+        `[DSH 并发调度指令：当前步骤 \`${stepId}\` 属于重负载多对象步骤，覆盖旧版单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的串行约束。若待处理驱动/模块数 ≥ 2，必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，当前上限 ${parallelSettings.maxConcurrency}）在当前 C0→C1→C2→C3 批次内拆片并发执行（禁止同波跨批混派），整步所有波次收束后再统一合入并只提交一次 submit。]`,
       );
     }
     const effectiveSteerText = hints.length > 0 ? `${hints.join('\n')}\n\n${text}` : text;
