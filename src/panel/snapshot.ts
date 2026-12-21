@@ -95,6 +95,8 @@ const out = {
     halseq: {},
     nativeFilesByDriver: {},
     stepFacts: {},
+    finalStates: [],
+    telemetry: null,
   },
 };
 
@@ -286,7 +288,7 @@ function isFreshForRun(filePath) {
 
 // 1. Read archived hm2b.evidence/v2 step envelopes from .hm2b/runs/<runId>/evidence/<step>.json
 //    Validate schema, run_id, platform, step id, and strictly require step status === done/passed/completed (never skipped).
-const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'green-compare'];
+const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'green-compare', 'closeout'];
 try {
   if (runId && out.state && Array.isArray(out.state.steps)) {
     const doneStepSet = new Set(
@@ -416,6 +418,63 @@ try {
   }
   // General bounded fallback walk up to depth 8
   walkNative(root, 0, 8);
+} catch {}
+
+// 4. Read persisted per-driver/per-wave duration telemetry (.hm2b/runs/.hooks/telemetry-<runId>.json)
+try {
+  if (runId) {
+    const safeRun = String(runId).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const telPath = path.join(root, '.hm2b', 'runs', '.hooks', 'telemetry-' + safeRun + '.json');
+    if (fs.existsSync(telPath)) {
+      const tj = JSON.parse(fs.readFileSync(telPath, 'utf8'));
+      if (tj && tj.schema === 'dsh.drvport.telemetry/v1' && tj.run_id === runId && tj.drivers && typeof tj.drivers === 'object') {
+        out.driverProbe.telemetry = tj;
+      }
+    }
+  }
+} catch {}
+
+// 5. Read validated .drvport/native-final-state.json (for SKIP / env_limited_recorded / T2 / no_cli_face final verdicts)
+try {
+  const finalCandidates = [
+    path.join(root, '.drvport', 'native-final-state.json'),
+  ];
+  const closeoutFacts = out.driverProbe.stepFacts.closeout;
+  if (closeoutFacts && typeof closeoutFacts === 'object') {
+    for (const k of ['final_state', 'final_state_path', 'native_final_state']) {
+      if (typeof closeoutFacts[k] === 'string' && closeoutFacts[k].trim()) {
+        const p = path.isAbsolute(closeoutFacts[k]) ? closeoutFacts[k] : path.resolve(root, closeoutFacts[k]);
+        finalCandidates.unshift(p);
+      }
+    }
+  }
+  for (const fp of finalCandidates) {
+    if (!fs.existsSync(fp)) continue;
+    // Require either a validated done closeout step or file freshness relative to current run start
+    if (!closeoutFacts && !isFreshForRun(fp)) continue;
+    const fj = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    if (fj && typeof fj.run_id === 'string' && runId && fj.run_id !== runId) continue;
+    const rows = Array.isArray(fj)
+      ? fj
+      : Array.isArray(fj && fj.drivers)
+        ? fj.drivers
+        : Array.isArray(fj && fj.rows)
+          ? fj.rows
+          : Array.isArray(fj && fj.items)
+            ? fj.items
+            : [];
+    if (rows.length > 0) {
+      out.driverProbe.finalStates = rows
+        .map((r) => ({
+          driver: String((r && (r.driver || r.name || r.id)) || '').trim().toLowerCase(),
+          verdict: typeof r?.verdict === 'string' ? r.verdict.trim().toUpperCase() : undefined,
+          statusBasis: typeof r?.status_basis === 'string' ? r.status_basis.trim() : undefined,
+          reason: typeof r?.reason === 'string' ? r.reason.trim() : typeof r?.note === 'string' ? r.note.trim() : undefined,
+        }))
+        .filter((r) => r.driver);
+      break;
+    }
+  }
 } catch {}
 
 process.stdout.write(JSON.stringify(out));

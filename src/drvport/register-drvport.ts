@@ -22,6 +22,7 @@ import {
 import { resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import {
   drvportParallelManager,
+  formatParallelTimeout,
   RECOMMENDED_PARALLEL_STEPS,
 } from './parallel.js';
 import {
@@ -543,8 +544,8 @@ export function registerDrvportCommands(
   // 8. /hm2b-parallel — Inspect/configure/stop controllable intra-step parallel subagents
   safeRegister({
     name: 'hm2b-parallel',
-    description: '查看、配置或中止 drvport 步骤内并发子代理（status | on | off | max <1-8> | timeout <秒> | stop [shard]）',
-    input: { hint: '[status | on | off | max <1-8> | timeout <60-1800> | stop [shard_id]]' },
+    description: '查看、配置或中止 drvport 步骤内并发子代理（status | on | off | max <1-8> | timeout <秒|0> | stop [shard]）',
+    input: { hint: '[status | on | off | max <1-8> | timeout <秒|0=不限时> | stop [shard_id]]' },
     async handler({ agent, rawInput, signal }) {
       const sessionId = agent?.id ? String(agent.id) : '';
       const batch = parseSubcommandBatchStrict('hm2b-parallel', rawInput);
@@ -563,7 +564,7 @@ export function registerDrvportCommands(
           const updated = drvportParallelManager.updateSettings(sessionId, { enabled: true });
           return {
             kind: 'success',
-            text: `已开启 drvport 步骤内并发子代理（当前最大并发：${updated.maxConcurrency}，单分片超时：${updated.timeoutSec}s）。`,
+            text: `已开启 drvport 步骤内并发子代理（当前最大并发：${updated.maxConcurrency}，单分片超时：${formatParallelTimeout(updated.timeoutSec)}）。`,
           };
         }
 
@@ -588,14 +589,20 @@ export function registerDrvportCommands(
         }
 
         if (sub === 'timeout') {
-          const sec = Number(tokens[1]);
-          if (!Number.isInteger(sec) || sec < 60 || sec > 1800) {
-            return { kind: 'error', text: '用法：`/hm2b-parallel timeout <60-1800>`（单分片超时秒数，范围 60 到 1800）。' };
+          const rawVal = (tokens[1] ?? '').trim().toLowerCase();
+          const isUnlimited =
+            rawVal === '0' || rawVal === 'off' || rawVal === 'none' || rawVal === 'unlimited' || rawVal === '不限时';
+          const sec = isUnlimited ? 0 : Number(rawVal);
+          if (!isUnlimited && (!Number.isInteger(sec) || sec < 60)) {
+            return {
+              kind: 'error',
+              text: '用法：`/hm2b-parallel timeout <秒数|0>`（输入 >= 60 的整数且不设上限，或传 `0` / `off` 表示不限时；默认 1200s）。',
+            };
           }
           const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec });
           return {
             kind: 'success',
-            text: `已设置 drvport 并发单分片超时为 **${updated.timeoutSec}s**。`,
+            text: `已设置 drvport 并发单分片超时为 **${formatParallelTimeout(updated.timeoutSec)}**。`,
           };
         }
 
@@ -608,7 +615,7 @@ export function registerDrvportCommands(
         if (sub !== 'status') {
           return {
             kind: 'error',
-            text: `未知子命令 \`${sub}\`。可用子命令：\`/hm2b-parallel status\` | \`on\` | \`off\` | \`max <1-8>\` | \`timeout <60-1800>\` | \`stop [shard_id]\``,
+            text: `未知子命令 \`${sub}\`。可用子命令：\`/hm2b-parallel status\` | \`on\` | \`off\` | \`max <1-8>\` | \`timeout <秒|0>\` | \`stop [shard_id]\``,
           };
         }
 
@@ -619,7 +626,7 @@ export function registerDrvportCommands(
         const lines = [
           `drvport 步骤内并发子代理：**${state.enabled ? '已开启' : '已关闭'}**`,
           `- 并发上限：\`${state.maxConcurrency}\`（DSH 宿主上限 \`${state.hostMaxConcurrency}\`，实际生效 \`${state.effectiveMaxConcurrency}\`）`,
-          `- 单分片超时：\`${state.timeoutSec}s\` | 局部失败策略：\`collect_all\``,
+          `- 单分片超时：\`${formatParallelTimeout(state.timeoutSec)}\` | 局部失败策略：\`collect_all\``,
           `- DSH 子代理运行时：${state.subagentsAvailable ? `就绪（provider: \`${state.providerName}\`）` : '未检测到活跃 provider'}`,
           `- 推荐并发步骤：${recSteps}`,
         ];

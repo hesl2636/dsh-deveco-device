@@ -55,6 +55,7 @@ const DRIVER_STAGE_META: Record<
   verify_static: { label: '④ 静态纯度✓', short: '纯', tone: 'ok' },
   built: { label: '⑤ 构建集成✓', short: '建', tone: 'ok' },
   verified: { label: '⑥ 上板 PASS', short: '通', tone: 'ok' },
+  skipped: { label: '受限跳过', short: '跳', tone: 'warn' },
   blocked: { label: '阻塞/失败', short: '阻', tone: 'err' },
 };
 
@@ -281,7 +282,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
     // UI state: collapsible 23-step list, 38-driver matrix filters, expandable worker traces
     const [stepsExpanded, setStepsExpanded] = React.useState<boolean>(false);
     const [batchFilter, setBatchFilter] = React.useState<'ALL' | DriverClassId>('ALL');
-    const [stageFilter, setStageFilter] = React.useState<'all' | 'running' | 'progress' | 'done' | 'blocked' | 'pending'>('all');
+    const [stageFilter, setStageFilter] = React.useState<'all' | 'running' | 'progress' | 'done' | 'skipped' | 'blocked' | 'pending'>('all');
     const [expandedShards, setExpandedShards] = React.useState<Record<string, boolean>>({});
 
     const reqSeqRef = typeof React.useRef === 'function' ? React.useRef(0) : { current: 0 };
@@ -980,6 +981,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         if (stageFilter === 'running') return drv.activeShardStatus === 'running';
         if (stageFilter === 'progress') return drv.stage === 'scan' || drv.stage === 'map' || drv.stage === 'rewrite';
         if (stageFilter === 'done') return drv.stage === 'verify_static' || drv.stage === 'built' || drv.stage === 'verified';
+        if (stageFilter === 'skipped') return drv.stage === 'skipped';
         if (stageFilter === 'blocked') return drv.stage === 'blocked';
         if (stageFilter === 'pending') return drv.stage === 'pending';
         return true;
@@ -1018,7 +1020,11 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
             'div',
             { style: { display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px', ...styles.muted } },
             h('span', null, `已过静态/构建/上板：${migratedCount}/${dm.total}（${pct}%）`),
-            h('span', null, `上板PASS ${dm.verified} · 进行中 ${dm.inProgress} · 阻塞 ${dm.blocked} · 待开始 ${dm.pending}`),
+            h(
+              'span',
+              null,
+              `上板PASS ${dm.verified} · 进行中 ${dm.inProgress}${dm.skipped ? ` · 跳过 ${dm.skipped}` : ''} · 阻塞 ${dm.blocked} · 待开始 ${dm.pending}`,
+            ),
           ),
           h(
             'div',
@@ -1070,7 +1076,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                 h(
                   'div',
                   { style: { ...styles.muted, fontSize: '11px', marginTop: '2px' } },
-                  `完成 ${bDone} · 进行 ${b.inProgress}${b.blocked ? ` · 阻 ${b.blocked}` : ''} · 待 ${b.pending}`,
+                  `完成 ${bDone} · 进行 ${b.inProgress}${b.skipped ? ` · 跳 ${b.skipped}` : ''}${b.blocked ? ` · 阻 ${b.blocked}` : ''} · 待 ${b.pending}`,
                 ),
               );
             }),
@@ -1085,6 +1091,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                 ['running', `⚡运行中 (${dm.drivers.filter((d) => d.activeShardStatus === 'running').length})`],
                 ['progress', `改写中 (${dm.inProgress})`],
                 ['done', `已通过 (${migratedCount})`],
+                ['skipped', `受限跳过 (${dm.skipped ?? 0})`],
                 ['blocked', `阻塞 (${dm.blocked})`],
                 ['pending', `待开始 (${dm.pending})`],
               ] as const
@@ -1158,6 +1165,16 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                             typeof drv.rtRefs === 'number'
                               ? h('span', { style: styles.muted }, `rt:${drv.rtRefs}`)
                               : null,
+                            typeof drv.durationSec === 'number' && drv.durationSec > 0
+                              ? h(
+                                  'span',
+                                  {
+                                    style: styles.muted,
+                                    title: drv.durationApprox ? '多驱动分片均摊估算耗时（持久化累计）' : '单驱动精确累计耗时（持久化累计）',
+                                  },
+                                  `⏱ ${drv.durationApprox ? '~' : ''}${formatDuration(drv.durationSec)}`,
+                                )
+                              : null,
                             drv.activeShardId
                               ? h(
                                   'span',
@@ -1174,15 +1191,17 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                           { style: { display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '3px' } },
                           ...DRIVER_STAGE_SEGMENTS.map((segLabel, idx) => {
                             const segStep = idx + 1;
-                            const filled = drv.stage !== 'blocked' && drv.stageIndex >= segStep;
+                            const filled = drv.stage !== 'blocked' && drv.stage !== 'skipped' && drv.stageIndex >= segStep;
                             const failedSeg = drv.stage === 'blocked' && segStep === drv.stageIndex;
                             const bg = failedSeg
                               ? '#ef4444'
-                              : filled
-                                ? drv.stageIndex >= 4
-                                  ? '#10b981'
-                                  : '#3b82f6'
-                                : 'rgba(148,163,184,0.22)';
+                              : drv.stage === 'skipped'
+                                ? 'rgba(245, 158, 11, 0.55)'
+                                : filled
+                                  ? drv.stageIndex >= 4
+                                    ? '#10b981'
+                                    : '#3b82f6'
+                                  : 'rgba(148,163,184,0.22)';
                             return h('div', {
                               key: segLabel,
                               title: segLabel,
@@ -1194,6 +1213,23 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                             });
                           }),
                         ),
+                        drv.skipReason || drv.blockerSummary || drv.note
+                          ? h(
+                              'div',
+                              {
+                                style: {
+                                  fontSize: '11px',
+                                  color:
+                                    drv.stage === 'blocked'
+                                      ? '#ef4444'
+                                      : drv.stage === 'skipped'
+                                        ? '#d97706'
+                                        : 'var(--dsh-color-text-secondary, rgba(148,163,184,0.9))',
+                                },
+                              },
+                              drv.skipReason || drv.blockerSummary || drv.note,
+                            )
+                          : null,
                       );
                     }),
                   ),
@@ -1430,6 +1466,40 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                   ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('option', { key: n, value: String(n) }, String(n))),
                 ),
               ),
+              h(
+                'label',
+                { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px' } },
+                h('span', { style: styles.muted }, '超时'),
+                h(
+                  'select',
+                  {
+                    style: { ...styles.input, width: '82px', padding: '3px 6px' },
+                    value: String(p?.timeoutSec ?? 1200),
+                    disabled: busy !== null,
+                    onChange: (e: any) => {
+                      const sec = Number.parseInt(e.target.value, 10);
+                      if (Number.isFinite(sec)) {
+                        void runParallelControl('parallel-timeout', { kind: 'set-config', timeoutSec: sec });
+                      }
+                    },
+                  },
+                  ...(() => {
+                    const presets: Array<[number, string]> = [
+                      [0, '不限时'],
+                      [600, '600s'],
+                      [1200, '1200s'],
+                      [1800, '1800s'],
+                      [3600, '3600s'],
+                      [7200, '7200s'],
+                    ];
+                    const cur = p?.timeoutSec ?? 1200;
+                    if (!presets.some(([v]) => v === cur)) {
+                      presets.push([cur, `${cur}s`]);
+                    }
+                    return presets.map(([val, label]) => h('option', { key: val, value: String(val) }, label));
+                  })(),
+                ),
+              ),
               p?.activeWave
                 ? h(
                     'button',
@@ -1447,7 +1517,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               ? h(
                   'div',
                   { style: styles.muted },
-                  `Provider: ${p.subagentsAvailable ? p.providerName : '未挂载'} · 宿主上限 ${p.hostMaxConcurrency} · 超时 ${p.timeoutSec}s · 策略 collect_all`,
+                  `Provider: ${p.subagentsAvailable ? p.providerName : '未挂载'} · 宿主上限 ${p.hostMaxConcurrency} · 超时 ${p.timeoutSec === 0 ? '不限时' : `${p.timeoutSec}s`} · 策略 collect_all`,
                 )
               : null,
             !wave
