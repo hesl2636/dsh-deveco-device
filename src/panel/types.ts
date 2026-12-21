@@ -51,7 +51,7 @@ export interface BurnArtifactSummary {
 
 export type ParallelWorkerMode = 'readonly' | 'scoped_write';
 
-export type ParallelWorkerStatus = 'queued' | 'running' | 'completed' | 'failed' | 'aborted' | 'timed_out';
+export type ParallelWorkerStatus = 'queued' | 'running' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'timed_out';
 
 export interface ParallelWorkerSnapshot {
   shardId: string;
@@ -79,6 +79,7 @@ export interface ParallelWaveSnapshot {
   total: number;
   running: number;
   completed: number;
+  blocked: number;
   failed: number;
   aborted: number;
   totalGuardDenials: number;
@@ -113,6 +114,25 @@ export type ParallelControlRequest =
   | {
       kind: 'cancel-wave';
     };
+
+export function isParallelControlRequest(value: unknown): value is ParallelControlRequest {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const req = value as Record<string, unknown>;
+  const keys = Object.keys(req);
+  if (req.kind === 'cancel-wave') return keys.length === 1;
+  if (req.kind === 'cancel-worker') {
+    return keys.length === 2 && typeof req.shardId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(req.shardId);
+  }
+  if (req.kind !== 'set-config' || keys.length < 2) return false;
+  return keys.every(key => {
+    const v = req[key];
+    if (key === 'kind') return true;
+    if (key === 'enabled') return typeof v === 'boolean';
+    if (typeof v !== 'number' || !Number.isInteger(v)) return false;
+    if (key === 'maxConcurrency') return v >= 1 && v <= 8;
+    return key === 'timeoutSec' && v >= 60 && v <= 1800;
+  });
+}
 
 export interface ParallelControlResponse {
   ok: boolean;

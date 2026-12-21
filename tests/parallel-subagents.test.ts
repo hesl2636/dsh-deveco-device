@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Context } from '@deepseek-ai/cordis';
+import * as status from '../src/drvport/status.js';
 import * as plugin from '../src/index.js';
 import {
   DrvportParallelManager,
@@ -16,8 +17,15 @@ import { DEVECO_PANEL_DESCRIPTORS } from '../src/panel/typert-schema.js';
 describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () => {
   const tempDirs: string[] = [];
 
-  afterEach(() => {
-    drvportParallelManager.reset();
+  function running(sessionId: string, stepId: string) {
+    vi.spyOn(status, 'queryRunStatus').mockResolvedValue({
+      runId: 'test', sessionId, stepId, runStatus: 'running', stepStatus: 'active', agent: 'drvport-architect',
+    });
+  }
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await drvportParallelManager.reset();
     for (const d of tempDirs.splice(0)) {
       fs.rmSync(d, { recursive: true, force: true });
     }
@@ -91,6 +99,7 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
       'utf8',
     );
 
+    running('lead-session-1', 'driver-port');
     const manager = new DrvportParallelManager();
     let maxInFlight = 0;
     let inFlight = 0;
@@ -105,21 +114,23 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
 
     const mockSubagents = {
       maxActiveSubagents: 8,
+      resolveMaxDepth: () => 1,
       getProvider: (name: string) => (name === 'in-process' ? mockProvider : undefined),
       interrupt: () => {},
       startActivation: async (spec: any) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
-        const childId = spec.childId ?? `child-${spec.name}`;
+        const shardId = spec.label.split(':')[1];
+        const childId = spec.childId;
 
         // Exercise live runtime guardrails while this child is registered in manager
         const allowedWrite = manager.guardWorkerToolCall(childId, 'oh_wsl_fs', {
           op: 'write',
-          file_path: spec.name === 'drv-uart' ? 'bsp/drv/uart/a.c' : 'bsp/drv/spi/b.c',
+          file_path: shardId === 'drv-uart' ? 'bsp/drv/uart/a.c' : 'bsp/drv/spi/b.c',
         });
         const crossShardWrite = manager.guardWorkerToolCall(childId, 'oh_wsl_fs', {
           op: 'write',
-          file_path: spec.name === 'drv-uart' ? 'bsp/drv/spi/steal.c' : 'bsp/drv/uart/steal.c',
+          file_path: shardId === 'drv-uart' ? 'bsp/drv/spi/steal.c' : 'bsp/drv/uart/steal.c',
         });
         const gitRace = manager.guardWorkerToolCall(childId, 'oh_wsl_exec', {
           command: 'git fetch origin && git sparse-checkout set bsp/',
@@ -131,28 +142,28 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
           command: 'scons -j8',
         });
         guardChecks.push(
-          { shard: spec.name, allowed: !allowedWrite.blocked },
-          { shard: `${spec.name}:cross`, allowed: !crossShardWrite.blocked, code: crossShardWrite.code },
-          { shard: `${spec.name}:git`, allowed: !gitRace.blocked, code: gitRace.code },
-          { shard: `${spec.name}:submit`, allowed: !hm2bSubmit.blocked, code: hm2bSubmit.code },
-          { shard: `${spec.name}:scons`, allowed: !sconsBuild.blocked, code: sconsBuild.code },
+          { shard: shardId, allowed: !allowedWrite.blocked },
+          { shard: `${shardId}:cross`, allowed: !crossShardWrite.blocked, code: crossShardWrite.code },
+          { shard: `${shardId}:git`, allowed: !gitRace.blocked, code: gitRace.code },
+          { shard: `${shardId}:submit`, allowed: !hm2bSubmit.blocked, code: hm2bSubmit.code },
+          { shard: `${shardId}:scons`, allowed: !sconsBuild.blocked, code: sconsBuild.code },
         );
 
         const resultPromise = new Promise<any>((resolve) => {
           setTimeout(() => {
             inFlight -= 1;
-            if (spec.name === 'drv-bad') {
+            if (shardId === 'drv-bad') {
               resolve({ stopReason: 'error', diagnostic: 'simulated shard error', output: [] });
               return;
             }
-            const changed = spec.name === 'drv-uart' ? ['bsp/drv/uart/aic_uart_native.h'] : ['bsp/drv/spi/aic_spi_native.c'];
+            const changed = shardId === 'drv-uart' ? ['bsp/drv/uart/aic_uart_native.h'] : ['bsp/drv/spi/aic_spi_native.c'];
             resolve({
               stopReason: 'completed',
               structured: {
                 status: 'completed',
-                shard_id: spec.name,
+                shard_id: shardId,
                 changed_files: changed,
-                summary: `${spec.name} ported cleanly`,
+                summary: `${shardId} ported cleanly`,
                 blockers: [],
               },
               output: [],
@@ -162,7 +173,7 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
 
         return {
           childId,
-          name: spec.name,
+          name: shardId,
           result: resultPromise,
           dispose: async () => {},
         };
@@ -216,6 +227,7 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
     // Verify Typert schema exposes controlParallel
     expect(DEVECO_PANEL_DESCRIPTORS.some((d) => d.method === 'controlParallel')).toBe(true);
 
+    running('lead-cancel-sess', 'survey');
     const interruptedIds: string[] = [];
     const mockProvider = {
       name: 'in-process',
@@ -226,12 +238,14 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
 
     const mockSubagents = {
       maxActiveSubagents: 6,
+      resolveMaxDepth: () => 1,
       getProvider: (name: string) => (name === 'in-process' ? mockProvider : undefined),
       interrupt: (id: string) => {
         interruptedIds.push(id);
       },
       startActivation: async (spec: any) => {
-        const childId = spec.childId ?? `child-${spec.name}`;
+        const shardId = spec.label.split(':')[1];
+        const childId = spec.childId;
         let resolveRes!: (v: any) => void;
         const resultPromise = new Promise<any>((resolve) => {
           resolveRes = resolve;
@@ -241,12 +255,12 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
           () => resolveRes({ stopReason: 'aborted', output: [] }),
           { once: true },
         );
-        if (spec.name === 'fast-one') {
-          setTimeout(() => resolveRes({ stopReason: 'completed', output: [{ type: 'text', text: 'fast ok' }] }), 25);
+        if (shardId === 'fast-one') {
+          setTimeout(() => resolveRes({ stopReason: 'completed', output: [{ type: 'text', text: JSON.stringify({ status: 'completed', summary: 'fast ok' }) }] }), 25);
         }
         return {
           childId,
-          name: spec.name,
+          name: shardId,
           result: resultPromise,
           dispose: async () => {},
         };
@@ -308,7 +322,7 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
     });
 
     // Wait briefly until both workers are published
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(drvportParallelManager.getPanelState(mockCtx, parentAgent.id).activeWorkers).toBeGreaterThan(0));
     const liveState = drvportParallelManager.getPanelState(mockCtx, 'lead-cancel-sess');
     expect(liveState.activeWave?.active).toBe(true);
     const slowWorker = liveState.activeWave?.workers.find((w) => w.shardId === 'slow-one');
@@ -360,7 +374,7 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
         return () => {};
       },
     } as never);
-    root.plugin(plugin);
+    const scope = root.plugin(plugin);
     await new Promise((r) => setImmediate(r));
     const parCmd = cmdMap.get('hm2b-parallel');
     expect(parCmd).toBeDefined();
@@ -375,5 +389,6 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
 
     panelService.dispose();
     disposeHooks();
+    await scope.dispose();
   });
 });

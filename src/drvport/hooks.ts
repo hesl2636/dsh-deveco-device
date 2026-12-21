@@ -24,7 +24,6 @@ import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools';
 import { resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import {
   isDrvportInstalledSync,
-  runHm2bInTarget,
   runHookShimInTarget,
 } from '../wsl/bridge.js';
 import {
@@ -33,6 +32,8 @@ import {
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
+import { isActiveStatus, parseJsonLine, queryRunStatus } from './status.js';
+export { isActiveStatus, parseJsonLine, parseStatus, type ParsedDrvportStatus } from './status.js';
 
 export const SHIM_REL_PATH = path.join('.hm2b', 'shims', 'hook.mjs');
 export const RUNNER_REL_PATH = path.join('.hm2b', 'bin', 'hm2b.js');
@@ -53,14 +54,6 @@ export interface DrvportIdleState {
   lastKey: string | null;
   pendingKey: string | null;
   injections: Map<string, number>;
-}
-
-export interface ParsedDrvportStatus {
-  runId: string;
-  stepId: string;
-  runStatus: string | null;
-  stepStatus: string | null;
-  agent: string | null;
 }
 
 export interface TurnStoppingResult {
@@ -126,47 +119,6 @@ export function createIdleState(): DrvportIdleState {
   return { lastKey: null, pendingKey: null, injections: new Map() };
 }
 
-export function parseJsonLine(stdout: unknown): Record<string, unknown> | null {
-  if (typeof stdout !== 'string') return null;
-  const lines = stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    try {
-      const value = JSON.parse(lines[index]);
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        return value as Record<string, unknown>;
-      }
-    } catch {
-      // keep looking: diagnostic noise after the JSON envelope
-    }
-  }
-  return null;
-}
-
-export function parseStatus(stdout: string): ParsedDrvportStatus | null {
-  const envelope = parseJsonLine(stdout) as {
-    data?: {
-      run?: { run_id?: unknown; status?: unknown };
-      next?: { id?: unknown; status?: unknown; agent?: unknown };
-    };
-    step?: { agent?: unknown };
-  } | null;
-  const runId = envelope?.data?.run?.run_id ?? null;
-  const stepId = envelope?.data?.next?.id ?? null;
-  const runStatus = typeof envelope?.data?.run?.status === 'string' ? envelope.data.run.status : null;
-  const stepStatus = typeof envelope?.data?.next?.status === 'string' ? envelope.data.next.status : null;
-  if (typeof runId !== 'string' || typeof stepId !== 'string') return null;
-  const rawAgent = envelope?.step?.agent ?? envelope?.data?.next?.agent ?? null;
-  const agent = typeof rawAgent === 'string' ? rawAgent : null;
-  return { runId, stepId, runStatus, stepStatus, agent };
-}
-
-export function isActiveStatus(status: ParsedDrvportStatus | null): status is ParsedDrvportStatus {
-  return status !== null && status.runStatus === 'running' && status.stepStatus === 'active';
-}
-
 export function parseStepId(text: unknown): string | null {
   if (typeof text !== 'string') return null;
   const match = /--step\s+["']?([^\s"']+)/.exec(text);
@@ -188,14 +140,6 @@ function appendTrace(runtime: DrvportRuntime, entry: Record<string, unknown>): v
   } catch {
     // trace is diagnostic only
   }
-}
-
-function queryStatus(runtime: DrvportRuntime, sessionId: string, signal?: AbortSignal) {
-  return runHm2bInTarget(
-    runtime.target,
-    ['status', '--json', '--session-id', sessionId, '--project-root', runtime.projectRoot],
-    { signal },
-  );
 }
 
 function stopViaShim(runtime: DrvportRuntime, sessionId: string, cap: number, signal?: AbortSignal) {
@@ -291,7 +235,7 @@ export async function handleTurnStopping(params: {
       return { injected: false, reason: 'drvport-not-installed', runId: null, stepId: null };
     }
 
-    const before = parseStatus((await queryStatus(runtime, sessionId, signal)).stdout);
+    const before = await queryRunStatus(runtime.target, sessionId, signal);
     if (isActiveStatus(before)) {
       const key = injectionKey(before.runId, before.stepId);
       if (state.lastKey === key || state.pendingKey === key) {
@@ -339,7 +283,7 @@ export async function handleTurnStopping(params: {
       return { injected: false, reason: 'no-run', runId: null, stepId: null };
     }
 
-    const status = parseStatus((await queryStatus(runtime, sessionId, signal)).stdout);
+    const status = await queryRunStatus(runtime.target, sessionId, signal);
     const runId = isActiveStatus(status) ? status.runId : null;
     const stepId = isActiveStatus(status) ? status.stepId : parseStepId(text);
     if (runId === null || stepId === null) {
@@ -692,6 +636,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
   const disposeAgentCleanup = anyCtx.on('agent/disposed', (payload: { agent?: Agent }) => {
     const disposedId = payload?.agent ? String(payload.agent.id ?? '') : '';
     if (!disposedId) return;
+    drvportParallelManager.releaseSession(disposedId);
     const suffix = `::${disposedId}`;
     for (const key of idleStates.keys()) {
       if (key.endsWith(suffix)) {

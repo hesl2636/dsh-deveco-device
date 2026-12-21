@@ -197,9 +197,8 @@ export class DevecoPanelService {
   }
 
   async controlParallel(sessionId: string, request: ParallelControlRequest): Promise<ParallelControlResponse> {
-    const res = await drvportParallelManager.handleControl(this.ctx, sessionId, request);
-    this.notifyRefresh(sessionId, `parallel-${request.kind}`);
-    return res;
+    // The manager publishes accepted changes through onChange.
+    return drvportParallelManager.handleControl(this.ctx, sessionId, request);
   }
 
   async *watch(sessionId: string, signal?: AbortSignal): AsyncIterable<PanelWatchFrame> {

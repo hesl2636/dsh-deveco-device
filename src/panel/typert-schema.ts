@@ -4,6 +4,8 @@
  * across Electron DSH Desktop and `dsh web`.
  */
 
+import { isParallelControlRequest } from './types.js';
+
 const PACKAGE_NAME = 'dsh-deveco-device';
 const SERVICE_NAME = 'devecoPanel';
 
@@ -24,6 +26,22 @@ function createAnyCodec(typeSymbol: string, jsonSchema?: Record<string, unknown>
     ...(jsonSchema ? { jsonSchema } : {}),
   };
 }
+
+const parallelControlCodec = {
+  mode: 'strict' as const,
+  typeSymbol: `${PACKAGE_NAME}#ParallelControlRequest`,
+  create: () => ({
+    safeParse(value: unknown) {
+      return isParallelControlRequest(value)
+        ? { success: true as const, data: value }
+        : { success: false as const, error: { issues: [{ path: [], message: 'Invalid parallel control request' }] } };
+    },
+    parse(value: unknown) {
+      if (!isParallelControlRequest(value)) throw new TypeError('Invalid parallel control request');
+      return value;
+    },
+  }),
+};
 
 function createStringCodec(typeSymbol: string) {
   const schema = {
@@ -232,8 +250,8 @@ export const DEVECO_PANEL_DESCRIPTORS = [
         wire: 'request',
         description: 'Parallel control request payload (set-config / cancel-worker / cancel-wave).',
         source: 'json' as const,
-        codec: createAnyCodec(`${PACKAGE_NAME}#ParallelControlRequest`),
-        strictCodec: createAnyCodec(`${PACKAGE_NAME}#ParallelControlRequest`),
+        codec: parallelControlCodec,
+        strictCodec: parallelControlCodec,
       },
     ],
     result: createAnyCodec(`${PACKAGE_NAME}#ParallelControlResponse`),

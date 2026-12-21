@@ -62,8 +62,8 @@ export function apply(ctx: Context, config?: PluginConfig): void {
   const disposeHooks = registerDrvportHooks(ctx);
   const anyCtx = ctx as unknown as { effect?: (cb: () => () => void) => void };
   if (typeof anyCtx.effect === 'function') {
-    anyCtx.effect(() => () => {
-      drvportParallelManager.reset();
+    anyCtx.effect(() => async () => {
+      await drvportParallelManager.reset();
       disposeHooks();
       panelHost.dispose();
     });

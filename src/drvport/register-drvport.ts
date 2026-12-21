@@ -174,6 +174,7 @@ export function registerDrvportCommands(
           '',
           '执行要求（严格遵守原工作流契约，不得跳过或改写步骤）：',
           '1. 将三个源码参数原样作为 `node .hm2b/bin/hm2b.js run --input` 的一个实参。把 `--reuse-baseline`、`--drivers`、`--new`、`--allow-local-gates` 及其值作为独立的 runner 实参，禁止将用户参数当作 shell 源码解释。',
+          agent?.id ? `创建 run 时须把当前主控会话 ID 作为独立实参传入 \`--session-id ${JSON.stringify(String(agent.id))}\`，后续 status、submit 也使用同一会话。` : '',
           '2. 只传 `--reuse-baseline` 时省略 `--input`，从基线继承输入；显式传入三项时，平台、厂商源码和目标源码须与基线一致。基线必须已完成前 12 步，新批从 `driver-port` 开始。',
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',
@@ -457,8 +458,8 @@ export function registerDrvportCommands(
       }
 
       if (sub === 'max' || sub === 'concurrency') {
-        const n = Number.parseInt(tokens[1] ?? '', 10);
-        if (!Number.isFinite(n) || n < 1 || n > 8) {
+        const n = Number(tokens[1]);
+        if (!Number.isInteger(n) || n < 1 || n > 8) {
           return { kind: 'error', text: '用法：`/hm2b-parallel max <1-8>`（整数，范围 1 到 8）。' };
         }
         const updated = drvportParallelManager.updateSettings(sessionId, { maxConcurrency: n });
@@ -469,8 +470,8 @@ export function registerDrvportCommands(
       }
 
       if (sub === 'timeout') {
-        const sec = Number.parseInt(tokens[1] ?? '', 10);
-        if (!Number.isFinite(sec) || sec < 60 || sec > 1800) {
+        const sec = Number(tokens[1]);
+        if (!Number.isInteger(sec) || sec < 60 || sec > 1800) {
           return { kind: 'error', text: '用法：`/hm2b-parallel timeout <60-1800>`（单分片超时秒数，范围 60 到 1800）。' };
         }
         const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec });
@@ -513,7 +514,7 @@ export function registerDrvportCommands(
         const last = state.recentWaves[0];
         lines.push(
           '',
-          `最近波次 \`${last.waveId}\`（step=\`${last.stepId}\`, ${last.completed}/${last.total} 完成, 失败 ${last.failed}, 护栏拦截 ${last.totalGuardDenials} 次）。`,
+          `最近波次 \`${last.waveId}\`（step=\`${last.stepId}\`, ${last.completed}/${last.total} 完成, 阻塞 ${last.blocked}, 失败 ${last.failed}, 护栏拦截 ${last.totalGuardDenials} 次）。`,
         );
       }
       lines.push(

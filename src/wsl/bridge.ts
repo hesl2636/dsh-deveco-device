@@ -94,11 +94,6 @@ function spawnBuffered(
       resolve(value);
     };
 
-    if (options.signal?.aborted) {
-      finish({ exitCode: 1, stdout: '', stderr: 'aborted' });
-      return;
-    }
-
     let child: ReturnType<typeof spawn>;
     const onAbort = () => {
       try {
@@ -108,6 +103,11 @@ function spawnBuffered(
       }
       finish({ exitCode: 1, stdout: '', stderr: 'aborted' });
     };
+
+    if (options.signal?.aborted) {
+      finish({ exitCode: 1, stdout: '', stderr: 'aborted' });
+      return;
+    }
 
     try {
       child = spawn(command, args, {

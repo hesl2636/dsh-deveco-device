@@ -801,13 +801,14 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
           const workerTone = (st: ParallelWorkerStatus): 'ok' | 'warn' | 'err' | 'info' | 'muted' => {
             if (st === 'completed') return 'ok';
             if (st === 'running') return 'info';
-            if (st === 'timed_out' || st === 'aborted') return 'warn';
+            if (st === 'blocked' || st === 'timed_out' || st === 'aborted') return 'warn';
             if (st === 'failed') return 'err';
             return 'muted';
           };
           const workerLabel = (st: ParallelWorkerStatus): string => {
             if (st === 'running') return '运行中';
             if (st === 'completed') return '已完成';
+            if (st === 'blocked') return '阻塞';
             if (st === 'failed') return '失败';
             if (st === 'timed_out') return '超时';
             if (st === 'aborted') return '已中止';
@@ -917,7 +918,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                     h(
                       'span',
                       { style: styles.muted },
-                      `完成 ${wave.completed}/${wave.total}${wave.failed ? ` · 失败 ${wave.failed}` : ''}${wave.aborted ? ` · 中止 ${wave.aborted}` : ''}${wave.totalGuardDenials ? ` · 护栏拦截 ${wave.totalGuardDenials}` : ''}`,
+                      `完成 ${wave.completed}/${wave.total}${wave.blocked ? ` · 阻塞 ${wave.blocked}` : ''}${wave.failed ? ` · 失败 ${wave.failed}` : ''}${wave.aborted ? ` · 中止 ${wave.aborted}` : ''}${wave.totalGuardDenials ? ` · 护栏拦截 ${wave.totalGuardDenials}` : ''}`,
                     ),
                   ),
                   ...wave.auditWarnings.map((warn, idx) =>
@@ -994,6 +995,9 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                             w.summary || w.error,
                           )
                         : null,
+                      ...(w.warnings ?? []).map((warning, i) =>
+                        h('div', { key: i, style: { fontSize: '11px', color: '#d97706' } }, warning),
+                      ),
                       w.lastDenialReason
                         ? h('div', { style: { fontSize: '11px', color: '#d97706' } }, `最近拦截：${w.lastDenialReason}`)
                         : null,

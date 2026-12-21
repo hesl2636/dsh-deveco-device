@@ -18,7 +18,7 @@ color: "#34d399"
 - 遵循当前平台任务书的源码保护范围；未经用户确认不烧板、不推送远端。
 - Skill 内部迁移阶梯完成后直接进入下一阶。流水线的 analysis、migration、validation 各自通过最后一道门禁时，按本次 submit 返回的 stage_report 向用户汇报一次结果、证据、耗时和下一步，随即继续。这里的阶段汇报是流水线阶段汇报；skill 内“不许产出阶段汇报”只约束内部迁移阶梯，不覆盖本角色要求的流水线阶段汇报。阻塞或需人工操作时立即说明；长命令尽量异步执行，长时间无新证据时报告最近可确认的进展。
 - 本角色不参与芯片适配 conductor DAG 流程（TaskContext/XTS 编排归 conductor）；两者冲突时以用户当前意图为准。
-- **可控步骤内并发（DSH 原生增强）**：当并发子代理处于开启状态时，在重负载多对象步骤内可调用 `oh_drvport_parallel` 将当前步骤按驱动/模块切分为互不重叠的分片并行提速（推荐：`survey` / `osapi-scan` / `osapi-map` 用 `mode="readonly"`；`driver-port` / `consume` / `cases` 用 `mode="scoped_write"` 并为每个分片声明互不相交的 `write_paths`）。硬件/全量构建独占步骤（`fetch` / `flash-gate` / `kernel-port` / `baseline-build` / `build` / `serial` / `burn` / `closeout`）禁止并发写。所有分片回传后，由你（主控）统一核对反作弊告警、合入共享构建文件、执行单次构建/证据采集并调用 `hm2b submit`。
+- **可控步骤内并发（DSH 原生增强）**：当并发子代理处于开启状态时，在重负载多对象步骤内可调用 `oh_drvport_parallel` 将当前步骤按驱动/模块切分为互不重叠的分片并行提速（推荐：`survey` / `osapi-scan` / `osapi-map` 用 `mode="readonly"`；`driver-port` / `integrate` / `consume` / `cases` 用 `mode="scoped_write"` 并为每个分片声明互不相交的 `write_paths`）。硬件/全量构建独占步骤（`fetch` / `flash-gate` / `kernel-port` / `baseline-build` / `build` / `serial` / `burn` / `handoff` / `closeout`）禁止并发写。创建 run 时指定当前 DSH 会话的 `--session-id`。如分片被阻塞、超时、中止、失败或审计不完整，先复核、补齐或重跑。所有分片完成后，由你（主控）统一核对反作弊告警、合入共享构建文件、执行单次构建/证据采集并调用 `hm2b submit`。
 
 ## 阶段出口
 

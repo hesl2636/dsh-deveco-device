@@ -1,5 +1,5 @@
 /**
- * Registers all 19 OpenHarmony southbound tools into DSH `ctx.tools`.
+ * Registers OpenHarmony southbound tools into DSH `ctx.tools`.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolsService } from '@deepseek-ai/dsh-tools';

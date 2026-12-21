@@ -75,7 +75,7 @@ describe('dsh-deveco-device Cordis plugin integration', () => {
     });
     await new Promise((r) => setImmediate(r));
 
-    // 1. All 19 tools registered with validated schemas
+    // 1. All tools registered with validated schemas
     expect(registeredTools.size).toBe(REGISTERED_TOOL_NAMES.length);
     for (const toolName of REGISTERED_TOOL_NAMES) {
       expect(registeredTools.has(toolName)).toBe(true);

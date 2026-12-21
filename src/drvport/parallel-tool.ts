@@ -57,7 +57,7 @@ function formatWaveResult(res: ParallelWaveResult): string {
 
   lines.push(
     `并发波次 \`${res.waveId}\` 完成（step=\`${res.stepId}\`, mode=\`${res.mode}\`, 并发度=${res.concurrency}）：` +
-      `成功 ${res.completed}/${res.total}，失败 ${res.failed}，超时 ${res.timedOut}，中止 ${res.aborted}，护栏拦截 ${res.totalGuardDenials} 次。`,
+      `成功 ${res.completed}/${res.total}，阻塞 ${res.blocked}，失败 ${res.failed}，超时 ${res.timedOut}，中止 ${res.aborted}，护栏拦截 ${res.totalGuardDenials} 次。`,
   );
 
   if (res.auditWarnings.length > 0) {
@@ -82,6 +82,9 @@ function formatWaveResult(res: ParallelWaveResult): string {
     if (w.summary) {
       lines.push(`  - 摘要：${w.summary}`);
     }
+    if (w.evidenceDraft) {
+      lines.push(`  - 证据草稿：${w.evidenceDraft}`);
+    }
     if (w.error && w.error !== w.summary) {
       lines.push(`  - 错误：${w.error}`);
     }
@@ -93,14 +96,13 @@ function formatWaveResult(res: ParallelWaveResult): string {
     }
   }
 
-  if (res.failed > 0 || res.timedOut > 0 || res.aborted > 0) {
+  if (!res.ok) {
     const retryIds = res.workers
       .filter((w) => w.status !== 'completed')
       .map((w) => w.shardId);
-    lines.push(
-      '',
-      `提示（collect_all 策略）：已完成的分片成果已保留，主控代理仅需针对失败/超时分片（${retryIds.join(', ')}）单独重跑或手动收尾，随后统一合入共享文件并执行 \`hm2b submit --step ${res.stepId}\`。`,
-    );
+    lines.push('', `本波次未完成。已保留成功分片，请先处理阻塞项并复核或重跑未完成分片（${retryIds.join(', ') || '父任务已取消'}）。`);
+  } else if (res.auditWarnings.length > 0) {
+    lines.push('', '请先核实审计告警，补齐验证后再推进步骤。');
   } else {
     lines.push(
       '',
@@ -166,7 +168,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
         },
         max_concurrency: {
           type: 'integer',
-          description: '可选：并发上限（1-8，默认 4）',
+          description: '可选：单次并发请求不得超过会话及宿主上限（1-8）',
         },
         timeout_sec: {
           type: 'integer',
@@ -182,7 +184,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
         },
       },
       additionalProperties: false,
-    } as unknown as ToolDefinition['parameters'],
+    },
     output: {
       schema: PARALLEL_OUTPUT_SCHEMA,
       render(_args, value) {
@@ -211,11 +213,15 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
       };
     },
     async execute(args: unknown, runCtx: ToolRunContext): Promise<{ text: string }> {
-      const a = (args ?? {}) as ParallelToolArgs;
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return makeTextResult('无效的并发请求。');
+      const a = args as ParallelToolArgs;
       const action = a.action ?? 'run';
       const parentAgent = runCtx?.agent;
       const sessionId = parentAgent ? String(parentAgent.id ?? '') : '';
 
+      if (!sessionId || drvportParallelManager.isManagedWorker(sessionId)) {
+        return makeTextResult('仅主控会话可以使用并发控制工具。');
+      }
       if (action === 'status') {
         const state = drvportParallelManager.getPanelState(ctx, sessionId);
         const lines = [
@@ -248,13 +254,17 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
       }
 
       if (action === 'cancel') {
-        const res = await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId, a.shard_id?.trim() || undefined);
+        if ('shard_id' in a && (typeof a.shard_id !== 'string' || !a.shard_id.trim())) {
+          return makeTextResult('中止单个分片必须指定非空 shard_id。');
+        }
+        const res = await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId, a.shard_id?.trim());
         return makeTextResult(res.message);
       }
 
       // action === 'run'
-      if (!parentAgent) {
-        return makeTextResult('无法获取当前活跃的父 Agent 实例，无法派发受控并发子代理。');
+      if (action !== 'run' || !parentAgent || typeof a.step_id !== 'string' ||
+          (a.mode !== 'readonly' && a.mode !== 'scoped_write')) {
+        return makeTextResult('派发需要有效的父会话、step_id 和 mode。');
       }
       const hostDir = resolveSessionDirectory(ctx, parentAgent);
       const target = resolveDrvportTarget(hostDir);
@@ -273,8 +283,8 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
         parentAgent,
         target,
         plan: {
-          stepId: a.step_id ?? '',
-          mode: a.mode ?? 'readonly',
+          stepId: a.step_id,
+          mode: a.mode,
           shards,
           maxConcurrency: a.max_concurrency,
           timeoutSec: a.timeout_sec,
