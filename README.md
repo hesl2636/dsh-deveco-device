@@ -1,113 +1,331 @@
+<div align="center">
+
+<img src="./assets/icon.svg" alt="dsh-deveco-device logo" width="84" height="84" />
+
 # dsh-deveco-device
 
-**DeepSeek Harness (DSH) 原生全栈插件（Host + 原生右侧栏面板 + Windows→WSL 透明桥接）** — 基于 `gcw_xMTB3PXk/deveco-device-cli`（`L1-AI-Adapter` 分支）改造，完整保留 **23 步驱动迁移流水线（`drvport` / `.hm2b`、`atomic-drvport@4.4.0`、21 道机器门禁与 `d21x` 契约 611 个文件零修改）**，同时内置 **Windows→WSL 透明执行桥接**与 **DSH Desktop 原生右侧栏控制台**，无需在 WSL 中重复安装 DSH 或 `.opencode` 软链。
+**DeepSeek Harness (DSH) 原生全栈插件 — OpenHarmony 驱动迁移（23 步 `drvport`）与南向芯片适配工作台**
+
+[![DSH Compatibility](https://img.shields.io/badge/DSH-0.3.0--rc.1%2B-2563eb.svg)](https://github.com/hesl2636/dsh-deveco-device)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933.svg)](https://nodejs.org/)
+[![drvport](https://img.shields.io/badge/atomic--drvport-4.4.0%20(611%20files)-10b981.svg)](#驱动迁移-drvport-快速上手)
+[![Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-0ea5e9.svg)](#为什么选择-dsh-deveco-device)
+[![License](https://img.shields.io/badge/License-Apache--2.0-orange.svg)](./LICENSE)
+
+[快速上手](#驱动迁移-drvport-快速上手) ·
+[架构总览](#架构总览) ·
+[右侧栏控制台](#原生右侧栏控制台) ·
+[步骤内并发](#步骤内可控并发-subagent) ·
+[命令与工具](#命令与工具参考) ·
+[配置说明](#插件配置参考) ·
+[常见问题](#常见问题)
+
+</div>
 
 ---
 
-## 核心特性
-
-1. **Windows DSH Desktop 直接桥接 WSL（免在 WSL 重装 DSH）**
-   - **三级自动解析**：
-     1. 若在 DSH Desktop 中直接打开了 `\\wsl.localhost\<发行版>\...` 目录，自动提取发行版与 Linux 路径；
-     2. 否则读取持久化绑定（`/hm2b-wsl set` 或右侧栏面板设置）或插件配置（`wslDistro` / `wslWorkdir`）；
-     3. 未配置时自动选择本机默认 WSL 发行版，并在 WSL 原生 ext4 目录 `~/dsh-drvport/<项目名>` 下运行（避免 `/mnt/c` 交叉编译慢与软链问题）。
-   - **双轨分工**：23 步 `hm2b` 运行器、自动续推钩子、写保护门禁、源码拉取与 `Xuantie-900` 交叉编译全部通过 `oh_wsl_exec` / `oh_wsl_fs` 在 **WSL** 执行；串口读取（`oh_serial`）与烧录（AiBurn）照常使用 **Windows 宿主机**能力。
-   - **全平台兼容**：在 Linux / 原生 WSL 中运行时自动退化为本地模式，零配置切换。
-
-2. **DSH Desktop 原生右侧栏控制台（与「文件 / 终端 / 浏览器」平级）**
-   - 遵循官方 `@deepseek-ai/dsh-client-ui-sidebar-right` + `exports["./client"]` + Typert RPC 协议，支持停靠、分栏、浮窗、全屏与自动明暗主题适配。
-   - 4 个实时视图：
-     - **23 步流水线**：`analysis / migration / validation` 三阶段进度条、23 步状态、21 道机器门禁状态、当前步骤任务书与耗时/等待提示；
-     - **控制与证据**：表单式一键启动 `/hm2b-run`、暂停 / 恢复 / 重试 / 二次确认取消、最近 hook trace 与证据文件清单；
-     - **WSL 环境**：发行版下拉切换、Linux 目录绑定、一键安装/校验能力包、Node/Git/Python/SCons/`hm2b platform check d21x` 一键自检；
-     - **串口与烧录**：本机 COM 串口实时列表、最近镜像产物与串口日志摘要。
-   - 首次执行 `/hm2b-run` 时自动呼出右侧栏面板（可通过配置 `autoOpenSidebarPanel: false` 关闭），也可随时在右侧栏引导页点击「驱动迁移控制台」或输入 `/hm2b-ui` 打开。
+`dsh-deveco-device` 将上游 [`gcw_xMTB3PXk/deveco-device-cli`](https://gitcode.com/gcw_xMTB3PXk/deveco-device-cli)（`L1-AI-Adapter` 分支）完整改造为 **DeepSeek Harness 原生全栈插件**。它以零修改方式内嵌 `atomic-drvport@4.4.0` 全部 **611 个工作流与门禁资产**，通过 **Windows → WSL 透明执行桥接**与 **DSH Desktop 原生右侧栏控制台**，让开发者在 Windows 桌面端开箱完成从源码拉取、原生驱动移植、交叉编译到串口烧录验证的全链路工作。
 
 ---
 
-## 快速上手（Windows DSH Desktop）
+## 为什么选择 `dsh-deveco-device`
 
-### 1. 安装插件
+| 维度 | 传统 CLI / OpenCode 方式 | `dsh-deveco-device`（DSH 原生全栈） |
+| --- | --- | --- |
+| **跨环境体验** | 需在 WSL 内单独安装配置 Agent 运行环境 | **Windows DSH Desktop 直接桥接 WSL**，Linux 构建走 WSL，串口与烧录走 Windows 宿主机 |
+| **自包含安装** | 依赖外部仓库、手动软链 `.opencode/` 与多步 CLI 初始化 | **零三方运行时依赖**，插件内置全部技能、案例库与 611 个 SHA-256 校验的 `drvport` 文件，`/hm2b-run` 自动展开 |
+| **可视化掌控** | 纯终端日志与命令行查询 | **DSH 原生右侧栏控制台**（与文件/终端/浏览器平级），实时呈现 23 步进度、21 道门禁、并发分片、WSL 与本机串口 |
+| **多驱动提速** | 38 款驱动单代理逐个串行 | 内置**步骤内分片并发 Subagent**（`oh_drvport_parallel`），带代码级写域隔离锁、防重与反作弊审计 |
+| **能力完整性** | 仅命令行脚本 | 完整覆盖 L1 23 步驱动迁移 + L0 芯片适配 Conductor DAG + XTS 验证 + JLink/UART 调测 + Keil MDK 转换 |
 
-1. 打开 **DeepSeek Harness Desktop** → 左侧 **Plugins（插件）** → **Add plugin（添加插件）**。
-2. 填入本插件目录的绝对路径（或打包生成的 `.tgz` 路径 / npm 包名 `dsh-deveco-device`）并启用。
-   > 若在 Linux / WSL 中使用 `dsh tui` / `dsh web`，可执行 `dsh plugin --profile web add <目录或.tgz>`。
+---
 
-### 2. 确认 WSL 桥接目标（可选，不配也会自动选择默认发行版）
+## 架构总览
 
-```text
-/hm2b-wsl status                         # 查看当前解析到的 WSL 发行版与 Linux 目录
-/hm2b-wsl list                           # 列出本机所有 WSL 发行版
-/hm2b-wsl set Ubuntu-24.04 ~/work/d21x   # 切换到指定发行版与 Linux ext4 工作目录
-/hm2b-wsl check                          # 一键探测 Node/Git/Python/SCons 与 d21x 就绪状态
+```mermaid
+flowchart LR
+    subgraph WIN["Windows 宿主机（DSH Desktop）"]
+        UI["原生右侧栏控制台<br/>lib/client.js · Typert RPC"]
+        HOST["dsh-deveco-device Host<br/>25 工具 · 44 技能 · 16 命令"]
+        GUARD["生命周期守卫<br/>turn-stopping · pre-execute 写域锁"]
+        PAR["步骤内并发调度器<br/>ctx.subagents (1–8 Workers)"]
+        HW["宿主机硬件直连<br/>oh_serial · AiBurn · JLink · Keil"]
+    end
+
+    subgraph WSL["WSL2 Linux ext4 工作区（~/dsh-drvport/...）"]
+        BRIDGE["oh_wsl_exec / oh_wsl_fs<br/>Base64 零注入桥接"]
+        HM2B["hm2b Runner · 23 步状态机<br/>21 道机器门禁 · 611 原样文件"]
+        BUILD["源码拉取 · 交叉编译 · 纯度检查<br/>.drvport/evidence/*.json"]
+    end
+
+    UI <-->|Typert IPC / Stream| HOST
+    HOST --> GUARD
+    HOST --> PAR
+    PAR -->|写域强隔离| GUARD
+    HOST --> HW
+    HOST -->|透明桥接| BRIDGE
+    BRIDGE --> HM2B
+    HM2B --> BUILD
 ```
 
-### 3. 直接启动 23 步驱动迁移（`/hm2b-run`）
+---
 
-在 DSH 聊天框（或右侧栏「控制与证据」表单）直接输入原版入口命令（若目标 WSL 目录尚未安装 `.hm2b/`，会自动校验全部 611 个文件 SHA-256 并原样展开）：
+## 驱动迁移（`drvport`）快速上手
+
+> 以下流程遵循上游 [`drvport` 快速上手](https://gitcode.com/ohos-devplatform/deveco-device-cli/issues/28) 极简约定：复制即用，无需手工初始化 `.opencode` 或在 WSL 内重装 DSH。
+
+### 一、前提条件
+
+- **DeepSeek Harness**：`>= 0.3.0-rc.1`（支持 Desktop / Web / TUI）
+- **Windows 用户**：已启用 **WSL2**，目标发行版内具备 `node >= 20` 与 `git`（宿主机 COM 串口与烧录工具继续使用 Windows 本地设备）
+- **Linux / 原生 WSL 用户**：本地具备 `node >= 20` 与 `git`（自动降级为本地模式，零额外配置）
+
+### 二、安装插件
+
+- **DSH Desktop（推荐）**：打开 **DeepSeek Harness Desktop** → 左侧 **Plugins（插件）** → **Add plugin（添加插件）** → 输入本插件目录的绝对路径、`.tgz` 路径或包名 `dsh-deveco-device` 并启用。
+- **DSH Web / TUI（Linux / WSL）**：
+  ```bash
+  dsh plugin --profile web add <插件目录或.tgz路径>
+  ```
+
+### 三、确认 WSL 工作区（可选）
+
+Windows 下不配置也会自动探测默认 WSL 发行版并在 Linux ext4 目录 `~/dsh-drvport/<工作区>` 中执行（避开 `/mnt/c` 性能与软链问题）。如需绑定特定发行版或先做环境自检，在会话中输入：
+
+```text
+/hm2b-wsl status                         # 查看当前解析的 WSL 发行版与 Linux 目录
+/hm2b-wsl list                           # 列出本机可用 WSL 发行版
+/hm2b-wsl set Ubuntu-24.04 ~/work/d21x   # 持久化绑定指定发行版与 Linux ext4 目录
+/hm2b-wsl check                          # 一键检测 Node / Git / Python / SCons 与 d21x 就绪状态
+```
+
+### 四、启动驱动迁移
+
+在会话框（或右侧栏「控制与证据」表单）直接执行原版入口命令：
+
+```text
+/hm2b-run d21x <厂商原始代码链接（含驱动）> <目标 LiteOS 代码链接>
+```
+
+示例：
 
 ```text
 /hm2b-run d21x https://gitcode.com/gcw_xMTB3PXk/luban-lite-d21x https://gitcode.com/openharmony/kernel_liteos_m/tree/74db625042a6b2a75d63b6f5d7aff8e7f1e214de
 ```
 
-支持全部原版参数：`--drivers <d1,d2>`、`--reuse-baseline <run-id>`、`--allow-local-gates`、`--new`。
+常用参数（与上游完全兼容）：
+- `--drivers <d1,d2>`：限定本次迁移的驱动列表
+- `--reuse-baseline <run-id>`：复用已完成前 12 步的基线 run，直接从 `driver-port` 启动新批次
+- `--allow-local-gates`：启用本地平台门禁信任链（校验 `.mjs.sha256` 边车）
+- `--new`：允许在已有 run 的工作区开启新 run
+
+> [!TIP]
+> 首次执行 `/hm2b-run` 时，若目标目录尚未初始化，插件会自动校验并原样展开全部 611 个 `drvport` 文件（`.hm2b/`、`.drvport/`、`skills/`、`tasks/`），并自动呼出右侧栏「驱动迁移」控制台。启动后由 `drvport-architect` 主控按 `analysis → migration → validation` 23 步自动续推，每步经 `hm2b submit --step <id>` 过机器门禁，直至收尾。
+
+### 五、进度控制与结果位置
+
+| 操作 | 命令 / 入口 |
+| --- | --- |
+| 打开可视化控制台 | 会话右上角展开右侧栏选择「驱动迁移控制台」，或输入 `/hm2b-ui` |
+| 查进度（阶段 / 步骤 / 等待原因） | `/hm2b-status`（零模型调用，或查看右侧栏「23 步流水线」） |
+| 暂停 / 恢复 / 重试 / 取消 | `/hm2b-pause`、`/hm2b-resume`（失败加 `--retry`）、`/hm2b-cancel` |
+| 中断续传 | 重开会话执行 `/hm2b-resume` 或直接说「继续驱动迁移」 |
+| 步骤内并发调节与中止 | `/hm2b-parallel [status \| on \| off \| max <1-8> \| timeout <秒> \| stop [分片ID]]` |
+
+**主要产物位置（位于绑定的 WSL / 本地工作区）**：
+- 每步证据：`.drvport/evidence/<step>.json`
+- 运行状态与日志：`.hm2b/runs/<run_id>/`、`logs/hm2b/<run_id>/`
+- 取码结果（锁定 commit）：`code/`
+- 镜像与串口日志：`tmp/img/*.img`、`docs/refs/*.log`
 
 ---
 
-## 步骤内并发
+## 原生右侧栏控制台
 
-主控在当前会话已启动、正在执行的步骤中调用 `oh_drvport_parallel`。手动启动 runner 时，给 `run`、`status` 和 `submit` 传入相同的 DSH `--session-id`。没有匹配的活动步骤、宿主禁止委派或未挂载可预留子会话的本地 Provider 时，按串行方式执行。
+插件通过官方 `@deepseek-ai/dsh-client-ui-sidebar-right` 与 Typert RPC 协议注册与「文件 / 终端 / 浏览器」平级的原生标签页，支持停靠、分栏、浮窗、全屏与自动明暗主题适配：
 
-- `survey`、`osapi-scan`、`osapi-map` 推荐只读分析。仅 `driver-port`、`integrate`、`consume`、`cases` 支持 `scoped_write`。每批最多 16 个分片，驱动和写入路径不能交叉。
-- 分片通过 `oh_wsl_fs` 访问派发时绑定的工作目录，写入只允许 `write` 和 `edit`，禁止链接、受保护路径和发行版覆盖。Shell、安装、构建、硬件操作、再次派发和流水线提交由主控负责。
-- 在右侧栏「控制与证据」查看进度、阻塞原因和审计告警，可中止单个分片或整批任务。已完成的成果会保留。主控复核证据草稿并处理未完成项后再推进步骤。
+| 标签页 | 核心功能 |
+| --- | --- |
+| **23 步流水线** | `analysis` / `migration` / `validation` 三阶段进度条、23 步状态、21 道门禁通过/拒签详情、当前步骤任务卡摘要与人工等待原因 |
+| **控制与证据** | 表单式启动 `/hm2b-run`、暂停 / 恢复 / 重试 / 二次确认取消、**并发子代理实时监控与中止**、Hook 轨迹与工作区证据清单 |
+| **WSL 环境** | WSL 发行版切换、Linux 工作目录绑定、能力包一键校验/安装、Node / Git / Python / SCons / `hm2b platform check d21x` 一键自检 |
+| **串口与烧录** | Windows 宿主机 COM 串口列表（与设备管理器同源，含设备名与 `VID:PID`）、一键刷新、最近 `.img` 镜像与串口日志 |
 
-| 插件配置 | 默认值 | 说明 |
-| --- | --- | --- |
-| `enableParallelSubagents` | `true` | 允许新波次，关闭时不打断已有分片 |
-| `parallelMaxConcurrency` | `4` | 范围 1–8，实际并发取会话上限、单次请求、宿主上限和分片数的最小值 |
-| `parallelTimeoutSec` | `600` | 单个分片的默认超时秒数，范围 60–1800 |
+> 在无 GUI 的 TUI 环境下执行 `/hm2b-ui` 时，插件会自动启动带随机 Token 鉴权的本地环回仪表盘页面供浏览器查看。
+
+---
+
+## 步骤内可控并发 Subagent
+
+为解决多驱动/多模块步骤串行耗时过长的问题，同时保持 `hm2b` 23 步状态机与 21 道门禁的严格因果链，插件提供原生**步骤内分片并发**工具 `oh_drvport_parallel` 与专用角色 `oh-role-drvport-worker`：
+
+- **分片适用范围**
+  - **只读分析（`readonly`）**：推荐用于 `survey`、`osapi-scan`、`osapi-map`；
+  - **独占写域（`scoped_write`）**：仅允许用于 `driver-port`、`integrate`、`consume`、`cases`，每波次最多 16 个分片，派发前强制校验驱动不重复、写域路径两两不相交；
+  - **硬件与全局构建独占步**（`fetch` / `flash-gate` / `kernel-port` / `baseline-build` / `build` / `serial` / `burn` / `closeout` 等）：严禁并发写。
+- **代码级安全护栏（`tools/pre-execute` + 目标端路径校验）**
+  - 分片子代理仅能通过 `oh_wsl_fs`（`write`/`edit`）操作自身声明的 `write_paths`，自动拒绝符号链接/硬链接、越界路径、`.hm2b/`、`.drvport/evidence/`、`workflows/`、`.git/` 与跨发行版覆盖；
+  - 禁止分片直接执行 Shell、`git fetch`/`commit`（防 `.git/index.lock` 竞争）、全量构建（`scons`）、烧录、递归派发或 `hm2b submit`；
+  - `agent/turn-stopping` 自动续推自动跳过托管分片，汇总后插件还会做轻量反作弊扫描（如检测 `#define ... rt_*` 宏别名），统一交由主控合入共享文件并提交。
+- **容错与实时控制**
+  - 局部失败采用 **`collect_all`** 策略：健康分片继续完成并保留成果，主控只需单独处理失败/超时分片；
+  - 随时可通过命令或右侧栏「控制与证据」调整并发度或中止单个/全部分片：
 
 ```text
-/hm2b-parallel status
-/hm2b-parallel max 2
-/hm2b-parallel timeout 900
-/hm2b-parallel stop drv-uart
-/hm2b-parallel stop
+/hm2b-parallel status           # 查看当前并发配置、活跃分片与护栏拦截数
+/hm2b-parallel max 2            # 设置并发上限（1–8，自动不超过宿主 maxActiveSubagents）
+/hm2b-parallel timeout 900      # 设置单分片超时（60–1800 秒）
+/hm2b-parallel off              # 关闭并发（不中断已运行分片，后续回退串行）
+/hm2b-parallel stop drv-uart    # 中止单个分片；省略 ID 则中止整波次
 ```
-
-## 斜杠命令一览
-
-| 斜杠命令 | 用途 |
-| --- | --- |
-| `/hm2b-run <平台> <厂商源码> <目标 LiteOS 源码>` | 启动 23 步驱动迁移流水线（自动桥接 WSL、自动安装能力包、自动呼出右侧栏） |
-| `/hm2b-status` | 即时查看当前步骤、耗时与等待原因（零 LLM 调用） |
-| `/hm2b-pause` | 暂停当前 run（支持 `--wait-for-user --reason-code <code?> --note "..."`） |
-| `/hm2b-resume` | 恢复已暂停的 run（失败步骤可加 `--retry`） |
-| `/hm2b-cancel` | 经用户确认后取消当前 run 并置为终态 |
-| `/hm2b-wsl [status \| list \| set \| clear \| check]` | 查看/切换 WSL 桥接目标并执行 WSL 环境与 `d21x` 自检 |
-| `/hm2b-parallel [status \| on \| off \| max <n> \| timeout <秒> \| stop [分片ID]]` | 查看、配置和中止当前会话的分片任务 |
-| `/hm2b-ui` | 打开原生右侧栏控制台（TUI/无 GUI 模式下提供备用浏览器链接） |
-| `/chipadapt [目标]` | 启动 L0 芯片适配 / XTS Conductor DAG 编排流程 |
-| `/oh-review` / `/oh-debug` / `/oh-feedback` / `/oh-keil` / `/oh-status` | L0 代码检视、调测、双层案例沉淀、Keil MDK 转换与 DAG 台账 |
 
 ---
 
-## 25 个原生注册工具
+## 命令与工具参考
 
-- **WSL 透明桥接与驱动迁移（L1-AI-Adapter）**：`oh_wsl_exec`（终端富卡片）、`oh_wsl_fs`（Diff/读写富卡片）、`oh_wsl_env`、`oh_drvport_install`、`oh_drvport_parallel`、`route_form`
-- **构建 / 验证 / 烧录 / 调测**：`oh_compile`、`oh_verify`、`oh_set`、`oh_flash_device`、`oh_jlink_flash`、`oh_jlink_debug`、`oh_l0_logs`、`log_parser`、`scaffold`、`intake_form`
-- **Conductor 编排**：`conductor_plan`、`conductor_dispatch`、`conductor_status`、`conductor_checkpoint`
-- **案例沉淀与外围工具**：`oh_feedback`、`oh_keil`、`oh_source`、`oh_serial`、`oh_env`
+### 斜杠命令（16 个）
 
-## 开发者构建与测试
+| 分组 | 命令 | 用途 |
+| --- | --- | --- |
+| **驱动迁移（L1）** | `/hm2b-run <平台> <厂商源码> <目标源码>` | 启动 23 步驱动迁移（自动安装能力包、桥接 WSL、打开侧边栏） |
+| | `/hm2b-status` | 零模型调用查询当前步骤、耗时与等待原因 |
+| | `/hm2b-pause` / `/hm2b-resume` / `/hm2b-cancel` | 暂停、恢复（支持 `--retry`）与取消当前 run |
+| | `/hm2b-wsl [status \| list \| set \| clear \| check]` | 管理 WSL 发行版/目录绑定与执行环境自检 |
+| | `/hm2b-parallel [status \| on \| off \| max \| timeout \| stop]` | 查看、调整与中止步骤内并发子代理 |
+| | `/hm2b-ui` | 呼出原生右侧栏控制台（TUI 下提供备用浏览器链接） |
+| **芯片适配（L0）** | `/chipadapt [目标]` | 启动 L0 芯片适配与 XTS Conductor DAG 编排 |
+| | `/oh-review` / `/oh-debug` | OpenHarmony 南向代码检视 / JLink 与 UART 调测（含 `/code-review`、`/debug` 别名） |
+| | `/oh-feedback` / `/oh-keil` / `/oh-status` | 双层案例库沉淀 / Keil MDK 工程转换 / Conductor DAG 台账 |
+
+<details>
+<summary><strong>展开查看全部 25 个原生工具与 44 份内置技能/角色</strong></summary>
+
+#### 25 个原生工具
+- **WSL 桥接与驱动迁移（6）**：`oh_wsl_exec`（终端富卡片）、`oh_wsl_fs`（Diff/读写富卡片）、`oh_wsl_env`、`oh_drvport_install`、`oh_drvport_parallel`、`route_form`
+- **编译 / 验证 / 烧录 / 调测（10）**：`oh_compile`、`oh_verify`、`oh_set`、`oh_flash_device`、`oh_jlink_flash`、`oh_jlink_debug`、`oh_l0_logs`、`log_parser`、`scaffold`、`intake_form`
+- **Conductor DAG 编排（4）**：`conductor_plan`、`conductor_dispatch`、`conductor_status`、`conductor_checkpoint`
+- **外围与案例库工具（5）**：`oh_feedback`、`oh_keil`、`oh_source`、`oh_serial`、`oh_env`
+
+#### 44 份内置技能与角色
+- **L1 `drvport` 技能（28）**：`driver-migration`、`d21x-native-port`、`d21x-driver-port`、`d21x-image-build`、`d21x-image-burn`、`d21x-case-run`、`hm2b-workspace` 等全套技能
+- **L0 业务技能（7）**：`oh-deveco-device`、`oh-chipadapt-l0`、`oh-conventions-review`、`oh-keil`、`task-design-planner`、`task-intake`、`validate`
+- **专家角色技能（9）**：`oh-role-drvport-architect`、`oh-role-drvport-worker`、`oh-role-conductor`、`oh-role-code-agent`、`oh-role-code-reviewer`、`oh-role-build-fix`、`oh-role-debug-agent`、`oh-role-debug-fixer`、`oh-role-test-verifier`
+
+</details>
+
+---
+
+## 插件配置参考
+
+可在 DSH 插件设置面板或 profile 的 `cordis.patch.yml` 中按需覆盖配置项：
+
+```yaml
+- id: dsh-deveco-device
+  config:
+    wslDistro: Ubuntu-24.04
+    wslWorkdir: ~/work/d21x
+    autoOpenSidebarPanel: true
+    enableParallelSubagents: true
+    parallelMaxConcurrency: 4
+    parallelTimeoutSec: 600
+```
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enableWslBridge` | `boolean` | `true` | Windows 下自动桥接 `drvport` 23 步流水线至 WSL |
+| `wslDistro` | `string` | 自动探测 | 固定目标 WSL 发行版名称（如 `Ubuntu-24.04`） |
+| `wslWorkdir` | `string` | `~/dsh-drvport/<slug>` | 固定 WSL 内的 Linux 工作目录 |
+| `autoOpenSidebarPanel` | `boolean` | `true` | 调用 `/hm2b-run` 时自动展开右侧栏控制台 |
+| `enableParallelSubagents` | `boolean` | `true` | 允许新波次步骤内并发（关闭不打断已有分片） |
+| `parallelMaxConcurrency` | `number` | `4` | 并发上限（范围 `1–8`，自动夹紧至宿主上限） |
+| `parallelTimeoutSec` | `number` | `600` | 单个分片超时秒数（范围 `60–1800`） |
+| `casesDir` | `string` | `~/.dsh/deveco-device/cases` | `/oh-feedback` 用户案例库可写目录 |
+| `projectDir` | `string` | 当前会话目录 | 显式覆盖 OpenHarmony 工作区根目录 |
+| `enableLegacyCommandAliases` | `boolean` | `true` | 未冲突时注册 `/code-review` 与 `/debug` 别名 |
+| `keilWorkRoot` / `keilConverterUrl` | `string` | 默认内置 | 自定义 Keil MDK 转换工作目录或离线模板仓库地址 |
+
+---
+
+## 常见问题
+
+<details>
+<summary><strong>Q1：为什么本地修改或升级插件后，右侧栏没有立刻生效？</strong></summary>
+
+DSH Desktop 会在启动时加载插件的 `lib/index.js`（Host）与 `lib/client.js`（右侧栏 UI）。更新源码或重编后，**完全退出并重启一次 DSH Desktop** 即可加载最新版本。
+
+</details>
+
+<details>
+<summary><strong>Q2：WSL 中已经用 nvm / fnm / volta 安装了 Node，自检仍提示未找到？</strong></summary>
+
+`oh_wsl_exec` 与桥接脚本已内置 `nvm` / `fnm` / `volta` / `~/.local/bin` 的 `PATH` 兜底探测。若 Node 安装在自定义路径，请将其加入 WSL 对应用户的 `~/.profile` 或 `~/.bashrc`，再点击右侧栏「一键环境 & d21x 自检」。
+
+</details>
+
+<details>
+<summary><strong>Q3：为什么子代理报错 <code>DRVPORT_PROTECTED_PATH</code> 或 <code>PARALLEL_SCOPE_VIOLATION</code>？</strong></summary>
+
+这是插件的写保护守卫正常工作：
+- `.hm2b/runs/**`、`.hm2b/latest.json`、`workflows/*.yaml` 只能由 `hm2b` 运行器维护，禁止 Agent 直接改写；
+- 并发分片子代理只能修改派发时声明的 `write_paths`，如需改动顶层 `Kconfig` / 公共 `SConscript` 等共享文件，应交由主控代理在汇总阶段统一合入。
+
+</details>
+
+<details>
+<summary><strong>Q4：为什么右侧栏「串口与烧录」里的串口和设备管理器不一致？</strong></summary>
+
+面板直接读取 Windows `Win32_PnPEntity (PNPClass='Ports')` 与 `Win32_SerialPort` 元数据（被动刷新不会打开/复位开发板串口）。插拔 USB 转串口线后，点击面板右上角「刷新串口」即可立即重扫。
+
+</details>
+
+---
+
+## 目录结构与开发指南
+
+<details>
+<summary><strong>项目目录结构</strong></summary>
+
+```text
+dsh-deveco-device/
+├── assets/
+│   ├── agents/               # 9 份专家角色定义（含 drvport-architect / drvport-worker）
+│   ├── cases/                # 预置南向芯片适配只读基线案例库
+│   ├── drvport/              # 原样打包的 611 文件 pack.tar.gz + manifest.json + 28 技能
+│   ├── intake-form/          # 信息采集与路由 HTML 表单资源
+│   ├── scripts/              # Windows 工具链探测与源码同步脚本
+│   ├── skills/               # 7 份 L0 南向业务技能与契约
+│   └── icon.svg              # 插件图标
+├── src/
+│   ├── client/               # DSH Desktop 原生右侧栏面板（React + Typert RPC 客户端）
+│   ├── conductor/            # L0 Conductor DAG 调度与状态持久化引擎
+│   ├── core/                 # 插件路径解析与双层案例库检索
+│   ├── drvport/              # 能力包安装、生命周期钩子、步骤内并发调度与写域策略
+│   ├── dsh/                  # Cordis 工具/命令/技能适配器
+│   ├── native-tools/         # oh_env / oh_serial / oh_source / oh_keil 原生实现
+│   ├── panel/                # Host 侧快照聚合、Typert RPC 描述符与 TUI 兜底服务
+│   ├── tools/                # 芯片适配、编译、验证、烧录、日志与表单工具
+│   └── wsl/                  # 三级 WSL 目标解析、Base64 桥接与 WSL 工具
+├── tests/                    # 9 套自动化测试（Cordis 隔离、WSL 端到端、并发护栏与回归）
+├── cordis.patch.yml          # DSH 标准 Bundle 挂载声明（含防双挂载守卫）
+└── package.json              # DSH Manifest v1（含 exports["./client"]，零运行时依赖）
+```
+
+</details>
+
+### 本地构建与验证
 
 ```bash
 pnpm install
-pnpm run check       # typecheck + Host/Client build + vitest (含 WSL 端到端实测)
-pnpm run pack:tgz    # 生成可分发给 DSH Plugin Manager 的 .tgz 包
+pnpm run typecheck   # TypeScript 严格类型检查
+pnpm run build       # 构建 Host (lib/index.js)、Client (lib/client.js) 与 .d.ts
+pnpm run test        # 运行全量 Vitest 测试（含真实 WSL ext4 与 Cordis v4 隔离测试）
+pnpm run check       # 一键执行 typecheck + build + test
+pnpm run pack:tgz    # 生成可分发给 DSH Plugin Manager 的零依赖 .tgz 包
 ```
 
-## 开源许可
+---
 
-Apache-2.0（保留上游 Huawei Device Co., Ltd. 与 `gcw_xMTB3PXk/deveco-device-cli` 版权声明）。
+## 致谢与开源许可
+
+- 本项目基于 [Huawei Device Co., Ltd.](https://gitcode.com/ohos-devplatform/deveco-device-cli) 与 [`gcw_xMTB3PXk/deveco-device-cli`](https://gitcode.com/gcw_xMTB3PXk/deveco-device-cli)（`L1-AI-Adapter` 分支）改造适配 DeepSeek Harness 生态。
+- 采用 [Apache-2.0](./LICENSE) 开源许可证发布。
