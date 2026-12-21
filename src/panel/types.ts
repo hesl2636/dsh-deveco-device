@@ -156,7 +156,7 @@ export function isParallelControlRequest(value: unknown): value is ParallelContr
     if (key === 'enabled') return typeof v === 'boolean';
     if (typeof v !== 'number' || !Number.isInteger(v)) return false;
     if (key === 'maxConcurrency') return v >= 1 && v <= 8;
-    return key === 'timeoutSec' && v >= 60 && v <= 1800;
+    return key === 'timeoutSec' && (v === 0 || (v >= 60 && v <= Number.MAX_SAFE_INTEGER));
   });
 }
 
@@ -173,6 +173,8 @@ export type DriverLifecycleStage =
   | 'verify_static'
   | 'built'
   | 'verified'
+  | 'terminal_pass'
+  | 'skipped'
   | 'blocked';
 
 export type DriverClassId = 'C0' | 'C1' | 'C2' | 'C3' | 'other';
@@ -193,6 +195,19 @@ export interface DriverMatrixItem {
   purityPass?: boolean;
   halSeqPass?: boolean;
   boardPass?: boolean;
+  /** Cumulative seconds spent across completed parallel waves (plus active wave). */
+  durationSec?: number;
+  /** True when duration includes a pro-rated share from a multi-driver shard. */
+  durationApprox?: boolean;
+  durationByStep?: Record<string, number>;
+  /** Final-state basis from `.drvport/native-final-state.json` (e.g. `env_limited_recorded`, `t2_build_only`). */
+  statusBasis?: string;
+  /** Human-readable label for `statusBasis` (e.g. T2 仅构建与 HAL 审查). */
+  statusBasisLabel?: string;
+  /** Human-readable reason when `stage === 'skipped'` (hardware/vendor-source limitation). */
+  skipReason?: string;
+  /** Concise blocker summary when `stage === 'blocked'` or a shard reported blockers. */
+  blockerSummary?: string;
   activeShardId?: string;
   activeShardStatus?: ParallelWorkerStatus;
   activeShardPhase?: string;
@@ -209,6 +224,9 @@ export interface DriverBatchSummary {
   staticPassed: number;
   built: number;
   verified: number;
+  /** Terminal PASS without board A/B evidence (T2/C0/no-CLI bases). */
+  terminalPass: number;
+  skipped: number;
   blocked: number;
   activeWorkers: number;
 }
@@ -220,6 +238,9 @@ export interface DriverMatrixState {
   built: number;
   staticPassed: number;
   inProgress: number;
+  /** Terminal PASS without board A/B evidence (T2/C0/no-CLI bases). */
+  terminalPass: number;
+  skipped: number;
   blocked: number;
   pending: number;
   batches: DriverBatchSummary[];

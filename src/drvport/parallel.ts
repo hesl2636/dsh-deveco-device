@@ -13,7 +13,8 @@
  *     `.drvport/evidence/**`, `workflows/*.yaml`, `hm2b submit`, concurrent `git fetch`/
  *     `sparse-checkout`/`commit` (`index.lock` protection), and concurrent `scons`/`AiBurn`/flash.
  * - Bounded concurrency pool (`default 4`, tunable `1..8`, clamped to DSH `maxActiveSubagents`),
- *   per-worker timeout (`default 600s`), `collect_all` partial failure aggregation,
+ *   per-worker timeout (`default 1200s`, `0` = unlimited, no upper cap),
+ *   `collect_all` partial failure aggregation,
  *   post-wave anti-cheat audit (`#define ... rt_*` macro alias check), and live per-worker
  *   interruption & Right Sidebar Panel observability.
  */
@@ -60,9 +61,15 @@ export const MIN_CONCURRENCY = 1;
 export const MAX_CONCURRENCY = 8;
 export const DEFAULT_CONCURRENCY = 4;
 export const MIN_TIMEOUT_SEC = 60;
-export const MAX_TIMEOUT_SEC = 1800;
-export const DEFAULT_TIMEOUT_SEC = 600;
+/** Unlimited upper bound (preserved for API compatibility). `0` disables timeout altogether. */
+export const MAX_TIMEOUT_SEC = Number.MAX_SAFE_INTEGER;
+export const DEFAULT_TIMEOUT_SEC = 1200;
 export const MAX_SHARDS_PER_WAVE = 16;
+const MAX_NODE_TIMEOUT_MS = 2_000_000_000;
+
+export function formatParallelTimeout(timeoutSec: number): string {
+  return timeoutSec === 0 ? '不限时' : `${timeoutSec}s`;
+}
 
 /** Steps where concurrent writes are strictly forbidden (hardware, git fetch, or global image build). */
 export const WRITE_FORBIDDEN_STEPS = new Set([
@@ -339,8 +346,16 @@ export function clampConcurrency(value: unknown, fallback = DEFAULT_CONCURRENCY)
 }
 
 export function clampTimeoutSec(value: unknown, fallback = DEFAULT_TIMEOUT_SEC): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return fallback;
+  const n =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : NaN;
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  // Only an explicit numeric 0 disables the timeout. Fractional values in (0, 1)
+  // must NOT silently turn into "unlimited" — they fall into the >= 60s floor.
+  if (n === 0) return 0;
   return Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, Math.floor(n)));
 }
 
@@ -570,6 +585,7 @@ function buildWorkerPrompt(params: {
     '- 严禁执行 `git fetch`/`sparse-checkout`/`commit` 或全量 `scons`/硬件烧录（这些统一由主控代理汇总后串行执行）。',
     '- 严禁使用 `#define <native_sym> rt_<sym>` 宏别名假迁移。',
     '- 若需要修改共享构建文件（如顶层 `Kconfig` / 公共 `SConscript`），不要直接改写，请写入返回 JSON 的 `blockers` 交由主控代理统一合入。',
+    '- 若确认遇到硬件缺失、外设未接线或厂商原始源码固有缺陷导致无法完成，不要反复空转，请立即将 `status` 设为 `"blocked"`，在 `blockers` 中写明精确根因（文件/行号/报错或硬件缺失依据），交由主控隔离留痕。',
     '',
     '## 分片任务说明',
     shard.task,
@@ -642,6 +658,175 @@ for (const p of req.paths || []) {
 }
 process.stdout.write(JSON.stringify({ findings, incomplete }));
 `;
+
+export const TELEMETRY_SCHEMA = 'dsh.drvport.telemetry/v1';
+
+export interface PersistedWaveTelemetry {
+  waveId: string;
+  stepId: string;
+  mode: ParallelWorkerMode;
+  startedAt: string;
+  finishedAt: string;
+  workers: Array<{
+    shardId: string;
+    status: ParallelWorkerStatus;
+    drivers: string[];
+    durationSec: number;
+    blockers?: string[];
+  }>;
+}
+
+/**
+ * The single production implementation of telemetry persistence, executed with
+ * WSL/local `node -e`. Exported so regression tests exercise the real script
+ * (instead of a second TypeScript copy that could drift).
+ */
+export const PERSIST_TELEMETRY_SCRIPT = `
+const fs = require('node:fs');
+const path = require('node:path');
+const req = JSON.parse(fs.readFileSync(0, 'utf8'));
+const root = process.cwd();
+const safeRun = String(req.runId || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+if (!safeRun) process.exit(0);
+const hooksDir = path.join(root, '.hm2b', 'runs', '.hooks');
+if (!fs.existsSync(path.join(root, '.hm2b'))) process.exit(0);
+fs.mkdirSync(hooksDir, { recursive: true });
+const filePath = path.join(hooksDir, 'telemetry-' + safeRun + '.json');
+// Serialize read-modify-write across concurrent runs/processes for the same runId.
+const lockPath = filePath + '.lock';
+let lockFd = null;
+for (let i = 0; i < 80; i += 1) {
+  try {
+    lockFd = fs.openSync(lockPath, 'wx');
+    break;
+  } catch (err) {
+    if (!err || err.code !== 'EEXIST') throw err;
+    try {
+      const st = fs.statSync(lockPath);
+      if (Date.now() - st.mtimeMs > 15000) {
+        fs.unlinkSync(lockPath);
+        continue;
+      }
+    } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+}
+if (lockFd === null) {
+  console.error('telemetry lock timeout');
+  process.exit(1);
+}
+let tmp = '';
+try {
+  let existing = null;
+  try {
+    if (fs.existsSync(filePath)) existing = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {}
+  const base = existing && existing.schema === 'dsh.drvport.telemetry/v1' && existing.run_id === req.runId
+    ? {
+        schema: 'dsh.drvport.telemetry/v1',
+        run_id: req.runId,
+        updated_at: req.updatedAt,
+        waves: Array.isArray(existing.waves) ? existing.waves.slice() : [],
+        drivers: Object.assign(Object.create(null), existing.drivers || {}),
+      }
+    : {
+        schema: 'dsh.drvport.telemetry/v1',
+        run_id: req.runId,
+        updated_at: req.updatedAt,
+        waves: [],
+        drivers: Object.create(null),
+      };
+  const wave = req.wave;
+  if (wave && !base.waves.some((w) => w && w.waveId === wave.waveId)) {
+    base.waves.push(wave);
+    if (base.waves.length > 30) base.waves = base.waves.slice(-30);
+    for (const w of wave.workers || []) {
+      const drvs = [...new Set((w.drivers || []).map((d) => String(d).trim().toLowerCase()).filter(Boolean))];
+      if (!drvs.length) continue;
+      const rawDur = Number(w.durationSec);
+      const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+      const isExact = drvs.length === 1;
+      // Proportional share: sums back to the shard duration (0 stays 0, no min-1s inflation).
+      const shareSec = isExact ? dur : dur / drvs.length;
+      for (const drv of drvs) {
+        const hasPrev = Object.prototype.hasOwnProperty.call(base.drivers, drv);
+        const prev = hasPrev && base.drivers[drv] && typeof base.drivers[drv] === 'object'
+          ? base.drivers[drv]
+          : { totalSec: 0, exactSec: 0, sharedSec: 0, byStep: {}, waves: 0 };
+        const byStep = Object.assign(Object.create(null), prev.byStep || {});
+        byStep[wave.stepId] = (Number(byStep[wave.stepId]) || 0) + shareSec;
+        const next = {
+          totalSec: (Number(prev.totalSec) || 0) + shareSec,
+          exactSec: (Number(prev.exactSec) || 0) + (isExact ? shareSec : 0),
+          sharedSec: (Number(prev.sharedSec) || 0) + (isExact ? 0 : shareSec),
+          byStep,
+          waves: (Number(prev.waves) || 0) + 1,
+          lastStatus: w.status,
+        };
+        if (Array.isArray(w.blockers) && w.blockers.length > 0) {
+          next.lastBlockers = w.blockers.slice(0, 4).map((b) => String(b).slice(0, 180));
+        } else if (Array.isArray(prev.lastBlockers) && w.status !== 'completed') {
+          next.lastBlockers = prev.lastBlockers;
+        }
+        base.drivers[drv] = next;
+      }
+    }
+  }
+  tmp = filePath + '.tmp.' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(base, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+} finally {
+  if (tmp) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {}
+  }
+  try {
+    fs.closeSync(lockFd);
+  } catch {}
+  try {
+    fs.unlinkSync(lockPath);
+  } catch {}
+}
+`;
+
+async function persistWaveTelemetry(
+  target: DrvportExecutionTarget,
+  runId: string | undefined,
+  wave: WaveRecord,
+  outcomes: ParallelWorkerOutcome[],
+  finishedAt: number,
+): Promise<void> {
+  if (!runId || outcomes.every((w) => w.drivers.length === 0)) return;
+  const waveEntry: PersistedWaveTelemetry = {
+    waveId: wave.waveId,
+    stepId: wave.stepId,
+    mode: wave.mode,
+    startedAt: new Date(wave.startedAt).toISOString(),
+    finishedAt: new Date(finishedAt).toISOString(),
+    workers: outcomes.map((w) => ({
+      shardId: w.shardId,
+      status: w.status,
+      drivers: w.drivers,
+      durationSec: w.durationSec,
+      ...(w.blockers.length > 0 ? { blockers: w.blockers.slice(0, 4) } : {}),
+    })),
+  };
+  try {
+    const res = await execArgvInTarget(target, ['node', '-e', PERSIST_TELEMETRY_SCRIPT], {
+      input: JSON.stringify({ runId, updatedAt: new Date().toISOString(), wave: waveEntry }),
+      timeoutMs: 8_000,
+    });
+    if (res.exitCode !== 0 || res.timedOut) {
+      console.warn(
+        `[drvport] telemetry persist failed (exit=${res.exitCode}${res.timedOut ? ', timedOut' : ''}): ${(res.stderr || '').trim().slice(0, 200)}`,
+      );
+    }
+  } catch (err) {
+    // telemetry persistence is best-effort and must never disrupt wave results
+    console.warn(`[drvport] telemetry persist failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
 
 const DRIVER_CLASSES_PROBE_SCRIPT = `
 const fs = require('node:fs');
@@ -1036,6 +1221,8 @@ export class DrvportParallelManager {
       if (worker.abortController.signal.aborted) {
         worker.status = 'aborted';
         worker.finishedAt = Date.now();
+        // Never started: do not charge queued wait time as this shard's duration.
+        worker.startedAt = worker.finishedAt;
         worker.error = worker.cancelReason === 'user' ? '已由用户手动中止' : '父任务已取消';
         this.emitChange(parentSessionId, `worker-aborted:${worker.shardId}`);
         return;
@@ -1046,8 +1233,21 @@ export class DrvportParallelManager {
       worker.startedAt = Date.now();
       this.emitChange(parentSessionId, `worker-running:${worker.shardId}`);
 
-      const timer = setTimeout(() => cancelWorker(worker, 'timeout'), timeoutSec * 1000);
-      timer.unref?.();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (timeoutSec > 0) {
+        const scheduleTimeout = (remainingMs: number) => {
+          const chunk = Math.min(remainingMs, MAX_NODE_TIMEOUT_MS);
+          timer = setTimeout(() => {
+            if (remainingMs > MAX_NODE_TIMEOUT_MS) {
+              scheduleTimeout(remainingMs - chunk);
+            } else {
+              cancelWorker(worker, 'timeout');
+            }
+          }, chunk);
+          timer.unref?.();
+        };
+        scheduleTimeout(timeoutSec * 1000);
+      }
 
       // A local provider honors the reserved identity, even on the very first tool call.
       const childId = crypto.randomUUID() as SessionId;
@@ -1095,7 +1295,7 @@ export class DrvportParallelManager {
         worker.status = 'failed';
         worker.error = err instanceof Error ? err.message : String(err);
       } finally {
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
         await disposeWorker(worker);
         if (worker.cancelReason === 'timeout') {
           worker.status = 'timed_out';
@@ -1137,9 +1337,7 @@ export class DrvportParallelManager {
       wave.auditWarnings.push(...auditWarnings);
     }
 
-    wave.finishedAt = Date.now();
-    this.emitChange(parentSessionId, `wave-finished:${waveId}`);
-
+    const finishedAt = Date.now();
     const outcomes: ParallelWorkerOutcome[] = workers.map((w) => ({
       shardId: w.shardId,
       label: w.label,
@@ -1147,7 +1345,7 @@ export class DrvportParallelManager {
       status: w.status,
       drivers: w.drivers,
       writePaths: w.writePaths,
-      durationSec: Math.max(0, Math.round(((w.finishedAt ?? Date.now()) - w.startedAt) / 1000)),
+      durationSec: Math.max(0, Math.round(((w.finishedAt ?? finishedAt) - w.startedAt) / 1000)),
       guardDenials: w.guardDenials,
       ...(w.lastDenialReason ? { lastDenialReason: w.lastDenialReason } : {}),
       summary: w.summary || w.error || '',
@@ -1157,6 +1355,12 @@ export class DrvportParallelManager {
       warnings: w.warnings,
       ...(w.error ? { error: w.error } : {}),
     }));
+
+    // Persist per-wave and per-driver duration telemetry under `.hm2b/runs/.hooks/telemetry-<runId>.json`
+    // BEFORE emitting wave-finished so a refresh triggered by the event already sees the new durations.
+    wave.finishedAt = finishedAt;
+    await persistWaveTelemetry(target, wave.runId, wave, outcomes, finishedAt);
+    this.emitChange(parentSessionId, `wave-finished:${waveId}`);
 
     const completed = outcomes.filter((w) => w.status === 'completed').length;
     const blocked = outcomes.filter((w) => w.status === 'blocked').length;
@@ -1289,7 +1493,7 @@ export class DrvportParallelManager {
       });
       return {
         ok: true,
-        message: `并发设置已更新：${updated.enabled ? '已开启' : '已关闭'}，最大并发 ${updated.maxConcurrency}，超时 ${updated.timeoutSec}s。`,
+        message: `并发设置已更新：${updated.enabled ? '已开启' : '已关闭'}，最大并发 ${updated.maxConcurrency}，超时 ${formatParallelTimeout(updated.timeoutSec)}。`,
       };
     }
 

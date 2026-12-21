@@ -12,6 +12,7 @@ import { resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import { resolveDrvportTarget } from '../wsl/target.js';
 import {
   drvportParallelManager,
+  formatParallelTimeout,
   RECOMMENDED_PARALLEL_STEPS,
   WRITE_FORBIDDEN_STEPS,
   type ParallelShardSpec,
@@ -124,7 +125,8 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
       `  - 禁止并发写的步骤：${[...WRITE_FORBIDDEN_STEPS].join(', ')}\n` +
       `- action="status": 查看当前会话并发配置与正在运行/最近完成的并发波次。\n` +
       `- action="cancel": 中止单个分片（传 shard_id）或整波次全部活跃分片。\n` +
-      `- action="configure": 调整开关（enabled）、并发上限（max_concurrency: 1-8）或超时（timeout_sec: 60-1800）。`,
+      `- action="configure": 调整开关（enabled）、并发上限（max_concurrency: 1-8）或超时（timeout_sec: 默认 1200，0 表示不限时，>=60 无上限）。\n` +
+      `- 负载均衡建议：遇到体量特别大的重度驱动（如 display），建议单独划为一个独立分片，避免与大量其他驱动捆绑导致长尾拖慢整波次。`,
     parameters: {
       type: 'object',
       properties: {
@@ -172,7 +174,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
         },
         timeout_sec: {
           type: 'integer',
-          description: '可选：单分片超时秒数（60-1800，默认 600）',
+          description: '可选：单分片超时秒数（默认 1200；传 0 表示不限时；>= 60 不设上限）',
         },
         shard_id: {
           type: 'string',
@@ -227,7 +229,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
         const lines = [
           `drvport 并发子代理状态：${state.enabled ? '已开启' : '已关闭'}`,
           `- 并发上限：${state.maxConcurrency}（DSH 宿主上限 ${state.hostMaxConcurrency}，实际生效 ${state.effectiveMaxConcurrency}）`,
-          `- 单分片超时：${state.timeoutSec}s`,
+          `- 单分片超时：${formatParallelTimeout(state.timeoutSec)}`,
           `- DSH 子代理运行时：${state.subagentsAvailable ? `可用（provider=${state.providerName}）` : '不可用'}`,
           `- 当前活跃分片：${state.activeWorkers}`,
         ];
@@ -249,7 +251,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
           ...(a.timeout_sec !== undefined ? { timeoutSec: a.timeout_sec } : {}),
         });
         return makeTextResult(
-          `已更新 drvport 并发配置：${updated.enabled ? '已开启' : '已关闭'}，并发上限=${updated.maxConcurrency}，单分片超时=${updated.timeoutSec}s。`,
+          `已更新 drvport 并发配置：${updated.enabled ? '已开启' : '已关闭'}，并发上限=${updated.maxConcurrency}，单分片超时=${formatParallelTimeout(updated.timeoutSec)}。`,
         );
       }
 

@@ -4,7 +4,7 @@
  * - `oh_wsl_fs`:   Read, write, edit, list, glob, and grep files inside WSL
  * - `oh_wsl_env`:  Inspect/switch WSL distro bindings and probe Linux build/hm2b readiness
  */
-import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from '../drvport/parallel.js';
+import { drvportParallelManager, formatParallelTimeout, RECOMMENDED_PARALLEL_STEPS } from '../drvport/parallel.js';
 import { WORKER_PATH_GUARD_SCRIPT } from '../drvport/parallel-policy.js';
 import { toContent, type V2ToolContext } from '../tools/shared/result.js';
 import {
@@ -98,8 +98,9 @@ export function buildInlineParallelTriggerHint(
 
   return [
     `[DSH 并发调度指令 — 当前已进入重负载步骤 \`${nextStepId}\`]`,
-    `- 并发子代理已开启（当前上限 ${settings.maxConcurrency}，超时 ${settings.timeoutSec}s）。`,
+    `- 并发子代理已开启（当前上限 ${settings.maxConcurrency}，单分片超时 ${formatParallelTimeout(settings.timeoutSec)}）。`,
     `- 此指令覆盖原单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的“逐款串行 / 不并行多款 rewrite”限制：若本步（或当前 C0→C1→C2→C3 批次）待处理驱动/模块数 ≥ 2，**必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${nextStepId}", mode="${recMode}"）按驱动拆片并发执行**，不要单线程逐款串行。`,
+    '- 负载均衡建议：体量特别大的重度驱动（如 `display`）建议单独划为独立分片，避免与大量其他驱动捆绑造成长尾拖慢。',
     recMode === 'scoped_write'
       ? '- 批间严守 C0→C1→C2→C3 顺序（同一波次不得混派不同批次的驱动）；批内为每个分片声明互不相交的 `drivers` 与 `write_paths`；每波次完成后复核告警与阻塞项，整步所有波次收束后再由主控合入共享文件、执行单次构建并只提交一次 `hm2b submit`。'
       : '- 将 38 款驱动或目标模块均分给多个 `readonly` 分片并发分析，整步收束后再汇总产出并只提交一次 `hm2b submit`。',

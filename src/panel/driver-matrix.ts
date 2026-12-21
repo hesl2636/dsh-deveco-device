@@ -20,6 +20,33 @@ import type {
   PipelineStepItem,
 } from './types.js';
 
+export interface FinalStateRowProbe {
+  driver: string;
+  verdict?: string;
+  statusBasis?: string;
+  reason?: string;
+  purity?: string;
+  equivalence?: string;
+  layer?: string;
+}
+
+export interface DriverTelemetryProbe {
+  schema?: string;
+  run_id?: string;
+  drivers?: Record<
+    string,
+    {
+      totalSec?: number;
+      exactSec?: number;
+      sharedSec?: number;
+      byStep?: Record<string, number>;
+      waves?: number;
+      lastStatus?: string;
+      lastBlockers?: string[];
+    }
+  >;
+}
+
 export interface DriverProbePayload {
   masterData?: Record<string, { class?: string; verify?: string }>;
   inventory?: Array<{
@@ -36,12 +63,78 @@ export interface DriverProbePayload {
   nativeFilesByDriver?: Record<string, string[]>;
   /** Archived, schema/run/platform/step-validated facts from `.hm2b/runs/<runId>/evidence/<step>.json`. */
   stepFacts?: Record<string, Record<string, unknown>>;
+  /** Validated `.drvport/native-final-state.json` rows for SKIP / PASS终态口径. */
+  finalStates?: FinalStateRowProbe[];
+  /** Persisted per-driver duration telemetry from `.hm2b/runs/.hooks/telemetry-<runId>.json`. */
+  telemetry?: DriverTelemetryProbe | null;
 }
+
+const STATUS_BASIS_LABELS: Record<string, string> = {
+  board_ab_pass: '板上 A/B 实测通过',
+  env_limited_recorded: '硬件/环境受限已留痕',
+  t2_build_only: 'T2 仅构建与 HAL 审查',
+  c0_absorb_no_axis: 'C0 收编零改写',
+  no_cli_face: '无 CLI 测试面',
+};
+const STATUS_BASES = new Set(Object.keys(STATUS_BASIS_LABELS));
 
 export interface BuildDriverMatrixContext {
   runId?: string;
   currentStepId?: string;
   targetDrivers?: string[];
+}
+
+interface SanitizedDriverTelemetry {
+  totalSec: number;
+  sharedSec: number;
+  byStep?: Record<string, number>;
+  lastBlockers?: string[];
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Strictly validate persisted telemetry before it can influence displayed durations.
+ * Invalid entries are dropped; when the caller knows the current run, a telemetry file
+ * without an exactly matching run_id is rejected (never mix runs).
+ */
+function sanitizeTelemetryDrivers(
+  telemetry: DriverTelemetryProbe | null | undefined,
+  expectedRunId?: string,
+): Map<string, SanitizedDriverTelemetry> {
+  const out = new Map<string, SanitizedDriverTelemetry>();
+  if (!telemetry || telemetry.schema !== 'dsh.drvport.telemetry/v1') return out;
+  if (expectedRunId && telemetry.run_id !== expectedRunId) return out;
+  const raw = telemetry.drivers;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [rawName, entry] of Object.entries(raw)) {
+    const name = rawName.trim().toLowerCase();
+    if (!name || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const totalSec = finiteNonNegative(entry.totalSec);
+    if (totalSec === undefined) continue;
+    const sharedSec = finiteNonNegative(entry.sharedSec) ?? 0;
+    let byStep: Record<string, number> | undefined;
+    if (entry.byStep && typeof entry.byStep === 'object' && !Array.isArray(entry.byStep)) {
+      const clean: Record<string, number> = {};
+      for (const [step, rawSec] of Object.entries(entry.byStep)) {
+        const sec = finiteNonNegative(rawSec);
+        if (sec !== undefined) clean[step] = sec;
+      }
+      if (Object.keys(clean).length > 0) byStep = clean;
+    }
+    const lastBlockers = Array.isArray(entry.lastBlockers)
+      ? entry.lastBlockers.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 4)
+      : [];
+    out.set(name, {
+      totalSec,
+      sharedSec,
+      ...(byStep ? { byStep } : {}),
+      ...(lastBlockers.length > 0 ? { lastBlockers } : {}),
+    });
+  }
+  return out;
 }
 
 const BATCH_META: Record<DriverClassId, { order: number; label: string }> = {
@@ -60,6 +153,9 @@ const STAGE_INDEX: Record<DriverLifecycleStage, number> = {
   verify_static: 4,
   built: 5,
   verified: 6,
+  // Non-board terminal PASS: first five stages are satisfied, board segment stays unfilled.
+  terminal_pass: 5,
+  skipped: 6,
   blocked: 3,
 };
 
@@ -131,6 +227,8 @@ export function buildDriverMatrix(
   const halseqMap = probe?.halseq ?? {};
   const nativeFilesByDriver = probe?.nativeFilesByDriver ?? {};
   const stepFacts = probe?.stepFacts ?? {};
+  const finalStates = Array.isArray(probe?.finalStates) ? probe.finalStates : [];
+  const telemetryDrivers = sanitizeTelemetryDrivers(probe?.telemetry, runCtx?.runId);
 
   // Strictly count ONLY genuinely `done` steps — NEVER `skipped`!
   const stepStrictlyDone = new Set(
@@ -156,6 +254,10 @@ export function buildDriverMatrix(
       builtEvidence?: boolean;
       boardPass?: boolean;
       boardFail?: boolean;
+      finalVerdict?: 'PASS' | 'SKIP';
+      statusBasis?: string;
+      statusBasisLabel?: string;
+      skipReason?: string;
       note?: string;
     }
   >();
@@ -355,6 +457,46 @@ export function buildDriverMatrix(
     }
   }
 
+  // Merge contract-valid final-state rows only after closeout truly passed.
+  // - Batches not reached yet are SKIP + purity "pending" (or reason "批次未到…"):
+  //   they are a planned state, NOT a hardware/source-limited skip.
+  // - Only a terminal PASS whose status_basis is `board_ab_pass` (or real green-compare
+  //   board evidence) counts as "上板 PASS"; T2/C0/no-CLI PASS go to `terminal_pass`.
+  const closeoutStrictlyDone = stepStrictlyDone.has('closeout');
+  if (closeoutStrictlyDone) {
+    for (const row of finalStates) {
+      const drv = typeof row?.driver === 'string' ? row.driver.trim().toLowerCase() : '';
+      if (!drv || !driverMap.has(drv)) continue;
+      const verdict = typeof row.verdict === 'string' ? row.verdict.trim().toUpperCase() : '';
+      const basis = typeof row.statusBasis === 'string' ? row.statusBasis.trim() : '';
+      const purity = typeof row.purity === 'string' ? row.purity.trim().toUpperCase() : '';
+      const reason = typeof row.reason === 'string' ? row.reason.trim() : '';
+      if (verdict !== 'PASS' && verdict !== 'SKIP') continue;
+      if (!STATUS_BASES.has(basis)) continue;
+      if (verdict === 'PASS' && purity !== 'PASS') continue;
+      if (verdict === 'SKIP' && purity !== 'PASS' && purity !== 'PENDING') continue;
+
+      const rec = driverMap.get(drv)!;
+      if (verdict === 'SKIP') {
+        // Planned "batch not reached" rows must stay pending instead of becoming limited skips.
+        if (purity === 'PENDING' || /^\s*批次未到/.test(reason)) {
+          const plannedNote = `终态表：${reason || '批次未到（计划态）'}`;
+          rec.note = rec.note ? `${rec.note} · ${plannedNote}` : plannedNote;
+          continue;
+        }
+        if (!reason) continue; // contract: SKIP must carry a reason
+        rec.finalVerdict = 'SKIP';
+        rec.statusBasis = basis;
+        rec.statusBasisLabel = STATUS_BASIS_LABELS[basis];
+        rec.skipReason = reason;
+      } else {
+        rec.finalVerdict = 'PASS';
+        rec.statusBasis = basis;
+        rec.statusBasisLabel = STATUS_BASIS_LABELS[basis];
+      }
+    }
+  }
+
   // Scope parallel wave overlay strictly to the current runId & stepId so a past wave
   // (e.g. a failed `survey` wave) can NEVER overwrite a later step's PASS!
   const currentRunId = runCtx?.runId;
@@ -379,6 +521,9 @@ export function buildDriverMatrix(
       phaseLabel?: string;
       editedThisDriver: boolean;
       stepId: string;
+      liveElapsedShareSec: number;
+      liveElapsedApprox: boolean;
+      errorSummary?: string;
     }
   >();
 
@@ -390,20 +535,29 @@ export function buildDriverMatrix(
         const inferred = inferDriverNameFromPath(ef);
         if (inferred) editedDrivers.add(inferred);
       }
-      for (const drvRaw of w.drivers) {
-        const drv = drvRaw.trim().toLowerCase();
-        if (!drv) continue;
+      const uniqueShardsDrvs = [...new Set(w.drivers.map((d) => d.trim().toLowerCase()).filter(Boolean))];
+      const liveApprox = uniqueShardsDrvs.length > 1;
+      const liveShare =
+        w.status === 'running' && uniqueShardsDrvs.length > 0
+          ? liveApprox
+            ? w.elapsedSec / uniqueShardsDrvs.length
+            : w.elapsedSec
+          : 0;
+      for (const drv of uniqueShardsDrvs) {
         if (driverMap.size === 0 || driverMap.has(drv)) {
           ensureDriver(drv);
           const editedThisDriver =
             editedDrivers.has(drv) ||
-            (w.drivers.length === 1 && (w.editedFiles?.length ?? 0) > 0);
+            (uniqueShardsDrvs.length === 1 && (w.editedFiles?.length ?? 0) > 0);
           workerByDriver.set(drv, {
             shardId: w.shardId,
             status: w.status,
             phaseLabel: w.phaseLabel,
             editedThisDriver,
             stepId: wave.stepId,
+            liveElapsedShareSec: liveShare,
+            liveElapsedApprox: liveApprox,
+            errorSummary: w.error || (w.status === 'blocked' ? w.summary : undefined),
           });
         }
       }
@@ -416,6 +570,7 @@ export function buildDriverMatrix(
   const items: DriverMatrixItem[] = [];
   for (const rec of driverMap.values()) {
     const liveWorker = workerByDriver.get(rec.name);
+    const persistedTel = telemetryDrivers.get(rec.name);
     const hasNativeFiles = rec.nativeFiles.size > 0;
     // Static purity PASS requires real `purityPass === true` (NEVER inferred from `halSeqPass` alone!)
     const purityVerified = rec.purityPass === true && !rec.purityFail && !rec.halSeqFail;
@@ -431,10 +586,25 @@ export function buildDriverMatrix(
     );
 
     let stage: DriverLifecycleStage = 'pending';
-    if (hasHardFail) {
+    if (rec.finalVerdict === 'SKIP') {
+      stage = 'skipped';
+      // A validated terminal SKIP is authoritative, but never silently swallow conflicting evidence.
+      const conflicts: string[] = [];
+      if (rec.boardFail) conflicts.push('板上失败');
+      if (rec.purityFail) conflicts.push('纯度失败');
+      if (rec.halSeqFail) conflicts.push('HAL 序列分叉');
+      if (workerFailedForCurrentStep) conflicts.push('分片失败');
+      if (rec.boardPass) conflicts.push('板上 PASS');
+      if (conflicts.length > 0) {
+        rec.skipReason = `${rec.skipReason}（注意：当前仍有${conflicts.join('、')}证据，请核对终态豁免依据）`;
+      }
+    } else if (hasHardFail) {
       stage = 'blocked';
-    } else if (rec.boardPass) {
+    } else if (rec.boardPass || (rec.finalVerdict === 'PASS' && rec.statusBasis === 'board_ab_pass')) {
       stage = 'verified';
+    } else if (rec.finalVerdict === 'PASS') {
+      // T2 / C0 / no-CLI terminal PASS: accepted, but NOT a board A/B "上板 PASS".
+      stage = 'terminal_pass';
     } else if (rec.builtEvidence && purityVerified) {
       stage = 'built';
     } else if (purityVerified) {
@@ -451,9 +621,27 @@ export function buildDriverMatrix(
       stage = 'scan';
     }
 
+    // Aggregate persisted + live running duration
+    const persistedTotal = persistedTel?.totalSec ?? 0;
+    const liveAdd = liveWorker?.status === 'running' ? liveWorker.liveElapsedShareSec : 0;
+    const totalDurationSec = persistedTotal + liveAdd;
+    const durationApprox = Boolean(
+      (persistedTel?.sharedSec ?? 0) > 0 || (liveAdd > 0 && liveWorker?.liveElapsedApprox),
+    );
+    const durationByStep =
+      persistedTel?.byStep && Object.keys(persistedTel.byStep).length > 0
+        ? { ...persistedTel.byStep }
+        : undefined;
+
+    const blockerSummary =
+      liveWorker?.errorSummary ||
+      (Array.isArray(persistedTel?.lastBlockers) && persistedTel.lastBlockers.length > 0 && stage === 'blocked'
+        ? persistedTel.lastBlockers[0]
+        : undefined);
+
     const noteParts: string[] = [];
     if (rec.note) noteParts.push(rec.note);
-    if (rec.halSeqPass && !rec.purityPass) {
+    if (rec.halSeqPass && !rec.purityPass && stage !== 'skipped') {
       noteParts.push('HAL 序列✓（待纯度门禁）');
     } else if (rec.halSeqFail) {
       noteParts.push('HAL 序列分叉');
@@ -475,6 +663,12 @@ export function buildDriverMatrix(
       ...(rec.purityPass !== undefined ? { purityPass: rec.purityPass } : {}),
       ...(rec.halSeqPass !== undefined ? { halSeqPass: rec.halSeqPass } : {}),
       ...(rec.boardPass !== undefined ? { boardPass: rec.boardPass } : {}),
+      ...(totalDurationSec > 0 ? { durationSec: totalDurationSec, durationApprox } : {}),
+      ...(durationByStep ? { durationByStep } : {}),
+      ...(rec.statusBasis ? { statusBasis: rec.statusBasis } : {}),
+      ...(rec.statusBasisLabel ? { statusBasisLabel: rec.statusBasisLabel } : {}),
+      ...(rec.skipReason ? { skipReason: rec.skipReason } : {}),
+      ...(blockerSummary ? { blockerSummary } : {}),
       ...(liveWorker
         ? {
             activeShardId: liveWorker.shardId,
@@ -511,6 +705,8 @@ export function buildDriverMatrix(
         staticPassed: list.filter((d) => d.stage === 'verify_static').length,
         built: list.filter((d) => d.stage === 'built').length,
         verified: list.filter((d) => d.stage === 'verified').length,
+        terminalPass: list.filter((d) => d.stage === 'terminal_pass').length,
+        skipped: list.filter((d) => d.stage === 'skipped').length,
         blocked: list.filter((d) => d.stage === 'blocked').length,
         activeWorkers: list.filter((d) => d.activeShardStatus === 'running').length,
       };
@@ -526,6 +722,8 @@ export function buildDriverMatrix(
     built: items.filter((d) => d.stage === 'built').length,
     staticPassed: items.filter((d) => d.stage === 'verify_static').length,
     inProgress: items.filter((d) => d.stage === 'scan' || d.stage === 'map' || d.stage === 'rewrite').length,
+    terminalPass: items.filter((d) => d.stage === 'terminal_pass').length,
+    skipped: items.filter((d) => d.stage === 'skipped').length,
     blocked: items.filter((d) => d.stage === 'blocked').length,
     pending: items.filter((d) => d.stage === 'pending').length,
     batches,

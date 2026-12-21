@@ -25,7 +25,7 @@ export interface PluginConfig {
   enableParallelSubagents?: boolean;
   /** Default max concurrent subagents per drvport wave (1-8, default: 4). */
   parallelMaxConcurrency?: number;
-  /** Default per-worker timeout in seconds (60-1800, default: 600). */
+  /** Default per-worker timeout in seconds (default: 1200; 0 = unlimited; >= 60 with no upper cap). */
   parallelTimeoutSec?: number;
   /** Custom root directory for Keil MDK conversion workspaces. */
   keilWorkRoot?: string;
@@ -58,8 +58,8 @@ export const Config = Schema.object({
     .default(4)
     .description('Default maximum concurrent subagent workers per drvport wave (1-8, clamped to DSH maxActiveSubagents).'),
   parallelTimeoutSec: Schema.number()
-    .default(600)
-    .description('Default per-worker timeout in seconds for parallel drvport shards (60-1800, default 600).'),
+    .default(1200)
+    .description('Default per-worker timeout in seconds for parallel drvport shards (default 1200; 0 = unlimited; >= 60 with no upper cap).'),
   keilWorkRoot: Schema.string()
     .description('Custom root directory for Keil MDK conversion working copies.'),
   keilConverterUrl: Schema.string()
@@ -72,7 +72,7 @@ let activeConfig: PluginConfig = {
   autoOpenSidebarPanel: true,
   enableParallelSubagents: true,
   parallelMaxConcurrency: 4,
-  parallelTimeoutSec: 600,
+  parallelTimeoutSec: 1200,
 };
 
 export function setActiveConfig(config?: PluginConfig): void {
@@ -82,7 +82,7 @@ export function setActiveConfig(config?: PluginConfig): void {
     autoOpenSidebarPanel: true,
     enableParallelSubagents: true,
     parallelMaxConcurrency: 4,
-    parallelTimeoutSec: 600,
+    parallelTimeoutSec: 1200,
     ...(config ?? {}),
   };
 }

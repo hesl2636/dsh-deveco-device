@@ -74,6 +74,28 @@ function normalizeStepStatus(raw: unknown): PipelineStepItem['status'] {
   return 'pending';
 }
 
+/**
+ * Derive a step's gate state from explicit gate data, else from step status.
+ * A completed step has passed its gate: a terminal run's historical `last_rejection`
+ * (hm2b keeps the most recent rejected event for review) must not flip it back to fail.
+ */
+export function deriveStepGateStatus(params: {
+  status: PipelineStepItem['status'];
+  rejectedThisStep: boolean;
+  gate?: Record<string, unknown>;
+}): PipelineStepItem['gateStatus'] {
+  const { status, rejectedThisStep, gate } = params;
+  if (gate && typeof gate === 'object') {
+    if (gate.passed === true || gate.status === 'pass') return 'pass';
+    if (gate.passed === false || gate.status === 'fail') return 'fail';
+    return 'pending';
+  }
+  if (status === 'done') return 'pass';
+  if (status === 'skipped') return 'na';
+  if (status === 'failed' || rejectedThisStep) return 'fail';
+  return 'pending';
+}
+
 const SNAPSHOT_PROBE_SCRIPT = `
 const fs = require('node:fs');
 const path = require('node:path');
@@ -95,6 +117,8 @@ const out = {
     halseq: {},
     nativeFilesByDriver: {},
     stepFacts: {},
+    finalStates: [],
+    telemetry: null,
   },
 };
 
@@ -286,7 +310,7 @@ function isFreshForRun(filePath) {
 
 // 1. Read archived hm2b.evidence/v2 step envelopes from .hm2b/runs/<runId>/evidence/<step>.json
 //    Validate schema, run_id, platform, step id, and strictly require step status === done/passed/completed (never skipped).
-const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'green-compare'];
+const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'green-compare', 'closeout'];
 try {
   if (runId && out.state && Array.isArray(out.state.steps)) {
     const doneStepSet = new Set(
@@ -416,6 +440,74 @@ try {
   }
   // General bounded fallback walk up to depth 8
   walkNative(root, 0, 8);
+} catch {}
+
+// 4. Read persisted per-driver/per-wave duration telemetry (.hm2b/runs/.hooks/telemetry-<runId>.json)
+try {
+  if (runId) {
+    const safeRun = String(runId).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const telPath = path.join(root, '.hm2b', 'runs', '.hooks', 'telemetry-' + safeRun + '.json');
+    if (fs.existsSync(telPath)) {
+      const tj = JSON.parse(fs.readFileSync(telPath, 'utf8'));
+      if (
+        tj &&
+        tj.schema === 'dsh.drvport.telemetry/v1' &&
+        tj.run_id === runId &&
+        tj.drivers &&
+        typeof tj.drivers === 'object' &&
+        !Array.isArray(tj.drivers)
+      ) {
+        out.driverProbe.telemetry = tj;
+      }
+    }
+  }
+} catch {}
+
+// 5. Read the final-state table ONLY from closeout facts of a validated, completed
+//    current-run closeout step. The contract-shaped file has no run_id, so mtime
+//    "freshness" alone must never let an old/hand-edited table drive the matrix.
+try {
+  const closeoutFacts = out.driverProbe.stepFacts.closeout;
+  if (closeoutFacts && typeof closeoutFacts === 'object') {
+    const finalCandidates = [];
+    for (const k of ['final_state', 'final_state_path', 'native_final_state']) {
+      if (typeof closeoutFacts[k] === 'string' && closeoutFacts[k].trim()) {
+        const p = path.isAbsolute(closeoutFacts[k]) ? closeoutFacts[k] : path.resolve(root, closeoutFacts[k]);
+        finalCandidates.push(p);
+      }
+    }
+    if (finalCandidates.length === 0) finalCandidates.push(path.join(root, '.drvport', 'native-final-state.json'));
+    for (const fp of finalCandidates) {
+      if (!fs.existsSync(fp)) continue;
+      const fj = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      // Contract rows live under { drivers: [...] }; a top-level run_id is optional but,
+      // when present, must belong to the current run.
+      if (fj && typeof fj.run_id === 'string' && runId && fj.run_id !== runId) continue;
+      const rows = Array.isArray(fj)
+        ? fj
+        : Array.isArray(fj && fj.drivers)
+          ? fj.drivers
+          : Array.isArray(fj && fj.rows)
+            ? fj.rows
+            : Array.isArray(fj && fj.items)
+              ? fj.items
+              : [];
+      if (rows.length > 0) {
+        out.driverProbe.finalStates = rows
+          .map((r) => ({
+            driver: String((r && (r.driver || r.name || r.id)) || '').trim().toLowerCase(),
+            verdict: typeof r?.verdict === 'string' ? r.verdict.trim().toUpperCase() : undefined,
+            statusBasis: typeof r?.status_basis === 'string' ? r.status_basis.trim() : undefined,
+            reason: typeof r?.reason === 'string' ? r.reason.trim() : typeof r?.note === 'string' ? r.note.trim() : undefined,
+            purity: typeof r?.purity === 'string' ? r.purity.trim().toUpperCase() : undefined,
+            equivalence: typeof r?.equivalence === 'string' ? r.equivalence.trim() : undefined,
+            layer: typeof r?.layer === 'string' ? r.layer.trim() : undefined,
+          }))
+          .filter((r) => r.driver);
+        break;
+      }
+    }
+  }
 } catch {}
 
 process.stdout.write(JSON.stringify(out));
@@ -696,20 +788,7 @@ export async function collectDashboardSnapshot(
       const stage = inferStage(st.stage_id ?? st.stage ?? st.phase, id, idx, rawSteps.length);
       const gate = st.gate as Record<string, unknown> | undefined;
       const rejectedThisStep = lastRejection?.stepId === id;
-      const gateStatus: PipelineStepItem['gateStatus'] =
-        gate && typeof gate === 'object'
-          ? gate.passed === true || gate.status === 'pass'
-            ? 'pass'
-            : gate.passed === false || gate.status === 'fail'
-              ? 'fail'
-              : 'pending'
-          : rejectedThisStep || status === 'failed'
-            ? 'fail'
-            : status === 'done'
-              ? 'pass'
-              : status === 'skipped'
-                ? 'na'
-                : 'pending';
+      const gateStatus = deriveStepGateStatus({ status, rejectedThisStep, gate });
 
       const durationSec =
         typeof st.duration_ms === 'number'
@@ -729,7 +808,7 @@ export async function collectDashboardSnapshot(
         gateSummary:
           typeof gate?.summary === 'string'
             ? gate.summary
-            : rejectedThisStep && lastRejection?.message
+            : rejectedThisStep && gateStatus === 'fail' && lastRejection?.message
               ? lastRejection.message
               : undefined,
         note: typeof st.note === 'string' ? st.note : undefined,

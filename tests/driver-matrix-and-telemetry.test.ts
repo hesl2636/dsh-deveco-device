@@ -8,7 +8,6 @@ import { installDrvportPack } from '../src/drvport/installer.js';
 import { buildDriverMatrix } from '../src/panel/driver-matrix.js';
 import { collectDashboardSnapshot } from '../src/panel/snapshot.js';
 import {
-  DrvportParallelManager,
   drvportParallelManager,
   validateParallelPlan,
 } from '../src/drvport/parallel.js';
