@@ -4,7 +4,9 @@
  * - `oh_wsl_fs`:   Read, write, edit, list, glob, and grep files inside WSL
  * - `oh_wsl_env`:  Inspect/switch WSL distro bindings and probe Linux build/hm2b readiness
  */
-import { toContent } from '../tools/shared/result.js';
+import { drvportParallelManager } from '../drvport/parallel.js';
+import { WORKER_PATH_GUARD_SCRIPT } from '../drvport/parallel-policy.js';
+import { toContent, type V2ToolContext } from '../tools/shared/result.js';
 import {
   execArgvInTarget,
   execBashInTarget,
@@ -116,6 +118,7 @@ const os = require('node:os');
 const path = require('node:path');
 const req = JSON.parse(fs.readFileSync(0, 'utf8'));
 const root = process.cwd();
+${WORKER_PATH_GUARD_SCRIPT}
 const rawPath = req.filePath || '.';
 const relOrAbs = rawPath === '~'
   ? os.homedir()
@@ -130,6 +133,7 @@ function fail(msg) {
 }
 
 try {
+  if (req.scopedWrite) checkRelativeFile(rawPath);
   if (req.op === 'read') {
     if (!fs.existsSync(fullPath)) fail('File not found: ' + fullPath);
     const raw = fs.readFileSync(fullPath, 'utf8');
@@ -234,9 +238,32 @@ export function createWslFsTool(location: string) {
       required: ['op'],
       additionalProperties: false,
     },
-    async execute(args: WslFsArgs) {
-      const target = resolveDrvportTarget(location, { distroOverride: args.distro });
-      const filePath = args.file_path ?? args.path ?? '.';
+    async execute(args: WslFsArgs, context?: V2ToolContext) {
+      const access = drvportParallelManager.workerFileAccess(context?.sessionID, args);
+      const target = access?.target ?? resolveDrvportTarget(location, { distroOverride: args.distro });
+      const filePath = access?.relativePath ?? args.file_path ?? args.path ?? '.';
+
+      // No shell interpolation for worker searches, including on native Windows (cmd.exe).
+      if (access && (args.op === 'glob' || args.op === 'grep')) {
+        const glob = args.op === 'glob';
+        const pattern = args.pattern?.trim() || (glob ? '*' : '');
+        if (!pattern) return toContent({ output: '请提供要搜索的 pattern。' });
+        const argv = glob
+          ? ['rg', '--files', '--max-depth', '6', '-g', pattern, '--', filePath]
+          : ['rg', '-n', '--no-heading', '--max-count', '200', '--', pattern, filePath];
+        const opts = { timeoutMs: 20_000, signal: context?.signal };
+        let res = await execArgvInTarget(target, argv, opts);
+        if (res.exitCode === 127 && target.mode === 'wsl') {
+          const base = filePath.startsWith('/') ? filePath : `./${filePath}`;
+          res = await execArgvInTarget(target, glob
+            ? ['find', base, '-maxdepth', '6', '-name', pattern]
+            : ['grep', '-rnE', '--', pattern, base], opts);
+        }
+        return toContent({
+          output: res.stdout.trim().split(/\r?\n/).slice(0, 200).join('\n') || res.stderr.trim() || '(无匹配结果)',
+          metadata: { action: 'oh_wsl_fs', op: args.op, exitCode: res.exitCode },
+        });
+      }
 
       if (args.op === 'glob') {
         const pat = args.pattern?.trim() || '*';
@@ -273,6 +300,7 @@ export function createWslFsTool(location: string) {
       const payload = JSON.stringify({
         op: args.op,
         filePath,
+        scopedWrite: Boolean(access?.relativePath),
         content: args.content,
         oldString: args.old_string,
         newString: args.new_string,
@@ -282,7 +310,8 @@ export function createWslFsTool(location: string) {
       });
 
       const res = await execArgvInTarget(target, ['node', '-e', WSL_FS_HELPER_SCRIPT], {
-        ensureDir: true,
+        ensureDir: !access,
+        signal: context?.signal,
         input: payload,
         timeoutMs: 20_000,
       });

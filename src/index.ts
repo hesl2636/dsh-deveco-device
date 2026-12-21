@@ -9,6 +9,7 @@ import { registerAllTools } from './dsh/register-tools.js';
 import { registerAllCommands } from './dsh/register-commands.js';
 import { registerAllSkills } from './dsh/register-skills.js';
 import { registerDrvportHooks } from './drvport/hooks.js';
+import { drvportParallelManager } from './drvport/parallel.js';
 import { registerDevecoPanelHost } from './panel/service.js';
 
 export const name = 'dsh-deveco-device';
@@ -61,7 +62,8 @@ export function apply(ctx: Context, config?: PluginConfig): void {
   const disposeHooks = registerDrvportHooks(ctx);
   const anyCtx = ctx as unknown as { effect?: (cb: () => () => void) => void };
   if (typeof anyCtx.effect === 'function') {
-    anyCtx.effect(() => () => {
+    anyCtx.effect(() => async () => {
+      await drvportParallelManager.reset();
       disposeHooks();
       panelHost.dispose();
     });
@@ -104,6 +106,13 @@ export {
   probeWslEnvironment,
   type WslEnvironmentReport,
 } from './wsl/bridge.js';
+export {
+  drvportParallelManager,
+  DrvportParallelManager,
+  validateParallelPlan,
+  RECOMMENDED_PARALLEL_STEPS,
+  WRITE_FORBIDDEN_STEPS,
+} from './drvport/parallel.js';
 export {
   DevecoPanelService,
   registerDevecoPanelHost,

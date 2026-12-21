@@ -49,6 +49,96 @@ export interface BurnArtifactSummary {
   mtimeIso?: string;
 }
 
+export type ParallelWorkerMode = 'readonly' | 'scoped_write';
+
+export type ParallelWorkerStatus = 'queued' | 'running' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'timed_out';
+
+export interface ParallelWorkerSnapshot {
+  shardId: string;
+  label: string;
+  childSessionId?: string;
+  status: ParallelWorkerStatus;
+  drivers: string[];
+  writePaths: string[];
+  elapsedSec: number;
+  guardDenials: number;
+  lastDenialReason?: string;
+  summary?: string;
+  error?: string;
+  warnings?: string[];
+}
+
+export interface ParallelWaveSnapshot {
+  waveId: string;
+  stepId: string;
+  mode: ParallelWorkerMode;
+  concurrency: number;
+  startedAt: string;
+  finishedAt?: string;
+  active: boolean;
+  total: number;
+  running: number;
+  completed: number;
+  blocked: number;
+  failed: number;
+  aborted: number;
+  totalGuardDenials: number;
+  auditWarnings: string[];
+  workers: ParallelWorkerSnapshot[];
+}
+
+export interface ParallelPanelState {
+  enabled: boolean;
+  maxConcurrency: number;
+  effectiveMaxConcurrency: number;
+  hostMaxConcurrency: number;
+  timeoutSec: number;
+  subagentsAvailable: boolean;
+  providerName?: string;
+  activeWorkers: number;
+  activeWave?: ParallelWaveSnapshot;
+  recentWaves: ParallelWaveSnapshot[];
+}
+
+export type ParallelControlRequest =
+  | {
+      kind: 'set-config';
+      enabled?: boolean;
+      maxConcurrency?: number;
+      timeoutSec?: number;
+    }
+  | {
+      kind: 'cancel-worker';
+      shardId: string;
+    }
+  | {
+      kind: 'cancel-wave';
+    };
+
+export function isParallelControlRequest(value: unknown): value is ParallelControlRequest {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const req = value as Record<string, unknown>;
+  const keys = Object.keys(req);
+  if (req.kind === 'cancel-wave') return keys.length === 1;
+  if (req.kind === 'cancel-worker') {
+    return keys.length === 2 && typeof req.shardId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(req.shardId);
+  }
+  if (req.kind !== 'set-config' || keys.length < 2) return false;
+  return keys.every(key => {
+    const v = req[key];
+    if (key === 'kind') return true;
+    if (key === 'enabled') return typeof v === 'boolean';
+    if (typeof v !== 'number' || !Number.isInteger(v)) return false;
+    if (key === 'maxConcurrency') return v >= 1 && v <= 8;
+    return key === 'timeoutSec' && v >= 60 && v <= 1800;
+  });
+}
+
+export interface ParallelControlResponse {
+  ok: boolean;
+  message: string;
+}
+
 export interface DashboardSnapshot {
   generatedAt: string;
   sessionId: string;
@@ -123,6 +213,7 @@ export interface DashboardSnapshot {
     recentLogs: BurnArtifactSummary[];
     error?: string;
   };
+  parallel?: ParallelPanelState;
 }
 
 export type PanelActionRequest =

@@ -9,7 +9,14 @@
  */
 import * as React from 'react';
 import { DEVECO_TYPERT_REMOTE_CONTRIBUTION } from '../panel/typert-schema.js';
-import type { DashboardSnapshot, PanelActionRequest, PanelActionResponse, PanelWatchFrame } from '../panel/types.js';
+import type {
+  DashboardSnapshot,
+  PanelActionRequest,
+  PanelActionResponse,
+  PanelWatchFrame,
+  ParallelControlRequest,
+  ParallelControlResponse,
+} from '../panel/types.js';
 import { createDrvportPanelComponent, type PanelClientApi } from './panel-ui.js';
 
 export const TAB_ID = 'dsh-deveco-device';
@@ -46,6 +53,10 @@ interface RemoteDevecoPanel {
     sessionId: string,
     action: PanelActionRequest,
   ): Promise<RemoteResultEnvelope<PanelActionResponse> | PanelActionResponse>;
+  controlParallel(
+    sessionId: string,
+    request: ParallelControlRequest,
+  ): Promise<RemoteResultEnvelope<ParallelControlResponse> | ParallelControlResponse>;
   watch(sessionId: string, signal: AbortSignal): AsyncIterable<PanelWatchFrame>;
 }
 
@@ -217,6 +228,8 @@ export function apply(ctx: any): void {
       unwrapRemoteResult(await (await waitForNamespace()).installPack(sessionId, force)),
     dispatchAction: async (sessionId, action) =>
       unwrapRemoteResult(await (await waitForNamespace()).dispatchAction(sessionId, action)),
+    controlParallel: async (sessionId, request) =>
+      unwrapRemoteResult(await (await waitForNamespace()).controlParallel(sessionId, request)),
     getFallbackSessionId: () => {
       try {
         const mounted = ctx?.sidebarRight?.mounted?.getSnapshot?.();

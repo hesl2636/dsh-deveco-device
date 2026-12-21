@@ -15,6 +15,10 @@ import type { CommandResult, CommandRuntime } from '@deepseek-ai/dsh-commands';
 import { getActiveConfig } from '../config.js';
 import { resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import {
+  drvportParallelManager,
+  RECOMMENDED_PARALLEL_STEPS,
+} from './parallel.js';
+import {
   installDrvportPackInTarget,
   isDrvportInstalledInTarget,
   probeWslEnvironment,
@@ -72,6 +76,7 @@ export const DRVPORT_COMMAND_NAMES = [
   'hm2b-cancel',
   'hm2b-wsl',
   'hm2b-ui',
+  'hm2b-parallel',
 ] as const;
 
 export interface RegisterDrvportCommandsOptions {
@@ -169,10 +174,12 @@ export function registerDrvportCommands(
           '',
           '执行要求（严格遵守原工作流契约，不得跳过或改写步骤）：',
           '1. 将三个源码参数原样作为 `node .hm2b/bin/hm2b.js run --input` 的一个实参。把 `--reuse-baseline`、`--drivers`、`--new`、`--allow-local-gates` 及其值作为独立的 runner 实参，禁止将用户参数当作 shell 源码解释。',
+          agent?.id ? `创建 run 时须把当前主控会话 ID 作为独立实参传入 \`--session-id ${JSON.stringify(String(agent.id))}\`，后续 status、submit 也使用同一会话。` : '',
           '2. 只传 `--reuse-baseline` 时省略 `--input`，从基线继承输入；显式传入三项时，平台、厂商源码和目标源码须与基线一致。基线必须已完成前 12 步，新批从 `driver-port` 开始。',
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',
           '5. 启动成功后，由 DSH drvport 自动续推钩子接管步骤推进：每步严格按 runner 下发的任务书执行，完成后执行 `node .hm2b/bin/hm2b.js submit --step <id>`，直至 validation 阶段收尾。',
+          '6. 若当前步骤属于重负载多对象步骤（如 `survey` / `osapi-scan` / `osapi-map` / `driver-port` / `consume` / `cases`）且会话未关闭并发模式，可调用工具 `oh_drvport_parallel` 按驱动/模块切分互不重叠分片并发执行（插件自动实施写域隔离、防 `index.lock`/`scons` 互踩与反作弊检查），最终仍由主控代理统一合入并执行 `hm2b submit`。',
         ]
           .filter(Boolean)
           .join('\n'),
@@ -420,6 +427,100 @@ export function registerDrvportCommands(
       if (info?.fallbackUrl) {
         lines.push(`如当前运行在 TUI / 无 GUI 模式，可在浏览器打开备用控制台：${info.fallbackUrl}`);
       }
+      return { kind: 'success', text: lines.join('\n') };
+    },
+  });
+
+  // 8. /hm2b-parallel — Inspect/configure/stop controllable intra-step parallel subagents
+  safeRegister({
+    name: 'hm2b-parallel',
+    description: '查看、配置或中止 drvport 步骤内并发子代理（status | on | off | max <1-8> | timeout <秒> | stop [shard]）',
+    input: { hint: '[status | on | off | max <1-8> | timeout <60-1800> | stop [shard_id]]' },
+    async handler({ agent, rawInput }) {
+      const sessionId = agent?.id ? String(agent.id) : '';
+      const tokens = rawInput.trim().split(/\s+/).filter(Boolean);
+      const sub = (tokens[0] ?? 'status').toLowerCase();
+
+      if (sub === 'on' || sub === 'enable') {
+        const updated = drvportParallelManager.updateSettings(sessionId, { enabled: true });
+        return {
+          kind: 'success',
+          text: `已开启 drvport 步骤内并发子代理（当前最大并发：${updated.maxConcurrency}，单分片超时：${updated.timeoutSec}s）。`,
+        };
+      }
+
+      if (sub === 'off' || sub === 'disable') {
+        const updated = drvportParallelManager.updateSettings(sessionId, { enabled: false });
+        return {
+          kind: 'success',
+          text: `已关闭 drvport 步骤内并发子代理（后续步骤将纯串行执行；当前保留参数 max=${updated.maxConcurrency}）。`,
+        };
+      }
+
+      if (sub === 'max' || sub === 'concurrency') {
+        const n = Number(tokens[1]);
+        if (!Number.isInteger(n) || n < 1 || n > 8) {
+          return { kind: 'error', text: '用法：`/hm2b-parallel max <1-8>`（整数，范围 1 到 8）。' };
+        }
+        const updated = drvportParallelManager.updateSettings(sessionId, { maxConcurrency: n });
+        return {
+          kind: 'success',
+          text: `已设置 drvport 并发上限为 **${updated.maxConcurrency}**（实际运行时会自动不超过 DSH 宿主 maxActiveSubagents）。`,
+        };
+      }
+
+      if (sub === 'timeout') {
+        const sec = Number(tokens[1]);
+        if (!Number.isInteger(sec) || sec < 60 || sec > 1800) {
+          return { kind: 'error', text: '用法：`/hm2b-parallel timeout <60-1800>`（单分片超时秒数，范围 60 到 1800）。' };
+        }
+        const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec });
+        return {
+          kind: 'success',
+          text: `已设置 drvport 并发单分片超时为 **${updated.timeoutSec}s**。`,
+        };
+      }
+
+      if (sub === 'stop' || sub === 'cancel') {
+        const shardId = tokens[1]?.trim() || undefined;
+        const res = await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId, shardId);
+        return { kind: res.ok ? 'success' : 'error', text: res.message };
+      }
+
+      // default: status
+      const state = drvportParallelManager.getPanelState(ctx, sessionId);
+      const recSteps = Object.entries(RECOMMENDED_PARALLEL_STEPS)
+        .map(([k, m]) => `\`${k}\`(${m})`)
+        .join('、');
+      const lines = [
+        `drvport 步骤内并发子代理：**${state.enabled ? '已开启' : '已关闭'}**`,
+        `- 并发上限：\`${state.maxConcurrency}\`（DSH 宿主上限 \`${state.hostMaxConcurrency}\`，实际生效 \`${state.effectiveMaxConcurrency}\`）`,
+        `- 单分片超时：\`${state.timeoutSec}s\` | 局部失败策略：\`collect_all\``,
+        `- DSH 子代理运行时：${state.subagentsAvailable ? `就绪（provider: \`${state.providerName}\`）` : '未检测到活跃 provider'}`,
+        `- 推荐并发步骤：${recSteps}`,
+      ];
+      if (state.activeWave) {
+        const w = state.activeWave;
+        lines.push(
+          '',
+          `当前活跃波次 \`${w.waveId}\`（step=\`${w.stepId}\`, mode=\`${w.mode}\`, 进度 ${w.completed}/${w.total}，运行中 ${w.running}，护栏拦截 ${w.totalGuardDenials} 次）：`,
+        );
+        for (const item of w.workers) {
+          lines.push(
+            `- \`${item.shardId}\` [${item.status}] ${item.elapsedSec}s${item.drivers.length ? ` | 驱动: ${item.drivers.join(',')}` : ''}${item.writePaths.length ? ` | 写域: ${item.writePaths.join(',')}` : ''}${item.guardDenials ? ` | 拦截: ${item.guardDenials}` : ''}`,
+          );
+        }
+      } else if (state.recentWaves.length > 0) {
+        const last = state.recentWaves[0];
+        lines.push(
+          '',
+          `最近波次 \`${last.waveId}\`（step=\`${last.stepId}\`, ${last.completed}/${last.total} 完成, 阻塞 ${last.blocked}, 失败 ${last.failed}, 护栏拦截 ${last.totalGuardDenials} 次）。`,
+        );
+      }
+      lines.push(
+        '',
+        '常用子命令：`/hm2b-parallel on` | `/hm2b-parallel off` | `/hm2b-parallel max <1-8>` | `/hm2b-parallel stop [shard_id]`',
+      );
       return { kind: 'success', text: lines.join('\n') };
     },
   });

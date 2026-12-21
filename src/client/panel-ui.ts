@@ -9,6 +9,9 @@ import type {
   DashboardSnapshot,
   PanelActionRequest,
   PanelActionResponse,
+  ParallelControlRequest,
+  ParallelControlResponse,
+  ParallelWorkerStatus,
   PipelineStepItem,
 } from '../panel/types.js';
 
@@ -22,6 +25,7 @@ export interface PanelClientApi {
   runEnvCheck(sessionId: string, platform?: string): Promise<unknown>;
   installPack(sessionId: string, force?: boolean): Promise<{ ok: boolean; message?: string; files?: number }>;
   dispatchAction(sessionId: string, action: PanelActionRequest): Promise<PanelActionResponse>;
+  controlParallel?: (sessionId: string, request: ParallelControlRequest) => Promise<ParallelControlResponse>;
   getFallbackSessionId?: () => string;
   subscribeRefresh(sessionId: string, onRefresh: () => void): () => void;
 }
@@ -290,13 +294,15 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
     }, [sessionId]);
 
     const isVisible = (tabInfo as { tab?: { visible?: boolean } } | undefined)?.tab?.visible !== false;
+    const hasActiveParallel = (snapshot?.parallel?.activeWorkers ?? 0) > 0;
 
     React.useEffect(() => {
       if (!isVisible) return;
       void loadSnapshot();
+      const pollMs = hasActiveParallel ? 3_000 : 30_000;
       const timer = setInterval(() => {
         void loadSnapshot({ silent: true });
-      }, 30_000);
+      }, pollMs);
       const unsub = api.subscribeRefresh(sessionId, () => {
         void loadSnapshot({ forceRefresh: true, silent: true });
       });
@@ -305,7 +311,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         clearInterval(timer);
         unsub();
       };
-    }, [sessionId, isVisible, loadSnapshot]);
+    }, [sessionId, isVisible, hasActiveParallel, loadSnapshot]);
 
     React.useEffect(() => {
       const bind = tabInfo?.tab?.actions?.bindCommands;
@@ -323,6 +329,24 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         setNotice({ ok: res.ok, text: res.message });
         setConfirmCancel(false);
         await loadSnapshot();
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      } finally {
+        setBusy(null);
+      }
+    };
+
+    const runParallelControl = async (label: string, request: ParallelControlRequest) => {
+      if (typeof api.controlParallel !== 'function') {
+        setNotice({ ok: false, text: '当前客户端版本未连接并发控制接口，请重启 DSH Desktop。' });
+        return;
+      }
+      setBusy(label);
+      setNotice(null);
+      try {
+        const res = await api.controlParallel(sessionId, request);
+        setNotice({ ok: res.ok, text: res.message });
+        await loadSnapshot({ silent: true });
       } catch (err) {
         setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
       } finally {
@@ -770,6 +794,219 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
           ),
         ),
 
+        // Parallel subagent live monitor & controls
+        (() => {
+          const p = snapshot?.parallel;
+          const wave = p?.activeWave ?? p?.recentWaves?.[0];
+          const workerTone = (st: ParallelWorkerStatus): 'ok' | 'warn' | 'err' | 'info' | 'muted' => {
+            if (st === 'completed') return 'ok';
+            if (st === 'running') return 'info';
+            if (st === 'blocked' || st === 'timed_out' || st === 'aborted') return 'warn';
+            if (st === 'failed') return 'err';
+            return 'muted';
+          };
+          const workerLabel = (st: ParallelWorkerStatus): string => {
+            if (st === 'running') return '运行中';
+            if (st === 'completed') return '已完成';
+            if (st === 'blocked') return '阻塞';
+            if (st === 'failed') return '失败';
+            if (st === 'timed_out') return '超时';
+            if (st === 'aborted') return '已中止';
+            return '排队中';
+          };
+
+          return h(
+            'div',
+            { style: styles.card },
+            h(
+              'div',
+              { style: styles.cardTitle },
+              h('span', null, '并发子代理监控（步骤内分片）'),
+              h(
+                'span',
+                { style: styles.badge(p?.activeWorkers ? 'info' : p?.enabled !== false ? 'ok' : 'muted') },
+                p?.activeWorkers
+                  ? `运行中 ${p.activeWorkers}/${p.effectiveMaxConcurrency}`
+                  : p?.enabled !== false
+                    ? `就绪 · 上限 ${p?.effectiveMaxConcurrency ?? 4}`
+                    : '已关闭',
+              ),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: styles.btn(p?.enabled !== false ? 'primary' : 'secondary'),
+                  disabled: busy !== null,
+                  onClick: () =>
+                    void runParallelControl('parallel-toggle', {
+                      kind: 'set-config',
+                      enabled: p?.enabled === false,
+                    }),
+                },
+                p?.enabled !== false ? '已开启（点击关闭）' : '已关闭（点击开启）',
+              ),
+              h(
+                'label',
+                { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px' } },
+                h('span', { style: styles.muted }, '并发上限'),
+                h(
+                  'select',
+                  {
+                    style: { ...styles.input, width: '58px', padding: '3px 6px' },
+                    value: String(p?.maxConcurrency ?? 4),
+                    disabled: busy !== null,
+                    onChange: (e: any) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      if (Number.isFinite(n)) {
+                        void runParallelControl('parallel-max', { kind: 'set-config', maxConcurrency: n });
+                      }
+                    },
+                  },
+                  ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('option', { key: n, value: String(n) }, String(n))),
+                ),
+              ),
+              p?.activeWave
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: styles.btn('danger'),
+                      disabled: busy !== null,
+                      onClick: () => void runParallelControl('parallel-cancel-wave', { kind: 'cancel-wave' }),
+                    },
+                    '全部中止',
+                  )
+                : null,
+            ),
+            p
+              ? h(
+                  'div',
+                  { style: styles.muted },
+                  `Provider: ${p.subagentsAvailable ? p.providerName : '未挂载'} · 宿主上限 ${p.hostMaxConcurrency} · 超时 ${p.timeoutSec}s · 策略 collect_all`,
+                )
+              : null,
+            !wave
+              ? h(
+                  'div',
+                  { style: styles.muted },
+                  '暂无并发波次记录。进入 survey / osapi-scan / osapi-map / driver-port / consume / cases 等步骤时主控可调用 oh_drvport_parallel 并行加速。',
+                )
+              : h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+                  h(
+                    'div',
+                    {
+                      style: {
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '4px',
+                        fontSize: '11.5px',
+                      },
+                    },
+                    h(
+                      'span',
+                      { style: styles.mono },
+                      `${wave.active ? '进行中' : '最近波次'} · step=${wave.stepId} · ${wave.mode}`,
+                    ),
+                    h(
+                      'span',
+                      { style: styles.muted },
+                      `完成 ${wave.completed}/${wave.total}${wave.blocked ? ` · 阻塞 ${wave.blocked}` : ''}${wave.failed ? ` · 失败 ${wave.failed}` : ''}${wave.aborted ? ` · 中止 ${wave.aborted}` : ''}${wave.totalGuardDenials ? ` · 护栏拦截 ${wave.totalGuardDenials}` : ''}`,
+                    ),
+                  ),
+                  ...wave.auditWarnings.map((warn, idx) =>
+                    h(
+                      'div',
+                      {
+                        key: `audit-${idx}`,
+                        style: {
+                          padding: '4px 6px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          backgroundColor: 'rgba(245,158,11,0.14)',
+                          color: '#d97706',
+                        },
+                      },
+                      `⚠ ${warn}`,
+                    ),
+                  ),
+                  ...wave.workers.map((w) =>
+                    h(
+                      'div',
+                      {
+                        key: w.shardId,
+                        style: {
+                          padding: '6px 8px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--dsh-color-border, rgba(128,128,128,0.2))',
+                          backgroundColor: 'rgba(128,128,128,0.05)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '3px',
+                        },
+                      },
+                      h(
+                        'div',
+                        { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+                        h(
+                          'div',
+                          { style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' } },
+                          h('span', { style: { ...styles.mono, fontWeight: 600 } }, w.shardId),
+                          h('span', { style: styles.badge(workerTone(w.status)) }, workerLabel(w.status)),
+                          h('span', { style: styles.muted }, `${w.elapsedSec}s`),
+                          w.guardDenials > 0
+                            ? h('span', { style: styles.badge('warn') }, `拦截 ${w.guardDenials}`)
+                            : null,
+                        ),
+                        w.status === 'running' || w.status === 'queued'
+                          ? h(
+                              'button',
+                              {
+                                type: 'button',
+                                style: { ...styles.btn('danger'), padding: '2px 7px', fontSize: '11px' },
+                                disabled: busy !== null,
+                                onClick: () =>
+                                  void runParallelControl(`cancel-${w.shardId}`, {
+                                    kind: 'cancel-worker',
+                                    shardId: w.shardId,
+                                  }),
+                              },
+                              '中止',
+                            )
+                          : null,
+                      ),
+                      w.drivers.length > 0
+                        ? h('div', { style: styles.muted }, `驱动：${w.drivers.join(', ')}`)
+                        : null,
+                      w.writePaths.length > 0
+                        ? h('div', { style: { ...styles.muted, ...styles.mono } }, `写域：${w.writePaths.join(', ')}`)
+                        : null,
+                      w.summary || w.error
+                        ? h(
+                            'div',
+                            { style: { fontSize: '11px', color: w.error && !w.summary ? '#ef4444' : 'inherit' } },
+                            w.summary || w.error,
+                          )
+                        : null,
+                      ...(w.warnings ?? []).map((warning, i) =>
+                        h('div', { key: i, style: { fontSize: '11px', color: '#d97706' } }, warning),
+                      ),
+                      w.lastDenialReason
+                        ? h('div', { style: { fontSize: '11px', color: '#d97706' } }, `最近拦截：${w.lastDenialReason}`)
+                        : null,
+                    ),
+                  ),
+                ),
+          );
+        })(),
+
         // Hook traces
         h(
           'div',
@@ -1062,6 +1299,13 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
             { style: styles.titleGroup },
             h('span', { style: styles.title }, 'DevEco 驱动迁移'),
             h('span', { style: styles.badge(snapshot?.target.mode === 'wsl' ? 'info' : 'ok') }, targetLabel),
+            snapshot?.parallel && snapshot.parallel.activeWorkers > 0
+              ? h(
+                  'span',
+                  { style: styles.badge('info') },
+                  `并行 ${snapshot.parallel.activeWorkers}/${snapshot.parallel.effectiveMaxConcurrency}`,
+                )
+              : null,
           ),
           h(
             'button',
@@ -1105,7 +1349,12 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         ...(
           [
             ['pipeline', '23 步流水线'],
-            ['control', '控制与证据'],
+            [
+              'control',
+              snapshot?.parallel && snapshot.parallel.activeWorkers > 0
+                ? `控制与证据 (${snapshot.parallel.activeWorkers})`
+                : '控制与证据',
+            ],
             ['wsl', 'WSL 环境'],
             ['serial', '串口与烧录'],
           ] as const

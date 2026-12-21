@@ -54,6 +54,28 @@
 
 ---
 
+## 步骤内并发
+
+主控在当前会话已启动、正在执行的步骤中调用 `oh_drvport_parallel`。手动启动 runner 时，给 `run`、`status` 和 `submit` 传入相同的 DSH `--session-id`。没有匹配的活动步骤、宿主禁止委派或未挂载可预留子会话的本地 Provider 时，按串行方式执行。
+
+- `survey`、`osapi-scan`、`osapi-map` 推荐只读分析。仅 `driver-port`、`integrate`、`consume`、`cases` 支持 `scoped_write`。每批最多 16 个分片，驱动和写入路径不能交叉。
+- 分片通过 `oh_wsl_fs` 访问派发时绑定的工作目录，写入只允许 `write` 和 `edit`，禁止链接、受保护路径和发行版覆盖。Shell、安装、构建、硬件操作、再次派发和流水线提交由主控负责。
+- 在右侧栏「控制与证据」查看进度、阻塞原因和审计告警，可中止单个分片或整批任务。已完成的成果会保留。主控复核证据草稿并处理未完成项后再推进步骤。
+
+| 插件配置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enableParallelSubagents` | `true` | 允许新波次，关闭时不打断已有分片 |
+| `parallelMaxConcurrency` | `4` | 范围 1–8，实际并发取会话上限、单次请求、宿主上限和分片数的最小值 |
+| `parallelTimeoutSec` | `600` | 单个分片的默认超时秒数，范围 60–1800 |
+
+```text
+/hm2b-parallel status
+/hm2b-parallel max 2
+/hm2b-parallel timeout 900
+/hm2b-parallel stop drv-uart
+/hm2b-parallel stop
+```
+
 ## 斜杠命令一览
 
 | 斜杠命令 | 用途 |
@@ -64,15 +86,16 @@
 | `/hm2b-resume` | 恢复已暂停的 run（失败步骤可加 `--retry`） |
 | `/hm2b-cancel` | 经用户确认后取消当前 run 并置为终态 |
 | `/hm2b-wsl [status \| list \| set \| clear \| check]` | 查看/切换 WSL 桥接目标并执行 WSL 环境与 `d21x` 自检 |
+| `/hm2b-parallel [status \| on \| off \| max <n> \| timeout <秒> \| stop [分片ID]]` | 查看、配置和中止当前会话的分片任务 |
 | `/hm2b-ui` | 打开原生右侧栏控制台（TUI/无 GUI 模式下提供备用浏览器链接） |
 | `/chipadapt [目标]` | 启动 L0 芯片适配 / XTS Conductor DAG 编排流程 |
 | `/oh-review` / `/oh-debug` / `/oh-feedback` / `/oh-keil` / `/oh-status` | L0 代码检视、调测、双层案例沉淀、Keil MDK 转换与 DAG 台账 |
 
 ---
 
-## 24 个原生注册工具
+## 25 个原生注册工具
 
-- **WSL 透明桥接与驱动迁移（L1-AI-Adapter）**：`oh_wsl_exec`（终端富卡片）、`oh_wsl_fs`（Diff/读写富卡片）、`oh_wsl_env`、`oh_drvport_install`、`route_form`
+- **WSL 透明桥接与驱动迁移（L1-AI-Adapter）**：`oh_wsl_exec`（终端富卡片）、`oh_wsl_fs`（Diff/读写富卡片）、`oh_wsl_env`、`oh_drvport_install`、`oh_drvport_parallel`、`route_form`
 - **构建 / 验证 / 烧录 / 调测**：`oh_compile`、`oh_verify`、`oh_set`、`oh_flash_device`、`oh_jlink_flash`、`oh_jlink_debug`、`oh_l0_logs`、`log_parser`、`scaffold`、`intake_form`
 - **Conductor 编排**：`conductor_plan`、`conductor_dispatch`、`conductor_status`、`conductor_checkpoint`
 - **案例沉淀与外围工具**：`oh_feedback`、`oh_keil`、`oh_source`、`oh_serial`、`oh_env`

@@ -1,0 +1,1136 @@
+/**
+ * Controllable intra-step parallel subagent orchestrator for the 23-step `drvport` pipeline.
+ *
+ * Design principles (grounded in real d21x 38-driver porting experience):
+ * - Preserves `hm2b` 23-step serial state machine & all 21 machine gates verbatim;
+ *   parallelizes ONLY *within* eligible heavy steps (e.g. `survey`, `osapi-scan`,
+ *   `osapi-map`, `driver-port`, `consume`, `cases`).
+ * - Hard dispatch-time validation: disjoint `write_paths`, unique `shard_id` & `drivers`,
+ *   and write-parallelism blocked on hardware / global-build exclusive steps.
+ * - Hard runtime `tools/pre-execute` enforcement keyed by child `Agent.id` (`SessionId`):
+ *   - `readonly`: blocks all file mutations and write-capable shell commands
+ *   - `scoped_write`: locks writes strictly to declared `write_paths`, blocks `.hm2b/**`,
+ *     `.drvport/evidence/**`, `workflows/*.yaml`, `hm2b submit`, concurrent `git fetch`/
+ *     `sparse-checkout`/`commit` (`index.lock` protection), and concurrent `scons`/`AiBurn`/flash.
+ * - Bounded concurrency pool (`default 4`, tunable `1..8`, clamped to DSH `maxActiveSubagents`),
+ *   per-worker timeout (`default 600s`), `collect_all` partial failure aggregation,
+ *   post-wave anti-cheat audit (`#define ... rt_*` macro alias check), and live per-worker
+ *   interruption & Right Sidebar Panel observability.
+ */
+import crypto from 'node:crypto';
+import type { Context } from '@deepseek-ai/cordis';
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import type {
+  SubagentActivation,
+  SubagentActivationSpec,
+  SubagentProvider,
+  SubagentResult,
+  SubagentRuntime,
+} from '@deepseek-ai/dsh-subagent';
+import { getActiveConfig } from '../config.js';
+import { readService } from '../dsh/tool-adapter.js';
+import { execArgvInTarget } from '../wsl/bridge.js';
+import type { DrvportExecutionTarget } from '../wsl/target.js';
+import { queryRunStatus, isActiveStatus } from './status.js';
+import {
+  WORKER_PATH_GUARD_SCRIPT,
+  checkWorkerTool,
+  isPathAllowedByScopes,
+  isProtectedPath,
+  normalizeScopePath,
+  pathsOverlap,
+  scopeKey,
+} from './parallel-policy.js';
+import { isParallelControlRequest } from '../panel/types.js';
+import type {
+  ParallelControlRequest,
+  ParallelControlResponse,
+  ParallelPanelState,
+  ParallelWaveSnapshot,
+  ParallelWorkerMode,
+  ParallelWorkerSnapshot,
+  ParallelWorkerStatus,
+} from '../panel/types.js';
+
+export { isPathAllowedByScopes, isProtectedPath, normalizeScopePath, pathsOverlap } from './parallel-policy.js';
+
+export const MIN_CONCURRENCY = 1;
+export const MAX_CONCURRENCY = 8;
+export const DEFAULT_CONCURRENCY = 4;
+export const MIN_TIMEOUT_SEC = 60;
+export const MAX_TIMEOUT_SEC = 1800;
+export const DEFAULT_TIMEOUT_SEC = 600;
+export const MAX_SHARDS_PER_WAVE = 16;
+
+/** Steps where concurrent writes are strictly forbidden (hardware, git fetch, or global image build). */
+export const WRITE_FORBIDDEN_STEPS = new Set([
+  'fetch',
+  'profile',
+  'flash-gate',
+  'kernel-port',
+  'baseline-build',
+  'survey',
+  'osapi-scan',
+  'osapi-map',
+  'adapt-layer',
+  'goal',
+  'baseline-green',
+  'target-red',
+  'build',
+  'serial',
+  'burn',
+  'green-compare',
+  'diagnose',
+  'handoff',
+  'closeout',
+]);
+
+/** Steps well-suited for intra-step fan-out and their recommended default mode. */
+export const RECOMMENDED_PARALLEL_STEPS: Readonly<Record<string, ParallelWorkerMode>> = Object.freeze({
+  survey: 'readonly',
+  'osapi-scan': 'readonly',
+  'osapi-map': 'readonly',
+  'driver-port': 'scoped_write',
+  consume: 'scoped_write',
+  cases: 'scoped_write',
+  integrate: 'scoped_write',
+});
+
+export interface ParallelShardSpec {
+  shardId: string;
+  label?: string;
+  task: string;
+  drivers?: string[];
+  writePaths?: string[];
+}
+
+export interface ParallelWavePlan {
+  stepId: string;
+  mode: ParallelWorkerMode;
+  shards: ParallelShardSpec[];
+  maxConcurrency?: number;
+  timeoutSec?: number;
+}
+
+export interface ParallelSessionSettings {
+  enabled: boolean;
+  maxConcurrency: number;
+  timeoutSec: number;
+}
+
+export interface ParallelValidationResult {
+  ok: boolean;
+  errors: string[];
+  normalizedShards: Array<{
+    shardId: string;
+    label: string;
+    task: string;
+    drivers: string[];
+    writePaths: string[];
+  }>;
+}
+
+export interface ParallelWorkerOutcome {
+  shardId: string;
+  label: string;
+  childSessionId?: string;
+  status: ParallelWorkerStatus;
+  drivers: string[];
+  writePaths: string[];
+  durationSec: number;
+  guardDenials: number;
+  lastDenialReason?: string;
+  summary: string;
+  changedFiles: string[];
+  blockers: string[];
+  evidenceDraft?: string;
+  warnings: string[];
+  error?: string;
+}
+
+export interface ParallelWaveResult {
+  ok: boolean;
+  waveId: string;
+  stepId: string;
+  mode: ParallelWorkerMode;
+  concurrency: number;
+  total: number;
+  completed: number;
+  failed: number;
+  blocked: number;
+  aborted: number;
+  timedOut: number;
+  totalGuardDenials: number;
+  auditWarnings: string[];
+  workers: ParallelWorkerOutcome[];
+  error?: string;
+}
+
+interface ActiveWorkerRecord {
+  waveId: string;
+  parentSessionId: string;
+  stepId: string;
+  mode: ParallelWorkerMode;
+  shardId: string;
+  label: string;
+  drivers: string[];
+  writePaths: string[];
+  target: DrvportExecutionTarget;
+  childSessionId?: string;
+  status: ParallelWorkerStatus;
+  startedAt: number;
+  finishedAt?: number;
+  guardDenials: number;
+  lastDenialReason?: string;
+  summary?: string;
+  changedFiles: string[];
+  blockers: string[];
+  evidenceDraft?: string;
+  warnings: string[];
+  error?: string;
+  abortController: AbortController;
+  activation?: SubagentActivation;
+  disposal?: Promise<void>;
+  cancelReason?: 'user' | 'timeout' | 'parent_abort';
+}
+
+interface WaveRecord {
+  waveId: string;
+  parentSessionId: string;
+  stepId: string;
+  mode: ParallelWorkerMode;
+  startedAt: number;
+  finishedAt?: number;
+  concurrency: number;
+  workers: ActiveWorkerRecord[];
+  auditWarnings: string[];
+}
+
+export interface ParallelGuardVerdict {
+  blocked: boolean;
+  reason?: string;
+  code?: string;
+}
+
+type ChangeListener = (sessionId: string, reason: string) => void;
+
+type SessionId = SubagentActivation['childId'];
+
+const WORKER_OUTPUT_JSON_SCHEMA: NonNullable<SubagentActivationSpec['outputSchema']> = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['completed', 'blocked', 'failed'] },
+    shard_id: { type: 'string' },
+    drivers: { type: 'array', items: { type: 'string' } },
+    changed_files: { type: 'array', items: { type: 'string' } },
+    summary: { type: 'string' },
+    blockers: { type: 'array', items: { type: 'string' } },
+    evidence_draft: { type: 'string' },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: true,
+};
+
+export function clampConcurrency(value: unknown, fallback = DEFAULT_CONCURRENCY): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(MAX_CONCURRENCY, Math.max(MIN_CONCURRENCY, Math.floor(n)));
+}
+
+export function clampTimeoutSec(value: unknown, fallback = DEFAULT_TIMEOUT_SEC): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, Math.floor(n)));
+}
+
+/**
+ * Validate a parallel dispatch plan BEFORE spawning any subagent.
+ * Catches overlapping write scopes, duplicate drivers, duplicate shard IDs,
+ * protected paths, and write-parallelism on hardware/build-exclusive steps.
+ */
+export function validateParallelPlan(plan: ParallelWavePlan, target?: DrvportExecutionTarget): ParallelValidationResult {
+  const errors: string[] = [];
+  const stepId = plan.stepId?.trim() || '';
+  if (!stepId) {
+    errors.push('缺少 step_id（必须指明当前正在执行的 hm2b 步骤 ID，如 driver-port / survey）。');
+  }
+
+  const mode = plan.mode;
+  if (mode !== 'readonly' && mode !== 'scoped_write') {
+    errors.push(`无效的并发模式 "${String(mode)}"，仅支持 "readonly" 或 "scoped_write"。`);
+  }
+
+  if (!Object.hasOwn(RECOMMENDED_PARALLEL_STEPS, stepId) && !WRITE_FORBIDDEN_STEPS.has(stepId)) {
+    errors.push(`未知 drvport 步骤 "${stepId}"。`);
+  }
+  if (mode === 'scoped_write' && RECOMMENDED_PARALLEL_STEPS[stepId] !== 'scoped_write') {
+    errors.push(
+      `步骤 "${stepId}" 属于硬件/全局构建/收尾独占步骤，禁止 scoped_write 并发写入（若仅做只读预研请改用 mode="readonly"，写操作由主控串行执行）。`,
+    );
+  }
+
+  if (!Array.isArray(plan.shards) || plan.shards.length === 0) {
+    errors.push('shards 不能为空，至少需要 1 个分片。');
+    return { ok: false, errors, normalizedShards: [] };
+  }
+  if (plan.shards.length > MAX_SHARDS_PER_WAVE) {
+    errors.push(`单波次最多允许 ${MAX_SHARDS_PER_WAVE} 个分片，当前传入 ${plan.shards.length} 个。`);
+    return { ok: false, errors, normalizedShards: [] };
+  }
+
+  const seenShardIds = new Set<string>();
+  const seenDrivers = new Map<string, string>(); // driver -> shardId
+  const allWriteScopes: Array<{ shardId: string; scope: string }> = [];
+  const normalizedShards: ParallelValidationResult['normalizedShards'] = [];
+
+  for (let i = 0; i < plan.shards.length; i += 1) {
+    const raw = plan.shards[i];
+    const shardId = raw?.shardId?.trim() || `shard-${i + 1}`;
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(shardId)) {
+      errors.push(`分片 #${i + 1} 的 shard_id "${shardId}" 非法（仅允许字母/数字/.-_，最长 32 字符）。`);
+    }
+    if (seenShardIds.has(shardId)) {
+      errors.push(`存在重复的 shard_id："${shardId}"。`);
+    }
+    seenShardIds.add(shardId);
+
+    const task = raw?.task?.trim() || '';
+    if (!task) {
+      errors.push(`分片 "${shardId}" 缺少 task 任务描述。`);
+    }
+
+    const drivers = Array.isArray(raw?.drivers)
+      ? raw.drivers.map((d) => String(d).trim()).filter(Boolean)
+      : [];
+    for (const drv of drivers) {
+      const key = drv.toLowerCase();
+      const prevOwner = seenDrivers.get(key);
+      if (prevOwner) {
+        errors.push(`驱动 "${drv}" 被重复分配给分片 "${prevOwner}" 与 "${shardId}"（禁止跨分片重复认领同一驱动）。`);
+      } else {
+        seenDrivers.set(key, shardId);
+      }
+    }
+
+    const rawWritePaths = Array.isArray(raw?.writePaths)
+      ? raw.writePaths.map((p) => String(p).trim()).filter(Boolean)
+      : [];
+    const normalizedPaths: string[] = [];
+
+    if (mode === 'scoped_write') {
+      if (rawWritePaths.length === 0) {
+        errors.push(`scoped_write 分片 "${shardId}" 必须声明非空的 write_paths 独占写域。`);
+      }
+      for (const wp of rawWritePaths) {
+        const norm = normalizeScopePath(wp);
+        if (!norm) {
+          errors.push(`分片 "${shardId}" 的 write_paths 包含非法或越界路径："${wp}"（必须为工作区相对路径且不可含 ".."）。`);
+          continue;
+        }
+        if (isProtectedPath(norm)) {
+          errors.push(`分片 "${shardId}" 的 write_paths 禁止声明受保护路径："${norm}"（.hm2b / .drvport/evidence / workflows 仅由主控操作）。`);
+          continue;
+        }
+        normalizedPaths.push(norm);
+        allWriteScopes.push({ shardId, scope: norm });
+      }
+    }
+
+    normalizedShards.push({
+      shardId,
+      label: raw?.label?.trim() || `${stepId}:${shardId}`,
+      task,
+      drivers,
+      writePaths: normalizedPaths,
+    });
+  }
+
+  // Pairwise write_paths overlap check across different shards
+  for (let i = 0; i < allWriteScopes.length; i += 1) {
+    for (let j = i + 1; j < allWriteScopes.length; j += 1) {
+      const a = allWriteScopes[i];
+      const b = allWriteScopes[j];
+      if (a.shardId === b.shardId) continue;
+      if (pathsOverlap(scopeKey(a.scope, target), scopeKey(b.scope, target))) {
+        errors.push(
+          `写域冲突：分片 "${a.shardId}"（${a.scope}）与分片 "${b.shardId}"（${b.scope}）路径重叠，请拆分为互不相交的目录/文件后再派发。`,
+        );
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    normalizedShards,
+  };
+}
+
+function extractAssistantText(result: SubagentResult): string {
+  if (!Array.isArray(result.output)) return '';
+  return result.output
+    .filter((b): b is { type: 'text'; text: string } => b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string')
+    .map((b) => b.text)
+    .join('\n')
+    .trim();
+}
+
+function parseWorkerOutput(result: SubagentResult, shardId: string) {
+  let value: unknown = result.structured;
+  if (value === undefined) {
+    const text = extractAssistantText(result);
+    const lastBlock = [...text.matchAll(/```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```/gi)].at(-1);
+    try {
+      value = JSON.parse(lastBlock?.[1] ?? text);
+    } catch {
+      throw new Error('分片未返回完整的 JSON 结果。');
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('无效的分片结果。');
+  const obj = value as Record<string, unknown>;
+  const { status, summary, evidence_draft: evidenceDraft } = obj;
+  if ((status !== 'completed' && status !== 'blocked' && status !== 'failed') ||
+      typeof summary !== 'string' || !summary.trim() ||
+      (obj.shard_id !== undefined && obj.shard_id !== shardId) ||
+      (evidenceDraft !== undefined && typeof evidenceDraft !== 'string')) {
+    throw new Error('分片结果的状态、摘要、分片 ID 或证据草稿无效。');
+  }
+  const list = (items: unknown): string[] => {
+    if (items === undefined) return [];
+    if (!Array.isArray(items) || !items.every(item => typeof item === 'string' && item.trim())) {
+      throw new Error('分片结果中的文件或阻塞项列表无效。');
+    }
+    return items.map(item => item.trim());
+  };
+  const blockers = list(obj.blockers);
+  if (status === 'blocked' && !blockers.length) blockers.push(summary.trim());
+  const outcome: ParallelWorkerStatus = status === 'completed' && blockers.length ? 'blocked' : status;
+  return {
+    status: outcome, summary: summary.trim(), blockers, changedFiles: list(obj.changed_files), evidenceDraft,
+  };
+}
+
+function buildWorkerPrompt(params: {
+  structured: boolean;
+  stepId: string;
+  mode: ParallelWorkerMode;
+  shard: { shardId: string; label: string; task: string; drivers: string[]; writePaths: string[] };
+  target: DrvportExecutionTarget;
+}): string {
+  const { stepId, mode, shard, target } = params;
+  const targetDesc =
+    target.mode === 'wsl'
+      ? `WSL (${target.distro}) Linux 工作目录 \`${target.linuxWorkdir}\``
+      : `本地工作目录 \`${target.linuxWorkdir}\``;
+
+  const lines = [
+    `# drvport 步骤内并发分片任务（step=${stepId}, shard=${shard.shardId}）`,
+    '',
+    `请先遵循 \`oh-role-drvport-worker\` 角色规范执行本分片任务。`,
+    `- 执行环境：${targetDesc}`,
+    `- 分片模式：**${mode === 'readonly' ? '只读分析（readonly，禁止任何写入）' : '独占写域（scoped_write）'}**`,
+    ...(shard.drivers.length > 0 ? [`- 负责驱动：\`${shard.drivers.join(', ')}\``] : []),
+    ...(mode === 'scoped_write'
+      ? [`- 允许写入的路径白名单（仅限以下路径，插件已在 tools/pre-execute 强拦截越界写入）：${shard.writePaths.map((p) => `\`${p}\``).join('、')}`]
+      : []),
+    '',
+    '## 硬性纪律',
+    '- 文件操作使用 oh_wsl_fs，不覆盖 distro。禁止 Shell、构建、安装、烧录和继续派发，需主控处理的事项列入 blockers。',
+    '- 严禁写入 `.hm2b/**`、`.drvport/evidence/**`、`workflows/*.yaml`；严禁调用 `hm2b submit`。',
+    '- 严禁执行 `git fetch`/`sparse-checkout`/`commit` 或全量 `scons`/硬件烧录（这些统一由主控代理汇总后串行执行）。',
+    '- 严禁使用 `#define <native_sym> rt_<sym>` 宏别名假迁移。',
+    '- 若需要修改共享构建文件（如顶层 `Kconfig` / 公共 `SConscript`），不要直接改写，请写入返回 JSON 的 `blockers` 交由主控代理统一合入。',
+    '',
+    '## 分片任务说明',
+    shard.task,
+    '',
+    '## 输出要求',
+    'status 取 completed、blocked 或 failed。未完成请如实标记阻塞或失败。',
+    params.structured ? '必须调用 structured_output 提交结果，参数示例如下：' : '在回复末尾输出一个 JSON 代码块：',
+    '```json',
+    JSON.stringify(
+      {
+        status: 'completed',
+        shard_id: shard.shardId,
+        drivers: shard.drivers,
+        changed_files: [],
+        summary: '简明总结本分片发现/改写结果',
+        blockers: [],
+        evidence_draft: '可供主控合入步骤证据的要点（可选）',
+      },
+      null,
+      2,
+    ),
+    '```',
+  ];
+
+  return lines.join('\n');
+}
+
+const MACRO_ALIAS_AUDIT_SCRIPT = `
+const fs = require('node:fs');
+const path = require('node:path');
+const req = JSON.parse(fs.readFileSync(0, 'utf8'));
+const root = process.cwd();
+${WORKER_PATH_GUARD_SCRIPT}
+const findings = [];
+let incomplete = false;
+const macroRe = /^\\s*#\\s*define\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?:\\([^)]*\\))?\\s+.*\\b(rt_[a-z0-9_]+|RT_[A-Z0-9_]+)\\b/;
+
+function scanFile(rel) {
+  const full = path.resolve(root, rel);
+  if (findings.length >= 20) { incomplete = true; return; }
+  const st = fs.lstatSync(full, { throwIfNoEntry: false });
+  if (!st) return;
+  if (st.isSymbolicLink() || (st.isFile() && st.nlink !== 1)) { incomplete = true; return; }
+  if (st.isDirectory()) {
+    const entries = fs.readdirSync(full, { withFileTypes: true });
+    if (entries.length > 120) incomplete = true;
+    for (const e of entries.slice(0, 120)) {
+      if (e.isDirectory()) scanFile(path.posix.join(rel, e.name));
+      else if (e.isFile() && /\\.(c|h)$/i.test(e.name)) scanFile(path.posix.join(rel, e.name));
+    }
+    return;
+  }
+  if (!st.isFile() || !/\\.(c|h)$/i.test(rel)) return;
+  if (st.size > 512 * 1024) { incomplete = true; return; }
+  try {
+    const lines = fs.readFileSync(full, 'utf8').split(/\\r?\\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = macroRe.exec(lines[i]);
+      if (m) {
+        findings.push({ file: rel, line: i + 1, alias: m[1], target: m[2] });
+        if (findings.length >= 20) return;
+      }
+    }
+  } catch { incomplete = true; }
+}
+
+for (const p of req.paths || []) {
+  checkRelativeFile(p);
+  scanFile(p);
+}
+process.stdout.write(JSON.stringify({ findings, incomplete }));
+`;
+
+/** Only local providers support reserved identities and the host-side worker guard. */
+export function resolveSubagentProvider(subagents: SubagentRuntime): SubagentProvider | undefined {
+  for (const name of ['in-process', 'spawn-in-process', 'local', 'spawn', 'default', 'fork']) {
+    const provider = subagents.getProvider?.(name);
+    if (provider?.continuable && provider.capabilities?.depthLimit) return provider;
+  }
+  return undefined;
+}
+
+interface ParallelRunParams {
+  ctx: Context;
+  parentAgent: Agent;
+  target: DrvportExecutionTarget;
+  plan: ParallelWavePlan;
+  signal?: AbortSignal;
+}
+
+function disposeWorker(worker: ActiveWorkerRecord): Promise<void> | undefined {
+  const activation = worker.activation;
+  if (!activation) return undefined;
+  return worker.disposal ??= Promise.resolve().then(() => activation.dispose()).catch((error: unknown) => {
+    worker.status = 'failed';
+    worker.warnings.push(`子代理释放失败：${error instanceof Error ? error.message : String(error)}`);
+  });
+}
+
+function cancelWorker(worker: ActiveWorkerRecord, reason: NonNullable<ActiveWorkerRecord['cancelReason']>): void {
+  if (worker.cancelReason || (worker.status !== 'running' && worker.status !== 'queued')) return;
+  worker.cancelReason = reason;
+  worker.abortController.abort();
+  void disposeWorker(worker);
+}
+
+export class DrvportParallelManager {
+  private readonly runs = new Map<string, { controller: AbortController; done: Promise<ParallelWaveResult> }>();
+  private resetting?: Promise<void>;
+  private readonly sessionSettings = new Map<string, ParallelSessionSettings>();
+  private readonly activeByChildId = new Map<string, ActiveWorkerRecord>();
+  private readonly wavesByParent = new Map<string, WaveRecord[]>();
+  private readonly listeners = new Set<ChangeListener>();
+
+  onChange(listener: ChangeListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitChange(sessionId: string, reason: string): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(sessionId, reason);
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
+  private defaultSettings(): ParallelSessionSettings {
+    const cfg = getActiveConfig();
+    return {
+      enabled: cfg.enableParallelSubagents !== false,
+      maxConcurrency: clampConcurrency(cfg.parallelMaxConcurrency, DEFAULT_CONCURRENCY),
+      timeoutSec: clampTimeoutSec(cfg.parallelTimeoutSec, DEFAULT_TIMEOUT_SEC),
+    };
+  }
+
+  getSettings(sessionId?: string): ParallelSessionSettings {
+    const key = sessionId?.trim() || '__global__';
+    const override = this.sessionSettings.get(key) ?? this.sessionSettings.get('__global__');
+    const base = this.defaultSettings();
+    return override ? { ...override } : base;
+  }
+
+  updateSettings(
+    sessionId: string | undefined,
+    patch: Partial<ParallelSessionSettings>,
+  ): ParallelSessionSettings {
+    const key = sessionId?.trim() || '__global__';
+    const cur = this.getSettings(sessionId);
+    const next: ParallelSessionSettings = {
+      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : cur.enabled,
+      maxConcurrency:
+        patch.maxConcurrency !== undefined ? clampConcurrency(patch.maxConcurrency, cur.maxConcurrency) : cur.maxConcurrency,
+      timeoutSec:
+        patch.timeoutSec !== undefined ? clampTimeoutSec(patch.timeoutSec, cur.timeoutSec) : cur.timeoutSec,
+    };
+    this.sessionSettings.set(key, next);
+    this.emitChange(sessionId || '', 'parallel-config-updated');
+    return next;
+  }
+
+  /**
+   * Check whether an agent ID belongs to a currently active parallel drvport worker.
+   */
+  isManagedWorker(agentId: string | undefined | null): boolean {
+    if (!agentId) return false;
+    return this.activeByChildId.has(agentId);
+  }
+
+  /**
+   * Enforce runtime `tools/pre-execute` isolation for a managed parallel worker.
+   * Returns `{ blocked: false }` immediately for non-worker agents (zero overhead).
+   */
+  guardWorkerToolCall(
+    agentId: string | undefined | null,
+    toolName: string,
+    toolInput: unknown,
+  ): ParallelGuardVerdict {
+    if (!agentId) return { blocked: false };
+    const worker = this.activeByChildId.get(agentId);
+    if (!worker) return { blocked: false };
+
+    const verdict = checkWorkerTool(worker, toolName, toolInput);
+    if (verdict.blocked) {
+      worker.guardDenials += 1;
+      worker.lastDenialReason = verdict.reason;
+      this.emitChange(worker.parentSessionId, `worker-guard-denied:${worker.shardId}`);
+    }
+    return verdict;
+  }
+
+  /** Bind the file helper to the exact execution target captured before dispatch. */
+  workerFileAccess(agentId: string | undefined, args: unknown) {
+    const worker = agentId && this.activeByChildId.get(agentId);
+    if (!worker) return undefined;
+    const decision = checkWorkerTool(worker, 'oh_wsl_fs', args);
+    if (decision.blocked) throw new Error(decision.reason);
+    return { target: worker.target, relativePath: decision.relativePath };
+  }
+
+  /**
+   * Execute a validated intra-step parallel wave using DSH `ctx.subagents`.
+   */
+  runWave(params: ParallelRunParams): Promise<ParallelWaveResult> {
+    const { plan } = params;
+    const session = String(params.parentAgent.id ?? '').trim();
+    const waveId = `wave-${crypto.randomUUID()}`;
+    const reject = (error: string): ParallelWaveResult => ({
+      ok: false, error, waveId, stepId: plan.stepId, mode: plan.mode, total: plan.shards?.length ?? 0,
+      concurrency: 0, completed: 0, failed: 0, blocked: 0, aborted: 0, timedOut: 0,
+      totalGuardDenials: 0, auditWarnings: [], workers: [],
+    });
+    if (!session || this.isManagedWorker(session)) return Promise.resolve(reject('仅主控会话可派发分片。'));
+    if (this.resetting || this.runs.has(session)) return Promise.resolve(reject('当前会话正在派发或收尾，请等待已有波次结束。'));
+
+    // Reserve before the asynchronous status probe. Reset also owns pending dispatches.
+    const controller = new AbortController();
+    const signal = params.signal ? AbortSignal.any([params.signal, controller.signal]) : controller.signal;
+    const done = Promise.resolve()
+      .then(() => this.executeWave({ ...params, signal }, session, waveId, reject))
+      .finally(() => { this.runs.delete(session); });
+    this.runs.set(session, { controller, done });
+    return done;
+  }
+
+  private async executeWave(
+    params: ParallelRunParams & { signal: AbortSignal },
+    parentSessionId: string,
+    waveId: string,
+    reject: (error: string) => ParallelWaveResult,
+  ): Promise<ParallelWaveResult> {
+    const { ctx, parentAgent, target, plan, signal } = params;
+    if (signal.aborted) return reject('派发已取消。');
+    const validation = validateParallelPlan(plan, target);
+    if (!validation.ok) return reject(`并发分片方案校验未通过：\n- ${validation.errors.join('\n- ')}`);
+    if (!this.getSettings(parentSessionId).enabled) return reject('当前会话已关闭并发，请串行执行。');
+
+    const status = await queryRunStatus(target, parentSessionId, signal).catch(() => null);
+    if (signal.aborted) return reject('派发已取消。');
+    if (!isActiveStatus(status) || status.sessionId !== parentSessionId || status.stepId !== plan.stepId.trim()) {
+      return reject('当前父会话没有匹配的活动步骤，请用 /hm2b-status 核对会话、运行状态和 step_id。');
+    }
+    const settings = this.getSettings(parentSessionId);
+    if (!settings.enabled) return reject('当前会话已关闭并发，请串行执行。');
+    const subagents = readService<SubagentRuntime>(ctx, 'subagents');
+    if (!subagents || typeof subagents.startActivation !== 'function') {
+      return reject('DSH 未挂载子代理服务，请串行执行。');
+    }
+    const provider = resolveSubagentProvider(subagents);
+    if (!provider) return reject('没有支持预留子会话和深度限制的本地 Provider，请串行执行。');
+
+    // DSH uses an absolute depth cap. Zero disables even direct children.
+    const maxDepth = subagents.resolveMaxDepth?.();
+    if (!maxDepth || !Number.isSafeInteger(maxDepth) || maxDepth < 1) return reject('宿主未允许委派子代理，请串行执行。');
+
+    const hostLimit = typeof subagents.maxActiveSubagents === 'number' && subagents.maxActiveSubagents > 0
+      ? subagents.maxActiveSubagents
+      : MAX_CONCURRENCY;
+    const requestedConcurrency = clampConcurrency(plan.maxConcurrency ?? settings.maxConcurrency, settings.maxConcurrency);
+    const effectiveConcurrency = Math.max(
+      1,
+      Math.min(requestedConcurrency, settings.maxConcurrency, hostLimit, validation.normalizedShards.length),
+    );
+    const timeoutSec = clampTimeoutSec(plan.timeoutSec ?? settings.timeoutSec, settings.timeoutSec);
+
+    const now = Date.now();
+    const workers: ActiveWorkerRecord[] = validation.normalizedShards.map((shard) => ({
+      waveId,
+      parentSessionId,
+      stepId: plan.stepId.trim(),
+      mode: plan.mode,
+      shardId: shard.shardId,
+      label: shard.label,
+      drivers: shard.drivers,
+      writePaths: shard.writePaths,
+      target,
+      status: 'queued',
+      startedAt: now,
+      guardDenials: 0,
+      changedFiles: [],
+      blockers: [],
+      warnings: [],
+      abortController: new AbortController(),
+    }));
+
+    const wave: WaveRecord = {
+      waveId,
+      parentSessionId,
+      stepId: plan.stepId.trim(),
+      mode: plan.mode,
+      startedAt: now,
+      concurrency: effectiveConcurrency,
+      workers,
+      auditWarnings: [],
+    };
+    this.recordWave(parentSessionId, wave);
+    this.emitChange(parentSessionId, `wave-started:${waveId}`);
+
+    const onParentAbort = () => {
+      for (const worker of workers) cancelWorker(worker, 'parent_abort');
+    };
+    if (signal.aborted) onParentAbort();
+    else signal.addEventListener('abort', onParentAbort, { once: true });
+
+    let nextIndex = 0;
+
+    const runSingleWorker = async (index: number): Promise<void> => {
+      const worker = workers[index];
+      const shard = validation.normalizedShards[index];
+      if (worker.abortController.signal.aborted) {
+        worker.status = 'aborted';
+        worker.finishedAt = Date.now();
+        worker.error = worker.cancelReason === 'user' ? '已由用户手动中止' : '父任务已取消';
+        this.emitChange(parentSessionId, `worker-aborted:${worker.shardId}`);
+        return;
+      }
+
+      worker.status = 'running';
+      worker.startedAt = Date.now();
+      this.emitChange(parentSessionId, `worker-running:${worker.shardId}`);
+
+      const timer = setTimeout(() => cancelWorker(worker, 'timeout'), timeoutSec * 1000);
+      timer.unref?.();
+
+      // A local provider honors the reserved identity, even on the very first tool call.
+      const childId = crypto.randomUUID() as SessionId;
+      worker.childSessionId = childId;
+      this.activeByChildId.set(childId, worker);
+      try {
+        const structured = provider.capabilities.outputSchema;
+        const promptText = buildWorkerPrompt({ stepId: wave.stepId, mode: wave.mode, shard, target, structured });
+        const activation = await subagents.startActivation({
+          provider: provider.name,
+          label: shard.label,
+          // DSH allocates a unique catalog name across retries and normalized shard IDs.
+          childId,
+          parent: parentAgent,
+          prompt: [{ type: 'text', text: promptText }],
+          signal: worker.abortController.signal,
+          delivery: 'caller',
+          maxDepth,
+          ...(structured ? { outputSchema: WORKER_OUTPUT_JSON_SCHEMA } : {}),
+        });
+        worker.activation = activation;
+        if (activation.childId !== childId) throw new Error('子会话 ID 与预留值不一致，派发已中止。');
+        // Cancellation can race the publication of a child. Its signal only covers startup.
+        if (worker.cancelReason) void disposeWorker(worker);
+        this.emitChange(parentSessionId, `worker-published:${worker.shardId}`);
+        const result = await activation.result;
+        if (worker.cancelReason) return;
+        if (result.stopReason !== 'completed') {
+          worker.status = result.stopReason === 'aborted' ? 'aborted' : 'failed';
+          worker.error = result.diagnostic || `子代理异常结束（${result.stopReason}）`;
+          return;
+        }
+        const parsed = parseWorkerOutput(result, worker.shardId);
+        Object.assign(worker, parsed);
+        const distro = target.mode === 'wsl' ? target.distro : undefined;
+        const scopes = worker.writePaths.map(p => scopeKey(p, target));
+        for (const file of worker.changedFiles) {
+          const rel = normalizeScopePath(file, target.linuxWorkdir, distro);
+          if (!rel || isProtectedPath(rel) || !isPathAllowedByScopes(scopeKey(rel, target), scopes)) {
+            worker.warnings.push(`自报改动文件 "${file}" 超出声明写域，请主控复核`);
+            worker.status = 'failed';
+          }
+        }
+      } catch (err) {
+        worker.status = 'failed';
+        worker.error = err instanceof Error ? err.message : String(err);
+      } finally {
+        clearTimeout(timer);
+        await disposeWorker(worker);
+        if (worker.cancelReason === 'timeout') {
+          worker.status = 'timed_out';
+          worker.error = `分片执行超时（>${timeoutSec}s）`;
+        } else if (worker.cancelReason) {
+          worker.status = 'aborted';
+          worker.error = worker.cancelReason === 'user' ? '已由用户手动中止' : '父任务已取消';
+        }
+        worker.finishedAt = Date.now();
+        this.activeByChildId.delete(childId);
+        worker.activation = undefined;
+        worker.disposal = undefined;
+        this.emitChange(parentSessionId, `worker-settled:${worker.shardId}`);
+      }
+    };
+
+    try {
+      const pool: Array<Promise<void>> = [];
+      for (let slot = 0; slot < effectiveConcurrency; slot += 1) {
+        pool.push(
+          (async () => {
+            while (nextIndex < workers.length) {
+              const idx = nextIndex;
+              nextIndex += 1;
+              await runSingleWorker(idx);
+            }
+          })(),
+        );
+      }
+      await Promise.all(pool);
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort);
+    }
+
+    // Post-wave anti-cheat check for `scoped_write` waves (Issue 6 `#define ... rt_*` macro alias check)
+    if (wave.mode === 'scoped_write') {
+      const auditWarnings = await this.runPostWaveAntiCheatAudit(target, workers);
+      wave.auditWarnings.push(...auditWarnings);
+    }
+
+    wave.finishedAt = Date.now();
+    this.emitChange(parentSessionId, `wave-finished:${waveId}`);
+
+    const outcomes: ParallelWorkerOutcome[] = workers.map((w) => ({
+      shardId: w.shardId,
+      label: w.label,
+      ...(w.childSessionId ? { childSessionId: w.childSessionId } : {}),
+      status: w.status,
+      drivers: w.drivers,
+      writePaths: w.writePaths,
+      durationSec: Math.max(0, Math.round(((w.finishedAt ?? Date.now()) - w.startedAt) / 1000)),
+      guardDenials: w.guardDenials,
+      ...(w.lastDenialReason ? { lastDenialReason: w.lastDenialReason } : {}),
+      summary: w.summary || w.error || '',
+      changedFiles: w.changedFiles,
+      blockers: w.blockers,
+      ...(w.evidenceDraft !== undefined ? { evidenceDraft: w.evidenceDraft } : {}),
+      warnings: w.warnings,
+      ...(w.error ? { error: w.error } : {}),
+    }));
+
+    const completed = outcomes.filter((w) => w.status === 'completed').length;
+    const blocked = outcomes.filter((w) => w.status === 'blocked').length;
+    const failed = outcomes.filter((w) => w.status === 'failed').length;
+    const aborted = outcomes.filter((w) => w.status === 'aborted').length;
+    const timedOut = outcomes.filter((w) => w.status === 'timed_out').length;
+    const totalGuardDenials = outcomes.reduce((acc, w) => acc + w.guardDenials, 0);
+
+    return {
+      ok: completed === outcomes.length && !signal.aborted,
+      waveId,
+      stepId: wave.stepId,
+      mode: wave.mode,
+      concurrency: effectiveConcurrency,
+      total: outcomes.length,
+      completed,
+      blocked,
+      failed,
+      aborted,
+      timedOut,
+      totalGuardDenials,
+      auditWarnings: wave.auditWarnings,
+      workers: outcomes,
+    };
+  }
+
+  private async runPostWaveAntiCheatAudit(
+    target: DrvportExecutionTarget,
+    workers: ActiveWorkerRecord[],
+  ): Promise<string[]> {
+    // Scan declared scopes only. Never pass untrusted changed_files to the filesystem.
+    const paths = [...new Set(workers.filter(w => w.childSessionId).flatMap(w => w.writePaths))];
+    if (!paths.length) return [];
+    const warnings: string[] = [];
+    try {
+      const res = await execArgvInTarget(target, ['node', '-e', MACRO_ALIAS_AUDIT_SCRIPT], {
+        input: JSON.stringify({ paths: paths.slice(0, 80) }),
+        timeoutMs: 10_000,
+      });
+      if (res.exitCode !== 0 || res.timedOut) throw new Error(res.timedOut ? '超时' : `exit=${res.exitCode}`);
+      const parsed = JSON.parse(res.stdout.trim()) as {
+        findings: Array<{ file: string; line: number; alias: string; target: string }>;
+        incomplete: boolean;
+      };
+      if (!Array.isArray(parsed?.findings) || typeof parsed.incomplete !== 'boolean') throw new Error('扫描结果无效');
+      if (parsed.incomplete || paths.length > 80) warnings.push('反作弊扫描未覆盖全部文件，请主控补充核查。');
+      for (const f of parsed.findings) {
+        warnings.push(`反作弊告警：${f.file}:${f.line} 发现疑似宏别名 \`#define ${f.alias} -> ${f.target}\`，请主控核查。`);
+      }
+    } catch (err) {
+      warnings.push(`反作弊扫描失败，请主控复核：${err instanceof Error ? err.message : String(err)}`);
+    }
+    return warnings;
+  }
+
+  /**
+   * Cancel either a single shard or the entire active wave for a session.
+   */
+  async cancelWaveOrWorker(
+    ctx: Context,
+    sessionId: string,
+    shardId?: string,
+  ): Promise<{ ok: boolean; cancelled: string[]; message: string }> {
+    if (!sessionId.trim() || (shardId !== undefined && (typeof shardId !== 'string' || !shardId.trim()))) {
+      return { ok: false, cancelled: [], message: '会话或分片 ID 无效。' };
+    }
+    const waves = this.findWavesForSession(sessionId);
+    const activeWave = waves.find((w) => !w.finishedAt);
+    if (!activeWave) {
+      const pending = this.runs.get(sessionId.trim());
+      if (pending && !shardId) {
+        pending.controller.abort();
+        return { ok: true, cancelled: [], message: '已中止正在准备的并发波次。' };
+      }
+      return { ok: true, cancelled: [], message: '当前没有正在运行的并发子代理波次。' };
+    }
+
+    const subagents = readService<SubagentRuntime>(ctx, 'subagents');
+    const targets = shardId
+      ? activeWave.workers.filter((w) => w.shardId === shardId && (w.status === 'queued' || w.status === 'running'))
+      : activeWave.workers.filter((w) => w.status === 'queued' || w.status === 'running');
+
+    if (targets.length === 0) {
+      return {
+        ok: true,
+        cancelled: [],
+        message: shardId ? `分片 "${shardId}" 当前未在运行中。` : '当前波次已无活跃分片。',
+      };
+    }
+
+    const cancelled: string[] = [];
+    for (const w of targets) {
+      cancelWorker(w, 'user');
+      if (w.childSessionId && subagents && typeof subagents.interrupt === 'function') {
+        try {
+          subagents.interrupt(w.childSessionId as SessionId, { kind: 'user' });
+        } catch {
+          // ignore
+        }
+      }
+      cancelled.push(w.shardId);
+    }
+
+    this.emitChange(activeWave.parentSessionId, shardId ? `worker-cancelled:${shardId}` : `wave-cancelled:${activeWave.waveId}`);
+    return {
+      ok: true,
+      cancelled,
+      message: shardId
+        ? `已发送中止指令给分片 "${shardId}"。`
+        : `已发送中止指令给当前波次全部 ${cancelled.length} 个活跃分片（${cancelled.join(', ')}）。`,
+    };
+  }
+
+  /**
+   * Handle panel RPC control requests (`set-config`, `cancel-worker`, `cancel-wave`).
+   */
+  async handleControl(
+    ctx: Context,
+    sessionId: string,
+    req: ParallelControlRequest,
+  ): Promise<ParallelControlResponse> {
+    if (typeof sessionId !== 'string' || !sessionId.trim() || !isParallelControlRequest(req)) {
+      return { ok: false, message: '无效的会话或并发控制请求。' };
+    }
+    if (req.kind === 'set-config') {
+      const updated = this.updateSettings(sessionId, {
+        ...(typeof req.enabled === 'boolean' ? { enabled: req.enabled } : {}),
+        ...(req.maxConcurrency !== undefined ? { maxConcurrency: req.maxConcurrency } : {}),
+        ...(req.timeoutSec !== undefined ? { timeoutSec: req.timeoutSec } : {}),
+      });
+      return {
+        ok: true,
+        message: `并发设置已更新：${updated.enabled ? '已开启' : '已关闭'}，最大并发 ${updated.maxConcurrency}，超时 ${updated.timeoutSec}s。`,
+      };
+    }
+
+    if (req.kind === 'cancel-worker') {
+      const res = await this.cancelWaveOrWorker(ctx, sessionId, req.shardId);
+      return { ok: res.ok, message: res.message };
+    }
+
+    if (req.kind === 'cancel-wave') {
+      const res = await this.cancelWaveOrWorker(ctx, sessionId);
+      return { ok: res.ok, message: res.message };
+    }
+
+    return { ok: false, message: '未知的并发控制操作。' };
+  }
+
+  /**
+   * Build the serializable `ParallelPanelState` snapshot for the Right Sidebar Panel & `/hm2b-parallel`.
+   */
+  getPanelState(ctx: Context, sessionId: string): ParallelPanelState {
+    const settings = this.getSettings(sessionId);
+    const subagents = readService<SubagentRuntime>(ctx, 'subagents');
+    const hostMaxConcurrency =
+      typeof subagents?.maxActiveSubagents === 'number' && subagents.maxActiveSubagents > 0
+        ? subagents.maxActiveSubagents
+        : MAX_CONCURRENCY;
+    const provider = subagents ? resolveSubagentProvider(subagents) : undefined;
+    const waves = this.findWavesForSession(sessionId);
+
+    const toWaveSnapshot = (w: WaveRecord): ParallelWaveSnapshot => {
+      const now = Date.now();
+      const workers: ParallelWorkerSnapshot[] = w.workers.map((item) => ({
+        shardId: item.shardId,
+        label: item.label,
+        ...(item.childSessionId ? { childSessionId: item.childSessionId } : {}),
+        status: item.status,
+        drivers: item.drivers,
+        writePaths: item.writePaths,
+        elapsedSec: Math.max(0, Math.round(((item.finishedAt ?? now) - item.startedAt) / 1000)),
+        guardDenials: item.guardDenials,
+        ...(item.lastDenialReason ? { lastDenialReason: item.lastDenialReason } : {}),
+        ...(item.summary ? { summary: item.summary.slice(0, 240) } : {}),
+        ...(item.error ? { error: item.error.slice(0, 240) } : {}),
+        ...(item.warnings.length > 0 ? { warnings: item.warnings } : {}),
+      }));
+      return {
+        waveId: w.waveId,
+        stepId: w.stepId,
+        mode: w.mode,
+        concurrency: w.concurrency,
+        startedAt: new Date(w.startedAt).toISOString(),
+        ...(w.finishedAt ? { finishedAt: new Date(w.finishedAt).toISOString() } : {}),
+        active: !w.finishedAt,
+        total: workers.length,
+        running: workers.filter((x) => x.status === 'running').length,
+        completed: workers.filter((x) => x.status === 'completed').length,
+        blocked: workers.filter((x) => x.status === 'blocked').length,
+        failed: workers.filter((x) => x.status === 'failed' || x.status === 'timed_out').length,
+        aborted: workers.filter((x) => x.status === 'aborted').length,
+        totalGuardDenials: workers.reduce((acc, x) => acc + x.guardDenials, 0),
+        auditWarnings: w.auditWarnings,
+        workers,
+      };
+    };
+
+    const snapshots = waves.map(toWaveSnapshot);
+    const activeWave = snapshots.find((s) => s.active);
+    const activeWorkers = activeWave ? activeWave.running : 0;
+
+    return {
+      enabled: settings.enabled,
+      maxConcurrency: settings.maxConcurrency,
+      effectiveMaxConcurrency: Math.min(settings.maxConcurrency, hostMaxConcurrency),
+      hostMaxConcurrency,
+      timeoutSec: settings.timeoutSec,
+      subagentsAvailable: Boolean(provider && (subagents?.resolveMaxDepth?.() ?? 0) > 0),
+      ...(provider ? { providerName: provider.name } : {}),
+      activeWorkers,
+      ...(activeWave ? { activeWave } : {}),
+      recentWaves: snapshots.slice(0, 5),
+    };
+  }
+
+  releaseSession(sessionId: string): void {
+    const run = this.runs.get(sessionId);
+    run?.controller.abort();
+    this.sessionSettings.delete(sessionId);
+    this.wavesByParent.delete(sessionId);
+  }
+
+  /** Reset state (used in tests and plugin teardown). */
+  reset(): Promise<void> {
+    if (this.resetting) return this.resetting;
+    const runs = [...this.runs.values()];
+    this.resetting = Promise.allSettled(runs.map(run => run.done)).then(() => {
+      this.activeByChildId.clear();
+      this.wavesByParent.clear();
+      this.sessionSettings.clear();
+      this.resetting = undefined;
+    });
+    for (const run of runs) run.controller.abort();
+    return this.resetting;
+  }
+
+  private recordWave(parentSessionId: string, wave: WaveRecord): void {
+    const key = parentSessionId || '__default__';
+    const list = this.wavesByParent.get(key) ?? [];
+    list.unshift(wave);
+    if (list.length > 5) list.length = 5;
+    this.wavesByParent.set(key, list);
+  }
+
+  private findWavesForSession(sessionId: string): WaveRecord[] {
+    const key = sessionId?.trim();
+    if (key && this.wavesByParent.has(key)) {
+      return this.wavesByParent.get(key)!;
+    }
+    // Single-session fallback when sessionId is empty
+    if (!key && this.wavesByParent.size === 1) {
+      return [...this.wavesByParent.values()][0];
+    }
+    return [];
+  }
+}
+
+export const drvportParallelManager = new DrvportParallelManager();

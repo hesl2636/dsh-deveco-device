@@ -13,6 +13,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { readService, resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import { listSerialPorts } from '../native-tools/oh_serial.js';
 import { parseJsonLine } from '../drvport/hooks.js';
+import { drvportParallelManager } from '../drvport/parallel.js';
 import {
   execArgvInTarget,
   isDrvportInstalledInTarget,
@@ -609,5 +610,6 @@ export async function collectDashboardSnapshot(
       recentLogs: [...recentLogs, ...winUartLogs].slice(0, 10),
       error: serialResult.error,
     },
+    parallel: drvportParallelManager.getPanelState(ctx, sessionId),
   };
 }

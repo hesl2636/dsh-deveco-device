@@ -4,6 +4,8 @@
  * across Electron DSH Desktop and `dsh web`.
  */
 
+import { isParallelControlRequest } from './types.js';
+
 const PACKAGE_NAME = 'dsh-deveco-device';
 const SERVICE_NAME = 'devecoPanel';
 
@@ -24,6 +26,22 @@ function createAnyCodec(typeSymbol: string, jsonSchema?: Record<string, unknown>
     ...(jsonSchema ? { jsonSchema } : {}),
   };
 }
+
+const parallelControlCodec = {
+  mode: 'strict' as const,
+  typeSymbol: `${PACKAGE_NAME}#ParallelControlRequest`,
+  create: () => ({
+    safeParse(value: unknown) {
+      return isParallelControlRequest(value)
+        ? { success: true as const, data: value }
+        : { success: false as const, error: { issues: [{ path: [], message: 'Invalid parallel control request' }] } };
+    },
+    parse(value: unknown) {
+      if (!isParallelControlRequest(value)) throw new TypeError('Invalid parallel control request');
+      return value;
+    },
+  }),
+};
 
 function createStringCodec(typeSymbol: string) {
   const schema = {
@@ -217,6 +235,26 @@ export const DEVECO_PANEL_DESCRIPTORS = [
       },
     ],
     result: createAnyCodec(`${PACKAGE_NAME}#PanelActionResponse`),
+  },
+  {
+    id: `${PACKAGE_NAME}#${SERVICE_NAME}/controlParallel`,
+    service: SERVICE_NAME,
+    namespace: SERVICE_NAME,
+    method: 'controlParallel',
+    description: 'Configure drvport parallel subagent settings or interrupt a running worker/wave.',
+    invocation: { kind: 'direct' as const },
+    parameters: [
+      sessionIdParam,
+      {
+        name: 'request',
+        wire: 'request',
+        description: 'Parallel control request payload (set-config / cancel-worker / cancel-wave).',
+        source: 'json' as const,
+        codec: parallelControlCodec,
+        strictCodec: parallelControlCodec,
+      },
+    ],
+    result: createAnyCodec(`${PACKAGE_NAME}#ParallelControlResponse`),
   },
   {
     id: `${PACKAGE_NAME}#${SERVICE_NAME}/watch`,

@@ -21,6 +21,12 @@ export interface PluginConfig {
   wslWorkdir?: string;
   /** Automatically open the native DSH Right Sidebar panel when `/hm2b-run` starts (default: true). */
   autoOpenSidebarPanel?: boolean;
+  /** Enable controllable intra-step parallel subagents for drvport heavy steps (default: true). */
+  enableParallelSubagents?: boolean;
+  /** Default max concurrent subagents per drvport wave (1-8, default: 4). */
+  parallelMaxConcurrency?: number;
+  /** Default per-worker timeout in seconds (60-1800, default: 600). */
+  parallelTimeoutSec?: number;
   /** Custom root directory for Keil MDK conversion workspaces. */
   keilWorkRoot?: string;
   /** Custom git URL for Keil converter templates repository. */
@@ -45,6 +51,15 @@ export const Config = Schema.object({
   autoOpenSidebarPanel: Schema.boolean()
     .default(true)
     .description('Automatically reveal the native DSH Right Sidebar panel when /hm2b-run is invoked.'),
+  enableParallelSubagents: Schema.boolean()
+    .default(true)
+    .description('Enable controllable intra-step parallel subagents (oh_drvport_parallel) during drvport heavy steps.'),
+  parallelMaxConcurrency: Schema.number()
+    .default(4)
+    .description('Default maximum concurrent subagent workers per drvport wave (1-8, clamped to DSH maxActiveSubagents).'),
+  parallelTimeoutSec: Schema.number()
+    .default(600)
+    .description('Default per-worker timeout in seconds for parallel drvport shards (60-1800, default 600).'),
   keilWorkRoot: Schema.string()
     .description('Custom root directory for Keil MDK conversion working copies.'),
   keilConverterUrl: Schema.string()
@@ -55,6 +70,9 @@ let activeConfig: PluginConfig = {
   enableLegacyCommandAliases: true,
   enableWslBridge: true,
   autoOpenSidebarPanel: true,
+  enableParallelSubagents: true,
+  parallelMaxConcurrency: 4,
+  parallelTimeoutSec: 600,
 };
 
 export function setActiveConfig(config?: PluginConfig): void {
@@ -62,6 +80,9 @@ export function setActiveConfig(config?: PluginConfig): void {
     enableLegacyCommandAliases: true,
     enableWslBridge: true,
     autoOpenSidebarPanel: true,
+    enableParallelSubagents: true,
+    parallelMaxConcurrency: 4,
+    parallelTimeoutSec: 600,
     ...(config ?? {}),
   };
 }

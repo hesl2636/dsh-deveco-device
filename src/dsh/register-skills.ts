@@ -115,7 +115,7 @@ export function registerAllSkills(ctx: Context): () => void {
   // 2. Register all 28 L1-AI-Adapter drvport skills from assets/drvport/skills/*/SKILL.md
   registerSkillDirectoryTree(resolveBundledDrvportSkillsDir());
 
-  // 2. Register 7 specialist Agent role definitions as model-invocable role skills (`oh-role-*`)
+  // 3. Register specialist Agent role definitions as model-invocable role skills (`oh-role-*`)
   const agentsRoot = resolveBundledAgentsDir();
   if (fs.existsSync(agentsRoot)) {
     const files = fs.readdirSync(agentsRoot).filter((f) => f.endsWith('.md')).sort();
