@@ -219,6 +219,26 @@ export const DEVECO_PANEL_DESCRIPTORS = [
     result: createAnyCodec(`${PACKAGE_NAME}#PanelActionResponse`),
   },
   {
+    id: `${PACKAGE_NAME}#${SERVICE_NAME}/controlParallel`,
+    service: SERVICE_NAME,
+    namespace: SERVICE_NAME,
+    method: 'controlParallel',
+    description: 'Configure drvport parallel subagent settings or interrupt a running worker/wave.',
+    invocation: { kind: 'direct' as const },
+    parameters: [
+      sessionIdParam,
+      {
+        name: 'request',
+        wire: 'request',
+        description: 'Parallel control request payload (set-config / cancel-worker / cancel-wave).',
+        source: 'json' as const,
+        codec: createAnyCodec(`${PACKAGE_NAME}#ParallelControlRequest`),
+        strictCodec: createAnyCodec(`${PACKAGE_NAME}#ParallelControlRequest`),
+      },
+    ],
+    result: createAnyCodec(`${PACKAGE_NAME}#ParallelControlResponse`),
+  },
+  {
     id: `${PACKAGE_NAME}#${SERVICE_NAME}/watch`,
     service: SERVICE_NAME,
     namespace: SERVICE_NAME,

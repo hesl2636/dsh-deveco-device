@@ -26,6 +26,7 @@ import { createTool as createOhSource } from '../native-tools/oh_source.js';
 import { createTool as createOhSerial } from '../native-tools/oh_serial.js';
 import { createTool as createOhEnv } from '../native-tools/oh_env.js';
 import { createTool as createOhDrvportInstall } from '../drvport/installer.js';
+import { createDrvportParallelToolDefinition } from '../drvport/parallel-tool.js';
 import {
   createWslEnvTool,
   createWslExecTool,
@@ -149,6 +150,7 @@ export const REGISTERED_TOOL_NAMES = [
   'oh_serial',
   'oh_env',
   'oh_drvport_install',
+  'oh_drvport_parallel',
   'oh_wsl_exec',
   'oh_wsl_fs',
   'oh_wsl_env',
@@ -175,6 +177,19 @@ export function registerAllTools(ctx: Context): () => void {
         error instanceof Error ? error.message : String(error),
       );
     }
+  }
+
+  try {
+    const parallelDef = createDrvportParallelToolDefinition(ctx);
+    const dispose = tools.register(parallelDef);
+    if (typeof dispose === 'function') {
+      disposers.push(dispose);
+    }
+  } catch (error) {
+    ctx.logger?.warn?.(
+      'dsh-deveco-device: failed to register oh_drvport_parallel (%s)',
+      error instanceof Error ? error.message : String(error),
+    );
   }
 
   return () => {

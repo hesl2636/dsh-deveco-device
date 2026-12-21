@@ -7,6 +7,7 @@ import http from 'node:http';
 import type { Context } from '@deepseek-ai/cordis';
 import type { CommandRuntime } from '@deepseek-ai/dsh-commands';
 import { readService } from '../dsh/tool-adapter.js';
+import { drvportParallelManager } from '../drvport/parallel.js';
 import { installDrvportPackInTarget, probeWslEnvironment, type WslEnvironmentReport } from '../wsl/bridge.js';
 import { resolveDrvportTarget, saveWslBinding } from '../wsl/target.js';
 import { collectDashboardSnapshot, resolveAgentWorkspace } from './snapshot.js';
@@ -16,6 +17,8 @@ import type {
   PanelActionRequest,
   PanelActionResponse,
   PanelWatchFrame,
+  ParallelControlRequest,
+  ParallelControlResponse,
 } from './types.js';
 
 interface StreamSubscriber {
@@ -82,6 +85,7 @@ export class DevecoPanelService {
   private readonly subscribers = new Set<StreamSubscriber>();
   private readonly envCache = new Map<string, { checkedAt: string; report: WslEnvironmentReport }>();
   private readonly inFlightSnapshots = new Map<string, Promise<DashboardSnapshot>>();
+  private readonly unsubParallel: () => void;
   private fallbackServer: { server: http.Server; url: string; token: string } | null = null;
 
   constructor(private readonly ctx: Context) {
@@ -89,6 +93,9 @@ export class DevecoPanelService {
       service: this,
       serviceKey: 'devecoPanel',
       namespace: 'devecoPanel',
+    });
+    this.unsubParallel = drvportParallelManager.onChange((sessionId, reason) => {
+      this.notifyRefresh(sessionId, reason);
     });
   }
 
@@ -187,6 +194,12 @@ export class DevecoPanelService {
         commandLine,
       };
     }
+  }
+
+  async controlParallel(sessionId: string, request: ParallelControlRequest): Promise<ParallelControlResponse> {
+    const res = await drvportParallelManager.handleControl(this.ctx, sessionId, request);
+    this.notifyRefresh(sessionId, `parallel-${request.kind}`);
+    return res;
   }
 
   async *watch(sessionId: string, signal?: AbortSignal): AsyncIterable<PanelWatchFrame> {
@@ -333,6 +346,11 @@ export class DevecoPanelService {
   }
 
   dispose(): void {
+    try {
+      this.unsubParallel();
+    } catch {
+      // ignore
+    }
     for (const sub of this.subscribers) {
       sub.close();
     }

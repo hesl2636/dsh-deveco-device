@@ -63,7 +63,7 @@ describe('dsh-deveco-device Cordis plugin integration', () => {
     }
   });
 
-  it('registers all 24 tools with valid DSH JSON Schemas, 43 skills, and 15 commands, then cleanly disposes', async () => {
+  it('registers all 25 tools with valid DSH JSON Schemas, 44 skills, and 16 commands, then cleanly disposes', async () => {
     const { ctx, registeredTools, registeredCommands, registeredSkills } = createMockHost();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-deveco-int-'));
     tempDirs.push(tmpDir);
@@ -96,6 +96,7 @@ describe('dsh-deveco-device Cordis plugin integration', () => {
       'd21x-native-port',
       'oh-role-conductor',
       'oh-role-drvport-architect',
+      'oh-role-drvport-worker',
       'oh-role-code-agent',
       'oh-role-code-reviewer',
       'oh-role-build-fix',
@@ -122,6 +123,7 @@ describe('dsh-deveco-device Cordis plugin integration', () => {
       'hm2b-cancel',
       'hm2b-wsl',
       'hm2b-ui',
+      'hm2b-parallel',
       'chipadapt',
       'oh-review',
       'oh-debug',

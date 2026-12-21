@@ -124,8 +124,8 @@ describe('WSL transparent bridge & native DSH Right Sidebar Panel', () => {
   it('exposes valid Typert host/remote descriptors and streams open-panel events from DevecoPanelService', async () => {
     expect(DEVECO_TYPERT_HOST_CONTRIBUTION.package).toBe('dsh-deveco-device');
     expect(DEVECO_TYPERT_HOST_CONTRIBUTION.face).toBe('host');
-    expect(DEVECO_TYPERT_HOST_CONTRIBUTION.invocations.length).toBe(6);
-    expect(DEVECO_TYPERT_REMOTE_CONTRIBUTION.descriptors.length).toBe(6);
+    expect(DEVECO_TYPERT_HOST_CONTRIBUTION.invocations.length).toBe(7);
+    expect(DEVECO_TYPERT_REMOTE_CONTRIBUTION.descriptors.length).toBe(7);
 
     const ctx = new Context();
     const service = new DevecoPanelService(ctx);

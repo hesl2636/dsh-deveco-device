@@ -49,6 +49,76 @@ export interface BurnArtifactSummary {
   mtimeIso?: string;
 }
 
+export type ParallelWorkerMode = 'readonly' | 'scoped_write';
+
+export type ParallelWorkerStatus = 'queued' | 'running' | 'completed' | 'failed' | 'aborted' | 'timed_out';
+
+export interface ParallelWorkerSnapshot {
+  shardId: string;
+  label: string;
+  childSessionId?: string;
+  status: ParallelWorkerStatus;
+  drivers: string[];
+  writePaths: string[];
+  elapsedSec: number;
+  guardDenials: number;
+  lastDenialReason?: string;
+  summary?: string;
+  error?: string;
+  warnings?: string[];
+}
+
+export interface ParallelWaveSnapshot {
+  waveId: string;
+  stepId: string;
+  mode: ParallelWorkerMode;
+  concurrency: number;
+  startedAt: string;
+  finishedAt?: string;
+  active: boolean;
+  total: number;
+  running: number;
+  completed: number;
+  failed: number;
+  aborted: number;
+  totalGuardDenials: number;
+  auditWarnings: string[];
+  workers: ParallelWorkerSnapshot[];
+}
+
+export interface ParallelPanelState {
+  enabled: boolean;
+  maxConcurrency: number;
+  effectiveMaxConcurrency: number;
+  hostMaxConcurrency: number;
+  timeoutSec: number;
+  subagentsAvailable: boolean;
+  providerName?: string;
+  activeWorkers: number;
+  activeWave?: ParallelWaveSnapshot;
+  recentWaves: ParallelWaveSnapshot[];
+}
+
+export type ParallelControlRequest =
+  | {
+      kind: 'set-config';
+      enabled?: boolean;
+      maxConcurrency?: number;
+      timeoutSec?: number;
+    }
+  | {
+      kind: 'cancel-worker';
+      shardId: string;
+    }
+  | {
+      kind: 'cancel-wave';
+    };
+
+export interface ParallelControlResponse {
+  ok: boolean;
+  message: string;
+}
+
 export interface DashboardSnapshot {
   generatedAt: string;
   sessionId: string;
@@ -123,6 +193,7 @@ export interface DashboardSnapshot {
     recentLogs: BurnArtifactSummary[];
     error?: string;
   };
+  parallel?: ParallelPanelState;
 }
 
 export type PanelActionRequest =

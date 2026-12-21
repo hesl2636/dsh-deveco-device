@@ -32,6 +32,7 @@ import {
   resolveDrvportTarget,
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
+import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
 
 export const SHIM_REL_PATH = path.join('.hm2b', 'shims', 'hook.mjs');
 export const RUNNER_REL_PATH = path.join('.hm2b', 'bin', 'hm2b.js');
@@ -379,10 +380,20 @@ export async function handleTurnStopping(params: {
 
     // In Windows→WSL bridge mode, prepend a concise execution-target reminder so the
     // agent keeps running hm2b / Linux build commands through `oh_wsl_exec` / `oh_wsl_fs`.
-    const effectiveSteerText =
-      runtime.target.mode === 'wsl'
-        ? `[WSL 桥接提示：当前运行在 WSL (${runtime.target.distro}) 目录 ${runtime.target.linuxWorkdir}，请使用 oh_wsl_exec / oh_wsl_fs 执行 Linux 命令与源码编辑，宿主机串口/烧录可使用本地工具。]\n\n${text}`
-        : text;
+    const hints: string[] = [];
+    if (runtime.target.mode === 'wsl') {
+      hints.push(
+        `[WSL 桥接提示：当前运行在 WSL (${runtime.target.distro}) 目录 ${runtime.target.linuxWorkdir}，请使用 oh_wsl_exec / oh_wsl_fs 执行 Linux 命令与源码编辑，宿主机串口/烧录可使用本地工具。]`,
+      );
+    }
+    const parallelSettings = drvportParallelManager.getSettings(sessionId);
+    const recMode = RECOMMENDED_PARALLEL_STEPS[stepId];
+    if (parallelSettings.enabled && recMode) {
+      hints.push(
+        `[并发加速提示：当前步骤 \`${stepId}\` 支持步骤内分片并发，可调用 \`oh_drvport_parallel\`（推荐 mode="${recMode}"，当前上限 ${parallelSettings.maxConcurrency}）拆片并行执行后再统一汇总提交。]`,
+      );
+    }
+    const effectiveSteerText = hints.length > 0 ? `${hints.join('\n')}\n\n${text}` : text;
 
     state.pendingKey = key;
     try {
@@ -593,11 +604,13 @@ export function registerDrvportHooks(ctx: Context): () => void {
     async (payload: { agent: Agent; turn: number; signal: AbortSignal }) => {
       const agent = payload?.agent;
       if (!agent || typeof agent.steer !== 'function') return;
+      const sessionId = String(agent.id ?? '');
+      // Never auto-steer managed parallel worker children — only the Lead agent owns hm2b progression.
+      if (drvportParallelManager.isManagedWorker(sessionId)) return;
       const hostDir = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(hostDir);
       if (!isDrvportProject(target)) return;
 
-      const sessionId = String(agent.id ?? '');
       const targetKey = target.mode === 'wsl' ? `wsl:${target.distro}:${target.linuxWorkdir}` : target.linuxWorkdir;
       const state = getIdleState(targetKey, sessionId);
       const runtime = defaultRuntime({ target });
@@ -623,6 +636,28 @@ export function registerDrvportHooks(ctx: Context): () => void {
       exec: ToolExecution,
       next: () => Promise<PreToolDecision>,
     ): Promise<PreToolDecision> => {
+      // 1. Enforce strict write-scope & anti-contention guardrails for managed parallel subagent workers
+      const workerAgentId = exec?.agent ? String(exec.agent.id ?? '') : '';
+      if (workerAgentId) {
+        const workerVerdict = drvportParallelManager.guardWorkerToolCall(
+          workerAgentId,
+          exec.name,
+          exec.arguments,
+        );
+        if (workerVerdict.blocked) {
+          const reason = workerVerdict.reason ?? 'denied by drvport parallel worker guard';
+          return {
+            kind: 'deny',
+            reason,
+            info: {
+              name: 'DrvportParallelGuardError',
+              code: workerVerdict.code ?? 'DRVPORT_PARALLEL_GUARD',
+              reason,
+            },
+          };
+        }
+      }
+
       const hostDir = exec?.host?.cwd || resolveSessionDirectory(ctx, exec?.agent);
       const target = resolveDrvportTarget(hostDir);
       if (!isDrvportProject(target)) {
