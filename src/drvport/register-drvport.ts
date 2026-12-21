@@ -23,6 +23,7 @@ import { resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import {
   drvportParallelManager,
   formatParallelTimeout,
+  MAX_TIMEOUT_SEC,
   RECOMMENDED_PARALLEL_STEPS,
 } from './parallel.js';
 import {
@@ -593,10 +594,10 @@ export function registerDrvportCommands(
           const isUnlimited =
             rawVal === '0' || rawVal === 'off' || rawVal === 'none' || rawVal === 'unlimited' || rawVal === '不限时';
           const sec = isUnlimited ? 0 : Number(rawVal);
-          if (!isUnlimited && (!Number.isInteger(sec) || sec < 60)) {
+          if (!isUnlimited && (!Number.isSafeInteger(sec) || sec < 60 || sec > MAX_TIMEOUT_SEC)) {
             return {
               kind: 'error',
-              text: '用法：`/hm2b-parallel timeout <秒数|0>`（输入 >= 60 的整数且不设上限，或传 `0` / `off` 表示不限时；默认 1200s）。',
+              text: '用法：`/hm2b-parallel timeout <秒数|0>`（输入 >= 60 的安全整数，或传 `0` / `off` 表示不限时；默认 1200s）。',
             };
           }
           const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec });

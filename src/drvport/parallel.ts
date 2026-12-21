@@ -13,7 +13,8 @@
  *     `.drvport/evidence/**`, `workflows/*.yaml`, `hm2b submit`, concurrent `git fetch`/
  *     `sparse-checkout`/`commit` (`index.lock` protection), and concurrent `scons`/`AiBurn`/flash.
  * - Bounded concurrency pool (`default 4`, tunable `1..8`, clamped to DSH `maxActiveSubagents`),
- *   per-worker timeout (`default 600s`), `collect_all` partial failure aggregation,
+ *   per-worker timeout (`default 1200s`, `0` = unlimited, no upper cap),
+ *   `collect_all` partial failure aggregation,
  *   post-wave anti-cheat audit (`#define ... rt_*` macro alias check), and live per-worker
  *   interruption & Right Sidebar Panel observability.
  */
@@ -345,10 +346,17 @@ export function clampConcurrency(value: unknown, fallback = DEFAULT_CONCURRENCY)
 }
 
 export function clampTimeoutSec(value: unknown, fallback = DEFAULT_TIMEOUT_SEC): number {
-  const n = typeof value === 'number' ? value : Number(value);
+  const n =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : NaN;
   if (!Number.isFinite(n) || n < 0) return fallback;
-  if (Math.floor(n) === 0) return 0;
-  return Math.max(MIN_TIMEOUT_SEC, Math.floor(n));
+  // Only an explicit numeric 0 disables the timeout. Fractional values in (0, 1)
+  // must NOT silently turn into "unlimited" — they fall into the >= 60s floor.
+  if (n === 0) return 0;
+  return Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, Math.floor(n)));
 }
 
 /**
@@ -653,16 +661,6 @@ process.stdout.write(JSON.stringify({ findings, incomplete }));
 
 export const TELEMETRY_SCHEMA = 'dsh.drvport.telemetry/v1';
 
-export interface PersistedDriverTelemetry {
-  totalSec: number;
-  exactSec: number;
-  sharedSec: number;
-  byStep: Record<string, number>;
-  waves: number;
-  lastStatus?: ParallelWorkerStatus;
-  lastBlockers?: string[];
-}
-
 export interface PersistedWaveTelemetry {
   waveId: string;
   stepId: string;
@@ -674,85 +672,16 @@ export interface PersistedWaveTelemetry {
     status: ParallelWorkerStatus;
     drivers: string[];
     durationSec: number;
-    exact: boolean;
     blockers?: string[];
   }>;
 }
 
-export interface PersistedTelemetryFile {
-  schema: typeof TELEMETRY_SCHEMA;
-  run_id: string;
-  updated_at: string;
-  waves: PersistedWaveTelemetry[];
-  drivers: Record<string, PersistedDriverTelemetry>;
-}
-
-export function mergeWaveIntoTelemetry(
-  existing: PersistedTelemetryFile | null | undefined,
-  runId: string,
-  waveEntry: PersistedWaveTelemetry,
-): PersistedTelemetryFile {
-  const base: PersistedTelemetryFile =
-    existing && existing.schema === TELEMETRY_SCHEMA && existing.run_id === runId
-      ? {
-          schema: TELEMETRY_SCHEMA,
-          run_id: runId,
-          updated_at: new Date().toISOString(),
-          waves: Array.isArray(existing.waves) ? [...existing.waves] : [],
-          drivers: { ...(existing.drivers ?? {}) },
-        }
-      : {
-          schema: TELEMETRY_SCHEMA,
-          run_id: runId,
-          updated_at: new Date().toISOString(),
-          waves: [],
-          drivers: {},
-        };
-
-  if (base.waves.some((w) => w.waveId === waveEntry.waveId)) {
-    return base;
-  }
-
-  base.waves.push(waveEntry);
-  if (base.waves.length > 30) {
-    base.waves = base.waves.slice(-30);
-  }
-
-  for (const w of waveEntry.workers) {
-    const uniqueDrivers = [...new Set(w.drivers.map((d) => d.trim().toLowerCase()).filter(Boolean))];
-    if (uniqueDrivers.length === 0) continue;
-    const isExact = uniqueDrivers.length === 1;
-    const shareSec = isExact ? w.durationSec : Math.max(1, Math.round(w.durationSec / uniqueDrivers.length));
-    for (const drv of uniqueDrivers) {
-      const prev = base.drivers[drv] ?? {
-        totalSec: 0,
-        exactSec: 0,
-        sharedSec: 0,
-        byStep: {},
-        waves: 0,
-      };
-      const byStep = { ...prev.byStep };
-      byStep[waveEntry.stepId] = (byStep[waveEntry.stepId] ?? 0) + shareSec;
-      base.drivers[drv] = {
-        totalSec: prev.totalSec + shareSec,
-        exactSec: prev.exactSec + (isExact ? shareSec : 0),
-        sharedSec: prev.sharedSec + (isExact ? 0 : shareSec),
-        byStep,
-        waves: prev.waves + 1,
-        lastStatus: w.status,
-        ...(w.blockers && w.blockers.length > 0
-          ? { lastBlockers: w.blockers.slice(0, 4).map((b) => b.slice(0, 180)) }
-          : prev.lastBlockers && w.status !== 'completed'
-            ? { lastBlockers: prev.lastBlockers }
-            : {}),
-      };
-    }
-  }
-
-  return base;
-}
-
-const PERSIST_TELEMETRY_SCRIPT = `
+/**
+ * The single production implementation of telemetry persistence, executed with
+ * WSL/local `node -e`. Exported so regression tests exercise the real script
+ * (instead of a second TypeScript copy that could drift).
+ */
+export const PERSIST_TELEMETRY_SCRIPT = `
 const fs = require('node:fs');
 const path = require('node:path');
 const req = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -763,46 +692,102 @@ const hooksDir = path.join(root, '.hm2b', 'runs', '.hooks');
 if (!fs.existsSync(path.join(root, '.hm2b'))) process.exit(0);
 fs.mkdirSync(hooksDir, { recursive: true });
 const filePath = path.join(hooksDir, 'telemetry-' + safeRun + '.json');
-let existing = null;
-try {
-  if (fs.existsSync(filePath)) existing = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-} catch {}
-const base = existing && existing.schema === 'dsh.drvport.telemetry/v1' && existing.run_id === req.runId
-  ? { schema: 'dsh.drvport.telemetry/v1', run_id: req.runId, updated_at: req.updatedAt, waves: Array.isArray(existing.waves) ? existing.waves.slice() : [], drivers: Object.assign({}, existing.drivers) }
-  : { schema: 'dsh.drvport.telemetry/v1', run_id: req.runId, updated_at: req.updatedAt, waves: [], drivers: {} };
-const wave = req.wave;
-if (!base.waves.some((w) => w && w.waveId === wave.waveId)) {
-  base.waves.push(wave);
-  if (base.waves.length > 30) base.waves = base.waves.slice(-30);
-  for (const w of wave.workers || []) {
-    const drvs = [...new Set((w.drivers || []).map((d) => String(d).trim().toLowerCase()).filter(Boolean))];
-    if (!drvs.length) continue;
-    const isExact = drvs.length === 1;
-    const shareSec = isExact ? w.durationSec : Math.max(1, Math.round(w.durationSec / drvs.length));
-    for (const drv of drvs) {
-      const prev = base.drivers[drv] || { totalSec: 0, exactSec: 0, sharedSec: 0, byStep: {}, waves: 0 };
-      const byStep = Object.assign({}, prev.byStep);
-      byStep[wave.stepId] = (byStep[wave.stepId] || 0) + shareSec;
-      const next = {
-        totalSec: (prev.totalSec || 0) + shareSec,
-        exactSec: (prev.exactSec || 0) + (isExact ? shareSec : 0),
-        sharedSec: (prev.sharedSec || 0) + (isExact ? 0 : shareSec),
-        byStep,
-        waves: (prev.waves || 0) + 1,
-        lastStatus: w.status,
-      };
-      if (Array.isArray(w.blockers) && w.blockers.length > 0) {
-        next.lastBlockers = w.blockers.slice(0, 4).map((b) => String(b).slice(0, 180));
-      } else if (Array.isArray(prev.lastBlockers) && w.status !== 'completed') {
-        next.lastBlockers = prev.lastBlockers;
+// Serialize read-modify-write across concurrent runs/processes for the same runId.
+const lockPath = filePath + '.lock';
+let lockFd = null;
+for (let i = 0; i < 80; i += 1) {
+  try {
+    lockFd = fs.openSync(lockPath, 'wx');
+    break;
+  } catch (err) {
+    if (!err || err.code !== 'EEXIST') throw err;
+    try {
+      const st = fs.statSync(lockPath);
+      if (Date.now() - st.mtimeMs > 15000) {
+        fs.unlinkSync(lockPath);
+        continue;
       }
-      base.drivers[drv] = next;
-    }
+    } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
 }
-const tmp = filePath + '.tmp.' + process.pid;
-fs.writeFileSync(tmp, JSON.stringify(base, null, 2), 'utf8');
-fs.renameSync(tmp, filePath);
+if (lockFd === null) {
+  console.error('telemetry lock timeout');
+  process.exit(1);
+}
+let tmp = '';
+try {
+  let existing = null;
+  try {
+    if (fs.existsSync(filePath)) existing = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {}
+  const base = existing && existing.schema === 'dsh.drvport.telemetry/v1' && existing.run_id === req.runId
+    ? {
+        schema: 'dsh.drvport.telemetry/v1',
+        run_id: req.runId,
+        updated_at: req.updatedAt,
+        waves: Array.isArray(existing.waves) ? existing.waves.slice() : [],
+        drivers: Object.assign(Object.create(null), existing.drivers || {}),
+      }
+    : {
+        schema: 'dsh.drvport.telemetry/v1',
+        run_id: req.runId,
+        updated_at: req.updatedAt,
+        waves: [],
+        drivers: Object.create(null),
+      };
+  const wave = req.wave;
+  if (wave && !base.waves.some((w) => w && w.waveId === wave.waveId)) {
+    base.waves.push(wave);
+    if (base.waves.length > 30) base.waves = base.waves.slice(-30);
+    for (const w of wave.workers || []) {
+      const drvs = [...new Set((w.drivers || []).map((d) => String(d).trim().toLowerCase()).filter(Boolean))];
+      if (!drvs.length) continue;
+      const rawDur = Number(w.durationSec);
+      const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+      const isExact = drvs.length === 1;
+      // Proportional share: sums back to the shard duration (0 stays 0, no min-1s inflation).
+      const shareSec = isExact ? dur : dur / drvs.length;
+      for (const drv of drvs) {
+        const hasPrev = Object.prototype.hasOwnProperty.call(base.drivers, drv);
+        const prev = hasPrev && base.drivers[drv] && typeof base.drivers[drv] === 'object'
+          ? base.drivers[drv]
+          : { totalSec: 0, exactSec: 0, sharedSec: 0, byStep: {}, waves: 0 };
+        const byStep = Object.assign(Object.create(null), prev.byStep || {});
+        byStep[wave.stepId] = (Number(byStep[wave.stepId]) || 0) + shareSec;
+        const next = {
+          totalSec: (Number(prev.totalSec) || 0) + shareSec,
+          exactSec: (Number(prev.exactSec) || 0) + (isExact ? shareSec : 0),
+          sharedSec: (Number(prev.sharedSec) || 0) + (isExact ? 0 : shareSec),
+          byStep,
+          waves: (Number(prev.waves) || 0) + 1,
+          lastStatus: w.status,
+        };
+        if (Array.isArray(w.blockers) && w.blockers.length > 0) {
+          next.lastBlockers = w.blockers.slice(0, 4).map((b) => String(b).slice(0, 180));
+        } else if (Array.isArray(prev.lastBlockers) && w.status !== 'completed') {
+          next.lastBlockers = prev.lastBlockers;
+        }
+        base.drivers[drv] = next;
+      }
+    }
+  }
+  tmp = filePath + '.tmp.' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(base, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+} finally {
+  if (tmp) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {}
+  }
+  try {
+    fs.closeSync(lockFd);
+  } catch {}
+  try {
+    fs.unlinkSync(lockPath);
+  } catch {}
+}
 `;
 
 async function persistWaveTelemetry(
@@ -810,6 +795,7 @@ async function persistWaveTelemetry(
   runId: string | undefined,
   wave: WaveRecord,
   outcomes: ParallelWorkerOutcome[],
+  finishedAt: number,
 ): Promise<void> {
   if (!runId || outcomes.every((w) => w.drivers.length === 0)) return;
   const waveEntry: PersistedWaveTelemetry = {
@@ -817,23 +803,28 @@ async function persistWaveTelemetry(
     stepId: wave.stepId,
     mode: wave.mode,
     startedAt: new Date(wave.startedAt).toISOString(),
-    finishedAt: new Date(wave.finishedAt ?? Date.now()).toISOString(),
+    finishedAt: new Date(finishedAt).toISOString(),
     workers: outcomes.map((w) => ({
       shardId: w.shardId,
       status: w.status,
       drivers: w.drivers,
       durationSec: w.durationSec,
-      exact: w.drivers.length === 1,
       ...(w.blockers.length > 0 ? { blockers: w.blockers.slice(0, 4) } : {}),
     })),
   };
   try {
-    await execArgvInTarget(target, ['node', '-e', PERSIST_TELEMETRY_SCRIPT], {
+    const res = await execArgvInTarget(target, ['node', '-e', PERSIST_TELEMETRY_SCRIPT], {
       input: JSON.stringify({ runId, updatedAt: new Date().toISOString(), wave: waveEntry }),
-      timeoutMs: 6_000,
+      timeoutMs: 8_000,
     });
-  } catch {
+    if (res.exitCode !== 0 || res.timedOut) {
+      console.warn(
+        `[drvport] telemetry persist failed (exit=${res.exitCode}${res.timedOut ? ', timedOut' : ''}): ${(res.stderr || '').trim().slice(0, 200)}`,
+      );
+    }
+  } catch (err) {
     // telemetry persistence is best-effort and must never disrupt wave results
+    console.warn(`[drvport] telemetry persist failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -1230,6 +1221,8 @@ export class DrvportParallelManager {
       if (worker.abortController.signal.aborted) {
         worker.status = 'aborted';
         worker.finishedAt = Date.now();
+        // Never started: do not charge queued wait time as this shard's duration.
+        worker.startedAt = worker.finishedAt;
         worker.error = worker.cancelReason === 'user' ? '已由用户手动中止' : '父任务已取消';
         this.emitChange(parentSessionId, `worker-aborted:${worker.shardId}`);
         return;
@@ -1344,9 +1337,7 @@ export class DrvportParallelManager {
       wave.auditWarnings.push(...auditWarnings);
     }
 
-    wave.finishedAt = Date.now();
-    this.emitChange(parentSessionId, `wave-finished:${waveId}`);
-
+    const finishedAt = Date.now();
     const outcomes: ParallelWorkerOutcome[] = workers.map((w) => ({
       shardId: w.shardId,
       label: w.label,
@@ -1354,7 +1345,7 @@ export class DrvportParallelManager {
       status: w.status,
       drivers: w.drivers,
       writePaths: w.writePaths,
-      durationSec: Math.max(0, Math.round(((w.finishedAt ?? Date.now()) - w.startedAt) / 1000)),
+      durationSec: Math.max(0, Math.round(((w.finishedAt ?? finishedAt) - w.startedAt) / 1000)),
       guardDenials: w.guardDenials,
       ...(w.lastDenialReason ? { lastDenialReason: w.lastDenialReason } : {}),
       summary: w.summary || w.error || '',
@@ -1366,7 +1357,10 @@ export class DrvportParallelManager {
     }));
 
     // Persist per-wave and per-driver duration telemetry under `.hm2b/runs/.hooks/telemetry-<runId>.json`
-    await persistWaveTelemetry(target, wave.runId, wave, outcomes);
+    // BEFORE emitting wave-finished so a refresh triggered by the event already sees the new durations.
+    wave.finishedAt = finishedAt;
+    await persistWaveTelemetry(target, wave.runId, wave, outcomes, finishedAt);
+    this.emitChange(parentSessionId, `wave-finished:${waveId}`);
 
     const completed = outcomes.filter((w) => w.status === 'completed').length;
     const blocked = outcomes.filter((w) => w.status === 'blocked').length;

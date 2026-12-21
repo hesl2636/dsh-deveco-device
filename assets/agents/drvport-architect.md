@@ -28,7 +28,7 @@ color: "#34d399"
 - **硬件缺失 / 厂商源码固有缺陷快速隔离与降级规约**：
   - 若某款驱动经核实确属**外部不可抗力硬阻塞**（例如开发板无对应外设硬件、原理图未引出、厂商原始源码缺失底层符号/存在固有编译缺陷），**严禁在该款驱动上死循环反复重试、拖死同批其余正常驱动**，也严禁编造假 PASS。
   - 并发子代理返回 `status: "blocked"` 后，主控应立即隔离并回滚该款未完成的半成品改动，让同批其余正常驱动优先顺利编译并通过门禁，同时把该款阻塞证据（报错日志、源码文件与行号、硬件缺失依据）写入诊断/已知限制记录。
-  - 若需要用户确认接线/换板/决策，调用 `hm2b pause --wait-for-user --reason-code hardware_missing|code_failure|user_decision --note "<具体原因与待办>"`；若确认本板确实不可测或不可完成，在收尾阶段 `.drvport/native-final-state.json` 按契约合法登记 `verdict: "SKIP"` 及 `status_basis`（`env_limited_recorded` / `no_cli_face` / `t2_build_only`）并附诊断证据指针。
+  - 若需要用户确认接线/换板/决策，调用 `hm2b pause --session-id <当前会话> --wait-for-user --reason-code hardware_missing|code_failure|user_decision --note "<具体原因与待办>"`；若确认本板确实不可测或不可完成，在收尾阶段 `.drvport/native-final-state.json` 按契约合法登记 `verdict: "SKIP"`、`purity` 与 `status_basis`（受限跳过通常取 `env_limited_recorded` / `no_cli_face`；`t2_build_only` / `c0_absorb_no_axis` / `board_ab_pass` 通常配 `verdict: "PASS"`，勿与 SKIP 混用）并附诊断证据指针；批次未到的驱动按任务书写 `SKIP` + `purity: "pending"` + reason「批次未到…」，不要写成硬件/源码受限跳过。
 
 ## 阶段出口
 

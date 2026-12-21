@@ -169,12 +169,15 @@ Windows 下不配置也会自动探测默认 WSL 发行版并在 Linux ext4 目�
   - `agent/turn-stopping` 自动续推自动跳过托管分片，汇总后插件还会做轻量反作弊扫描（如检测 `#define ... rt_*` 宏别名），统一交由主控合入共享文件并提交。
 - **容错与实时控制**
   - 局部失败采用 **`collect_all`** 策略：健康分片继续完成并保留成果，主控只需单独处理失败/超时分片；
+  - 每波次结束会把逐波次/逐驱动耗时持久化到 `.hm2b/runs/.hooks/telemetry-<runId>.json`，重启 DSH 后仍可在驱动矩阵查看累计耗时；多驱动分片按比例均摊并标 `~`（0 秒不虚增）；
+  - 驱动矩阵区分「受限跳过」（有诊断依据的受限终态 `SKIP`）、「终态 PASS（非上板）」（T2 `t2_build_only` / C0 `c0_absorb_no_axis` / `no_cli_face`）与「上板 PASS」（`board_ab_pass` 或板上证据）；批次模式里「批次未到」的 `SKIP` 仍计入「待开始」；
   - 随时可通过命令或右侧栏「控制与证据」调整并发度或中止单个/全部分片：
 
 ```text
 /hm2b-parallel status           # 查看当前并发配置、活跃分片与护栏拦截数
 /hm2b-parallel max 2            # 设置并发上限（1–8，自动不超过宿主 maxActiveSubagents）
-/hm2b-parallel timeout 900      # 设置单分片超时（60–1800 秒）
+/hm2b-parallel timeout 900      # 设置单分片超时（>=60 秒，无上限；默认 1200 秒）
+/hm2b-parallel timeout 0        # 不限时（0 / off / none / unlimited 均可）
 /hm2b-parallel off              # 关闭并发（不中断已运行分片，后续回退串行）
 /hm2b-parallel stop drv-uart    # 中止单个分片；省略 ID 则中止整波次
 ```
@@ -227,7 +230,7 @@ Windows 下不配置也会自动探测默认 WSL 发行版并在 Linux ext4 目�
     autoOpenSidebarPanel: true
     enableParallelSubagents: true
     parallelMaxConcurrency: 4
-    parallelTimeoutSec: 600
+    parallelTimeoutSec: 1200
 ```
 
 | 配置项 | 类型 | 默认值 | 说明 |
@@ -238,7 +241,7 @@ Windows 下不配置也会自动探测默认 WSL 发行版并在 Linux ext4 目�
 | `autoOpenSidebarPanel` | `boolean` | `true` | 调用 `/hm2b-run` 时自动展开右侧栏控制台 |
 | `enableParallelSubagents` | `boolean` | `true` | 允许新波次步骤内并发（关闭不打断已有分片） |
 | `parallelMaxConcurrency` | `number` | `4` | 并发上限（范围 `1–8`，自动夹紧至宿主上限） |
-| `parallelTimeoutSec` | `number` | `600` | 单个分片超时秒数（范围 `60–1800`） |
+| `parallelTimeoutSec` | `number` | `1200` | 单个分片超时秒数（`0` 表示不限时；`>= 60` 无上限，按安全整数；默认 1200） |
 | `casesDir` | `string` | `~/.dsh/deveco-device/cases` | `/oh-feedback` 用户案例库可写目录 |
 | `projectDir` | `string` | 当前会话目录 | 显式覆盖 OpenHarmony 工作区根目录 |
 | `enableLegacyCommandAliases` | `boolean` | `true` | 未冲突时注册 `/code-review` 与 `/debug` 别名 |

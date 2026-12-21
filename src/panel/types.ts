@@ -173,6 +173,7 @@ export type DriverLifecycleStage =
   | 'verify_static'
   | 'built'
   | 'verified'
+  | 'terminal_pass'
   | 'skipped'
   | 'blocked';
 
@@ -201,6 +202,8 @@ export interface DriverMatrixItem {
   durationByStep?: Record<string, number>;
   /** Final-state basis from `.drvport/native-final-state.json` (e.g. `env_limited_recorded`, `t2_build_only`). */
   statusBasis?: string;
+  /** Human-readable label for `statusBasis` (e.g. T2 仅构建与 HAL 审查). */
+  statusBasisLabel?: string;
   /** Human-readable reason when `stage === 'skipped'` (hardware/vendor-source limitation). */
   skipReason?: string;
   /** Concise blocker summary when `stage === 'blocked'` or a shard reported blockers. */
@@ -221,6 +224,8 @@ export interface DriverBatchSummary {
   staticPassed: number;
   built: number;
   verified: number;
+  /** Terminal PASS without board A/B evidence (T2/C0/no-CLI bases). */
+  terminalPass: number;
   skipped: number;
   blocked: number;
   activeWorkers: number;
@@ -233,6 +238,8 @@ export interface DriverMatrixState {
   built: number;
   staticPassed: number;
   inProgress: number;
+  /** Terminal PASS without board A/B evidence (T2/C0/no-CLI bases). */
+  terminalPass: number;
   skipped: number;
   blocked: number;
   pending: number;
