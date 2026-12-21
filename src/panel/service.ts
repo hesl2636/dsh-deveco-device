@@ -282,6 +282,27 @@ export class DevecoPanelService {
     }
   }
 
+  notifyCommandResult(
+    sessionId: string,
+    commandName: string,
+    result: { kind?: string; text?: string } | null | undefined,
+  ): void {
+    const resultKind: 'success' | 'error' = result?.kind === 'error' ? 'error' : 'success';
+    const text = typeof result?.text === 'string' ? result.text.trim() : '';
+    if (!text) return;
+    for (const sub of this.subscribers) {
+      if (!sessionId || !sub.sessionId || sub.sessionId === sessionId) {
+        sub.push({
+          kind: 'command-result',
+          sessionId: sessionId || sub.sessionId,
+          commandName,
+          resultKind,
+          text,
+        });
+      }
+    }
+  }
+
   /** On-demand loopback HTML dashboard fallback for TUI/headless users without DSH Desktop/Web GUI. */
   async ensureFallbackHttpServerAsync(): Promise<string | null> {
     if (this.fallbackServer) return this.fallbackServer.url;

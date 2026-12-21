@@ -25,6 +25,7 @@ import {
   resolveDrvportTarget,
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
+import { buildDriverMatrix, type DriverProbePayload } from './driver-matrix.js';
 import type {
   BurnArtifactSummary,
   DashboardSnapshot,
@@ -86,6 +87,15 @@ const out = {
   recentImages: [],
   recentLogs: [],
   taskExcerpt: '',
+  driverProbe: {
+    masterData: {},
+    inventory: [],
+    scanDrivers: [],
+    mapDrivers: [],
+    halseq: {},
+    nativeFilesByDriver: {},
+    stepFacts: {},
+  },
 };
 
 try {
@@ -206,6 +216,207 @@ if (curStep) {
     }
   }
 }
+
+// 38-driver workspace truth probe (read-only, zero pack mutations)
+try {
+  const platCandidates = [
+    path.join(root, '.drvport', 'platforms', platName + '.json'),
+    path.join(root, '.drvport', 'platforms', 'd21x.json'),
+    path.join(root, 'platforms', platName + '.json'),
+  ];
+  for (const pc of platCandidates) {
+    if (fs.existsSync(pc)) {
+      const pj = JSON.parse(fs.readFileSync(pc, 'utf8'));
+      const md = pj && pj.evidence && pj.evidence.nativeSurvey && pj.evidence.nativeSurvey.masterData;
+      if (md && typeof md === 'object') {
+        out.driverProbe.masterData = md;
+        break;
+      }
+    }
+  }
+} catch {}
+
+try {
+  const invCandidates = [
+    path.join(root, '.drvport', 'native-inventory.json'),
+    path.join(root, 'logs', 'native-inventory.json'),
+  ];
+  for (const ic of invCandidates) {
+    if (!fs.existsSync(ic)) continue;
+    const ij = JSON.parse(fs.readFileSync(ic, 'utf8'));
+    const rows = Array.isArray(ij && ij.drivers)
+      ? ij.drivers
+      : Array.isArray(ij && ij.units)
+        ? ij.units
+        : Array.isArray(ij && ij.items)
+          ? ij.items
+          : [];
+    if (rows.length > 0) {
+      out.driverProbe.inventory = rows
+        .map((r) => ({
+          name: String(r.driver || r.name || r.id || '').trim(),
+          class: r.class || r.category,
+          verify: r.verify || r.layer || r.tier,
+          files: typeof r.files === 'number' ? r.files : undefined,
+          loc: typeof r.loc === 'number' ? r.loc : undefined,
+          rtRefs: typeof r.rt_n === 'number' ? r.rt_n : typeof r.rtRefs === 'number' ? r.rtRefs : undefined,
+        }))
+        .filter((r) => r.name);
+      break;
+    }
+  }
+} catch {}
+
+const runStartMs = (() => {
+  const raw = out.state && (out.state.created_at || out.state.started_at);
+  if (typeof raw !== 'string') return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+})();
+
+function isFreshForRun(filePath) {
+  if (!runId) return false;
+  if (runStartMs === null) return true;
+  try {
+    return fs.statSync(filePath).mtimeMs >= runStartMs - 5000;
+  } catch {
+    return false;
+  }
+}
+
+// 1. Read archived hm2b.evidence/v2 step envelopes from .hm2b/runs/<runId>/evidence/<step>.json
+//    Validate schema, run_id, platform, step id, and strictly require step status === done/passed/completed (never skipped).
+const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'green-compare'];
+try {
+  if (runId && out.state && Array.isArray(out.state.steps)) {
+    const doneStepSet = new Set(
+      out.state.steps
+        .filter((st) => st && typeof st === 'object' && typeof st.id === 'string' && /^(done|completed|passed|pass)$/i.test(String(st.status || '')))
+        .map((st) => st.id),
+    );
+    const evDir = path.join(root, '.hm2b', 'runs', runId, 'evidence');
+    for (const stepId of evidenceSteps) {
+      if (!doneStepSet.has(stepId)) continue;
+      const evPath = path.join(evDir, stepId + '.json');
+      if (fs.existsSync(evPath)) {
+        try {
+          const ev = JSON.parse(fs.readFileSync(evPath, 'utf8'));
+          const schemaOk = ev && typeof ev === 'object' && !Array.isArray(ev) && ev.schema === 'hm2b.evidence/v2';
+          const runOk = ev && ev.run_id === runId;
+          const stepOk = ev && ev.step === stepId;
+          const platOk = !ev.platform || typeof ev.platform !== 'string' || ev.platform === platName;
+          if (schemaOk && runOk && stepOk && platOk && ev.facts && typeof ev.facts === 'object') {
+            out.driverProbe.stepFacts[stepId] = ev.facts;
+            continue;
+          }
+        } catch {}
+      }
+      // Fallback: inline facts on a genuinely done step entry (legacy / synthetic states)
+      const stObj = out.state.steps.find((s) => s && s.id === stepId);
+      if (stObj && stObj.facts && typeof stObj.facts === 'object') {
+        out.driverProbe.stepFacts[stepId] = stObj.facts;
+      }
+    }
+  }
+} catch {}
+
+// 2. Read fresh current-run workspace progress logs (ignored when no run or older than current run start)
+try {
+  const scanDir = path.join(root, 'logs', 'scan');
+  if (runId && fs.existsSync(scanDir)) {
+    out.driverProbe.scanDrivers = fs
+      .readdirSync(scanDir)
+      .filter((f) => /\\.(txt|log|json)$/i.test(f) && isFreshForRun(path.join(scanDir, f)))
+      .map((f) => f.replace(/\\.[^.]+$/, ''));
+  }
+} catch {}
+
+try {
+  const mapDir = path.join(root, 'logs', 'map');
+  if (runId && fs.existsSync(mapDir)) {
+    out.driverProbe.mapDrivers = fs
+      .readdirSync(mapDir)
+      .filter((f) => /\\.(txt|md|json)$/i.test(f) && isFreshForRun(path.join(mapDir, f)))
+      .map((f) => f.replace(/\\.[^.]+$/, ''));
+  }
+} catch {}
+
+try {
+  const halDir = path.join(root, 'logs', 'halseq');
+  if (runId && fs.existsSync(halDir)) {
+    for (const f of fs.readdirSync(halDir)) {
+      if (!/\\.json$/i.test(f)) continue;
+      const fp = path.join(halDir, f);
+      if (!isFreshForRun(fp)) continue;
+      try {
+        const j = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        const drv = f.replace(/\\.json$/i, '').toLowerCase();
+        const v = String((j && j.verdict) || '').toLowerCase();
+        if (v === 'pass' || v === 'fail') out.driverProbe.halseq[drv] = v;
+      } catch {}
+    }
+  }
+} catch {}
+
+// 3. Targeted + bounded scan for generated native driver files (covers deep paths like code/sdk/bsp/artinchip/drv/<drv>/drv_<drv>_native.c)
+try {
+  const skipDirs = new Set(['.git', 'node_modules', 'out', 'output', '.hm2b', '.venv', 'logs', 'tmp', '.cache', 'toolchains']);
+  const nativeRe = /^(?:aic_)?(?:drv|test)_([a-z0-9]+(?:_[a-z0-9]+)?)_native\\.(?:c|h)$/i;
+  const seenFiles = new Set();
+  let visited = 0;
+
+  function recordNative(fullPath, fileName) {
+    if (seenFiles.has(fullPath)) return;
+    seenFiles.add(fullPath);
+    const m = nativeRe.exec(fileName);
+    if (!m) return;
+    const drv = m[1].toLowerCase();
+    const rel = path.relative(root, fullPath).replace(/\\\\/g, '/');
+    if (!out.driverProbe.nativeFilesByDriver[drv]) out.driverProbe.nativeFilesByDriver[drv] = [];
+    if (out.driverProbe.nativeFilesByDriver[drv].length < 8) {
+      out.driverProbe.nativeFilesByDriver[drv].push(rel);
+    }
+  }
+
+  function walkNative(dir, depth, maxDepth) {
+    if (depth > maxDepth || visited > 4000) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (visited > 4000) return;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (skipDirs.has(e.name)) continue;
+        walkNative(full, depth + 1, maxDepth);
+      } else if (e.isFile()) {
+        visited += 1;
+        recordNative(full, e.name);
+      }
+    }
+  }
+
+  // First prioritize explicit SDK/source roots from archived fetch facts + common drv roots
+  const targetedRoots = [];
+  const fetchFacts = out.driverProbe.stepFacts.fetch;
+  if (fetchFacts && typeof fetchFacts === 'object') {
+    for (const key of ['sdk_root', 'vendor_root', 'target_root', 'compile_root', 'bsp_root', 'drv_dir']) {
+      const val = fetchFacts[key];
+      if (typeof val === 'string' && val.trim()) {
+        const resolved = path.isAbsolute(val) ? val : path.resolve(root, val);
+        if (fs.existsSync(resolved)) targetedRoots.push(resolved);
+      }
+    }
+  }
+  for (const relCandidate of ['code/sdk/bsp', 'code/sdk', 'bsp', 'sdk/bsp', 'vendor', 'src']) {
+    const full = path.join(root, relCandidate);
+    if (fs.existsSync(full)) targetedRoots.push(full);
+  }
+  for (const tr of targetedRoots) {
+    walkNative(tr, 0, 6);
+  }
+  // General bounded fallback walk up to depth 8
+  walkNative(root, 0, 8);
+} catch {}
 
 process.stdout.write(JSON.stringify(out));
 `;
@@ -336,6 +547,7 @@ export async function collectDashboardSnapshot(
   let recentImages: BurnArtifactSummary[] = [];
   let recentLogs: BurnArtifactSummary[] = [];
   let lastRejection: DashboardSnapshot['drvport']['lastRejection'];
+  let driverProbe: DriverProbePayload | undefined;
 
   if (installedState.installed) {
     const statusArgs = sessionId
@@ -418,6 +630,7 @@ export async function collectDashboardSnapshot(
       recentImages?: BurnArtifactSummary[];
       recentLogs?: BurnArtifactSummary[];
       taskExcerpt?: string;
+      driverProbe?: DriverProbePayload;
     }
     let probe: ProbeData | null = null;
     try {
@@ -427,6 +640,7 @@ export async function collectDashboardSnapshot(
     }
 
     if (probe) {
+      if (probe.driverProbe) driverProbe = probe.driverProbe;
       if (probe.bundle) bundle = probe.bundle;
       if (probe.engine) engine = probe.engine;
       if (Array.isArray(probe.traces)) hookTraces = probe.traces;
@@ -542,6 +756,13 @@ export async function collectDashboardSnapshot(
   const gatesFailed = steps.filter((s) => s.gateStatus === 'fail').length;
   const winUartLogs = scanWindowsPublicUartLogs();
 
+  const parallelState = drvportParallelManager.getPanelState(ctx, sessionId);
+  const driverMatrix = buildDriverMatrix(driverProbe, steps, parallelState, {
+    runId,
+    currentStepId,
+    targetDrivers: drivers,
+  });
+
   return {
     generatedAt: new Date().toISOString(),
     sessionId,
@@ -610,6 +831,7 @@ export async function collectDashboardSnapshot(
       recentLogs: [...recentLogs, ...winUartLogs].slice(0, 10),
       error: serialResult.error,
     },
-    parallel: drvportParallelManager.getPanelState(ctx, sessionId),
+    parallel: parallelState,
+    driverMatrix,
   };
 }

@@ -93,9 +93,14 @@ describe('drvport 23-step pipeline native DSH integration (L1-AI-Adapter)', () =
     await new Promise((r) => setImmediate(r));
 
     const followups: Array<any> = [];
+    const injected: Array<any> = [];
     const fakeAgent = {
       id: 'sess-drvport-1',
+      status: 'idle',
       session: { id: 'sess-drvport-1' },
+      inject(msg: any) {
+        injected.push(msg);
+      },
       followup(msg: any) {
         followups.push(msg);
       },
@@ -117,8 +122,10 @@ describe('drvport 23-step pipeline native DSH integration (L1-AI-Adapter)', () =
     expect(emptyRes.text).toBe(HM2B_RUN_USAGE);
     expect(isDrvportInstalled(tmpDir).installed).toBe(false);
     expect(followups.length).toBe(0);
+    expect(injected.length).toBe(0);
 
-    // 2. Exact user command auto-installs drvport pack and wakes agent with exact args
+    // 2. Exact user command auto-installs drvport pack, displays clean /hm2b-run user bubble,
+    //    and injects internal protocol instructions separately as a collapsed context notice.
     const sampleArgs =
       'd21x https://gitcode.com/gcw_xMTB3PXk/luban-lite-d21x https://gitcode.com/openharmony/kernel_liteos_m/tree/74db625042a6b2a75d63b6f5d7aff8e7f1e214de';
     const runRes = await runCmd.handler({
@@ -131,7 +138,12 @@ describe('drvport 23-step pipeline native DSH integration (L1-AI-Adapter)', () =
     expect(runRes.kind).toBe('success');
     expect(isDrvportInstalled(tmpDir).installed).toBe(true);
     expect(followups.length).toBe(1);
-    const promptText = followups[0].content[0].text as string;
+    expect(followups[0].source).toEqual({ kind: 'user' });
+    expect(followups[0].content[0].text).toBe(`/hm2b-run ${sampleArgs}`);
+    expect(injected.length).toBe(1);
+    expect(injected[0].source.kind).toBe('dsh-deveco-device');
+    expect(injected[0].source.form).toBe('notice');
+    const promptText = injected[0].content[0].text as string;
     expect(promptText).toContain('oh-role-drvport-architect');
     expect(promptText).toContain(sampleArgs);
     expect(promptText).toContain('node .hm2b/bin/hm2b.js run --input');

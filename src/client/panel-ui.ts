@@ -7,10 +7,13 @@
  */
 import type {
   DashboardSnapshot,
+  DriverClassId,
+  DriverLifecycleStage,
   PanelActionRequest,
   PanelActionResponse,
   ParallelControlRequest,
   ParallelControlResponse,
+  ParallelWorkerSnapshot,
   ParallelWorkerStatus,
   PipelineStepItem,
 } from '../panel/types.js';
@@ -39,7 +42,23 @@ type ReactLike = {
   Component?: new (props: any) => any;
 };
 
-type SubTabId = 'pipeline' | 'control' | 'wsl' | 'serial';
+type SubTabId = 'pipeline' | 'drivers' | 'control' | 'wsl' | 'serial';
+
+const DRIVER_STAGE_META: Record<
+  DriverLifecycleStage,
+  { label: string; short: string; tone: 'ok' | 'warn' | 'err' | 'info' | 'muted' }
+> = {
+  pending: { label: '待开始', short: '待', tone: 'muted' },
+  scan: { label: '① scan', short: '扫', tone: 'info' },
+  map: { label: '② map', short: '映', tone: 'info' },
+  rewrite: { label: '③ rewrite', short: '改', tone: 'info' },
+  verify_static: { label: '④ 静态纯度✓', short: '纯', tone: 'ok' },
+  built: { label: '⑤ 构建集成✓', short: '建', tone: 'ok' },
+  verified: { label: '⑥ 上板 PASS', short: '通', tone: 'ok' },
+  blocked: { label: '阻塞/失败', short: '阻', tone: 'err' },
+};
+
+const DRIVER_STAGE_SEGMENTS = ['scan', 'map', 'rewrite', '纯度', '构建', '上板'] as const;
 
 const styles = {
   root: {
@@ -259,6 +278,12 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
     const [wslDistroInput, setWslDistroInput] = React.useState<string>('');
     const [wslDirInput, setWslDirInput] = React.useState<string>('');
 
+    // UI state: collapsible 23-step list, 38-driver matrix filters, expandable worker traces
+    const [stepsExpanded, setStepsExpanded] = React.useState<boolean>(false);
+    const [batchFilter, setBatchFilter] = React.useState<'ALL' | DriverClassId>('ALL');
+    const [stageFilter, setStageFilter] = React.useState<'all' | 'running' | 'progress' | 'done' | 'blocked' | 'pending'>('all');
+    const [expandedShards, setExpandedShards] = React.useState<Record<string, boolean>>({});
+
     const reqSeqRef = typeof React.useRef === 'function' ? React.useRef(0) : { current: 0 };
 
     // Reset session-scoped WSL form inputs when switching sessions
@@ -426,9 +451,264 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               ? 'err'
               : 'muted';
 
+    const workerTone = (st: ParallelWorkerStatus): 'ok' | 'warn' | 'err' | 'info' | 'muted' => {
+      if (st === 'completed') return 'ok';
+      if (st === 'running') return 'info';
+      if (st === 'blocked' || st === 'aborted') return 'warn';
+      if (st === 'failed' || st === 'timed_out') return 'err';
+      return 'muted';
+    };
+    const workerLabel = (st: ParallelWorkerStatus): string => {
+      if (st === 'running') return '运行中';
+      if (st === 'completed') return '已完成';
+      if (st === 'blocked') return '阻塞';
+      if (st === 'failed') return '失败';
+      if (st === 'timed_out') return '超时';
+      if (st === 'aborted') return '已中止';
+      return '排队中';
+    };
+
+    const renderWorkerCard = (w: ParallelWorkerSnapshot, keyPrefix = '') => {
+      const cardKey = `${keyPrefix}${w.shardId}`;
+      const isExpanded = expandedShards[cardKey] === true;
+      const activities = w.activities ?? [];
+      const editedCount = w.editedFiles?.length ?? 0;
+
+      return h(
+        'div',
+        {
+          key: cardKey,
+          style: {
+            padding: '7px 9px',
+            borderRadius: '7px',
+            border: `1px solid ${w.status === 'running' ? 'rgba(59,130,246,0.42)' : 'var(--dsh-color-border, rgba(128,128,128,0.22))'}`,
+            backgroundColor: w.status === 'running' ? 'rgba(59,130,246,0.06)' : 'rgba(128,128,128,0.04)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px',
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: 0 } },
+            h('span', { style: { ...styles.mono, fontWeight: 600 } }, w.shardId),
+            h('span', { style: styles.badge(workerTone(w.status)) }, workerLabel(w.status)),
+            w.phaseLabel && w.status === 'running'
+              ? h('span', { style: styles.badge('info') }, w.phaseLabel)
+              : null,
+            h('span', { style: styles.muted }, `${w.elapsedSec}s`),
+            typeof w.toolCalls === 'number' && w.toolCalls > 0
+              ? h('span', { style: styles.muted }, `· 工具 ${w.toolCalls}`)
+              : null,
+            editedCount > 0
+              ? h('span', { style: styles.badge('ok') }, `改写 ${editedCount} 文件`)
+              : null,
+            w.guardDenials > 0
+              ? h('span', { style: styles.badge('warn') }, `拦截 ${w.guardDenials}`)
+              : null,
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
+            activities.length > 0
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: { ...styles.btn('secondary'), padding: '2px 6px', fontSize: '11px' },
+                    onClick: () =>
+                      setExpandedShards((prev) => ({ ...prev, [cardKey]: !prev[cardKey] })),
+                  },
+                  isExpanded ? '收起轨迹' : `轨迹 (${activities.length})`,
+                )
+              : null,
+            w.status === 'running' || w.status === 'queued'
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: { ...styles.btn('danger'), padding: '2px 7px', fontSize: '11px' },
+                    disabled: busy !== null,
+                    onClick: () =>
+                      void runParallelControl(`cancel-${w.shardId}`, {
+                        kind: 'cancel-worker',
+                        shardId: w.shardId,
+                      }),
+                  },
+                  '中止',
+                )
+              : null,
+          ),
+        ),
+        w.drivers.length > 0
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' } },
+              h('span', { style: styles.muted }, '驱动：'),
+              ...w.drivers.map((drv) =>
+                h(
+                  'span',
+                  {
+                    key: drv,
+                    style: {
+                      ...styles.mono,
+                      fontSize: '11px',
+                      padding: '0px 5px',
+                      borderRadius: '4px',
+                      backgroundColor: 'rgba(148,163,184,0.16)',
+                    },
+                  },
+                  drv,
+                ),
+              ),
+            )
+          : null,
+        w.lastAction
+          ? h(
+              'div',
+              {
+                style: {
+                  ...styles.mono,
+                  fontSize: '11px',
+                  color: 'var(--dsh-color-text-secondary, rgba(148,163,184,0.95))',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                },
+              },
+              `最近动作：${w.lastAction}`,
+            )
+          : null,
+        w.writePaths.length > 0
+          ? h('div', { style: { ...styles.muted, ...styles.mono } }, `写域：${w.writePaths.join(', ')}`)
+          : null,
+        w.summary || w.error
+          ? h(
+              'div',
+              { style: { fontSize: '11px', color: w.error && !w.summary ? '#ef4444' : 'inherit' } },
+              w.summary || w.error,
+            )
+          : null,
+        ...(w.warnings ?? []).map((warning, i) =>
+          h('div', { key: i, style: { fontSize: '11px', color: '#d97706' } }, warning),
+        ),
+        w.lastDenialReason
+          ? h('div', { style: { fontSize: '11px', color: '#d97706' } }, `最近拦截：${w.lastDenialReason}`)
+          : null,
+        isExpanded && activities.length > 0
+          ? h(
+              'div',
+              {
+                style: {
+                  marginTop: '3px',
+                  padding: '6px 7px',
+                  borderRadius: '5px',
+                  backgroundColor: 'rgba(15, 23, 42, 0.25)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                  maxHeight: '160px',
+                  overflowY: 'auto',
+                },
+              },
+              ...[...activities].reverse().map((act, idx) =>
+                h(
+                  'div',
+                  {
+                    key: `${act.time}-${idx}`,
+                    style: {
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '6px',
+                      fontSize: '11px',
+                      color: act.denied ? '#f59e0b' : 'inherit',
+                    },
+                  },
+                  h('span', { style: { ...styles.mono, overflow: 'hidden', textOverflow: 'ellipsis' } }, `${act.denied ? '⛔ ' : ''}${act.summary}`),
+                  h('span', { style: { ...styles.muted, flexShrink: 0 } }, act.time),
+                ),
+              ),
+            )
+          : null,
+      );
+    };
+
+    const renderPinnedSubagentsCard = (keyPrefix: string) => {
+      const p = snapshot?.parallel;
+      const curStepId = snapshot?.drvport.currentStepId;
+      const wave =
+        p?.activeWave ??
+        (p?.recentWaves?.[0] && (!curStepId || p.recentWaves[0].stepId === curStepId)
+          ? p.recentWaves[0]
+          : undefined);
+      if (!wave) return null;
+
+      return h(
+        'div',
+        {
+          style: {
+            ...styles.card,
+            borderColor: wave.active ? 'rgba(59,130,246,0.45)' : 'var(--dsh-color-border-subtle, rgba(128,128,128,0.22))',
+          },
+        },
+        h(
+          'div',
+          { style: styles.cardTitle },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 } },
+            h('span', null, wave.active ? '⚡ 活跃并发 Subagent' : '最近并发波次'),
+            h('span', { style: styles.badge(wave.active ? 'info' : 'ok') }, `${wave.stepId} · ${wave.mode}`),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+            h('span', { style: styles.muted }, `完成 ${wave.completed}/${wave.total}`),
+            wave.active
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: { ...styles.btn('danger'), padding: '2px 7px', fontSize: '11px' },
+                    disabled: busy !== null,
+                    onClick: () => void runParallelControl('pinned-cancel-wave', { kind: 'cancel-wave' }),
+                  },
+                  '全部中止',
+                )
+              : null,
+          ),
+        ),
+        ...wave.auditWarnings.map((warn, idx) =>
+          h(
+            'div',
+            {
+              key: `pin-audit-${idx}`,
+              style: {
+                padding: '4px 6px',
+                borderRadius: '4px',
+                fontSize: '11px',
+                backgroundColor: 'rgba(245,158,11,0.14)',
+                color: '#d97706',
+              },
+            },
+            `⚠ ${warn}`,
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+          ...wave.workers.map((w) => renderWorkerCard(w, keyPrefix)),
+        ),
+      );
+    };
+
     const renderPipelineTab = () => {
       if (!snapshot) return h('div', { style: styles.muted }, '正在读取流水线状态…');
       const d = snapshot.drvport;
+      const dm = snapshot.driverMatrix;
       const doneSteps = d.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
       const totalSteps = d.steps.length || 23;
       const pct = Math.min(100, Math.round((doneSteps / Math.max(1, totalSteps)) * 100));
@@ -436,21 +716,24 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-        // Overview card
+        // Pinned live parallel subagents card (immediately visible at top whenever active)
+        renderPinnedSubagentsCard('pipe-'),
+
+        // Compact 23-step macro overview card
         h(
           'div',
           { style: styles.card },
           h(
             'div',
             { style: styles.cardTitle },
-            h('span', null, d.runId ? `Run: ${d.runId}` : '23 步驱动迁移流水线'),
+            h('span', null, d.runId ? `Run: ${d.runId}` : '23 步驱动迁移主干'),
             h('span', { style: styles.badge(runBadgeTone) }, d.runStatus || (d.installed ? '待启动' : '未安装')),
           ),
           h(
             'div',
             { style: { display: 'flex', justifyContent: 'space-between', ...styles.muted } },
-            h('span', null, `进度：${doneSteps}/${totalSteps} 步（${pct}%）`),
-            h('span', null, `门禁：通过 ${d.gatesPassed} · 失败 ${d.gatesFailed}`),
+            h('span', null, `宏观门禁：${doneSteps}/${totalSteps} 步（${pct}%）`),
+            h('span', null, `通过 ${d.gatesPassed} · 失败 ${d.gatesFailed}`),
           ),
           h(
             'div',
@@ -464,7 +747,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               },
             }),
           ),
-          // 3 stages
+          // 3 stages + quick jump to 38-driver matrix
           h(
             'div',
             { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginTop: '2px' } },
@@ -486,6 +769,35 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               ),
             ),
           ),
+          dm && dm.total > 0
+            ? h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    paddingTop: '4px',
+                    borderTop: '1px solid var(--dsh-color-border-subtle, rgba(128,128,128,0.18))',
+                  },
+                },
+                h(
+                  'span',
+                  { style: styles.muted },
+                  `驱动矩阵：上板 ${dm.verified}/${dm.total} · 构建 ${dm.built} · 纯度 ${dm.staticPassed} · 改写中 ${dm.inProgress}${dm.blocked ? ` · 阻塞 ${dm.blocked}` : ''}`,
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: { ...styles.btn('secondary'), padding: '2px 8px', fontSize: '11px' },
+                    onClick: () => setActiveTab('drivers'),
+                  },
+                  '查看 38 驱动 →',
+                ),
+              )
+            : null,
           !d.installed
             ? h(
                 'div',
@@ -554,75 +866,340 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
             )
           : null,
 
-        // Step list
+        // Collapsible 23-step checklist (keeps macro view compact)
+        h(
+          'div',
+          { style: styles.card },
+          h(
+            'div',
+            {
+              style: { ...styles.cardTitle, cursor: 'pointer', userSelect: 'none' },
+              onClick: () => setStepsExpanded((v) => !v),
+            },
+            h('span', null, `${stepsExpanded ? '▼' : '▶'} 23 步门禁明细（${doneSteps}/${d.steps.length}）`),
+            d.bundle ? h('span', { style: styles.muted }, d.bundle) : null,
+          ),
+          !stepsExpanded
+            ? h(
+                'div',
+                { style: styles.muted },
+                d.steps.length === 0
+                  ? '暂无活跃 run；可在「控制与证据」页签启动 /hm2b-run。'
+                  : '点击展开查看全部 23 步状态与机检门禁明细。',
+              )
+            : d.steps.length === 0
+              ? h('div', { style: styles.muted }, '暂无活跃 run；可在「控制与证据」页签启动 /hm2b-run。')
+              : h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                  ...d.steps.map((step, idx) =>
+                    h(
+                      'div',
+                      {
+                        key: step.id,
+                        style: {
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          padding: '5px 7px',
+                          borderRadius: '6px',
+                          backgroundColor:
+                            step.status === 'active'
+                              ? 'rgba(59, 130, 246, 0.12)'
+                              : 'rgba(128, 128, 128, 0.04)',
+                        },
+                      },
+                      h(
+                        'div',
+                        { style: { minWidth: 0, flex: 1 } },
+                        h(
+                          'div',
+                          { style: { fontWeight: step.status === 'active' ? 600 : 500, fontSize: '12px' } },
+                          `${idx + 1}. ${step.id}`,
+                        ),
+                        step.title !== step.id
+                          ? h('div', { style: styles.muted }, step.title)
+                          : null,
+                      ),
+                      h(
+                        'div',
+                        { style: { display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
+                        step.gateStatus && step.gateStatus !== 'na'
+                          ? h(
+                              'span',
+                              {
+                                style: styles.badge(
+                                  step.gateStatus === 'pass'
+                                    ? 'ok'
+                                    : step.gateStatus === 'fail'
+                                      ? 'err'
+                                      : 'muted',
+                                ),
+                              },
+                              step.gateStatus === 'pass' ? '门禁✓' : step.gateStatus === 'fail' ? '门禁✗' : '待检',
+                            )
+                          : null,
+                        h('span', { style: styles.badge(stepTone(step.status)) }, step.status),
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+      );
+    };
+
+    const renderDriversTab = () => {
+      if (!snapshot) return h('div', { style: styles.muted }, '正在读取驱动矩阵…');
+      const dm = snapshot.driverMatrix;
+      if (!dm || dm.total === 0) {
+        return h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+          renderPinnedSubagentsCard('drv-'),
+          h(
+            'div',
+            { style: styles.card },
+            h('div', { style: styles.cardTitle }, h('span', null, '38 款驱动迁移矩阵')),
+            h(
+              'div',
+              { style: styles.muted },
+              snapshot.drvport.installed
+                ? '未在工作区检测到平台驱动主数据（.drvport/platforms/d21x.json 或 .drvport/native-inventory.json）。'
+                : '尚未安装 drvport 能力包，安装或启动 /hm2b-run 后自动加载 38 款驱动矩阵。',
+            ),
+          ),
+        );
+      }
+
+      const migratedCount = dm.verified + dm.built + dm.staticPassed;
+      const pct = Math.min(100, Math.round((migratedCount / Math.max(1, dm.total)) * 100));
+
+      const filteredDrivers = dm.drivers.filter((drv) => {
+        if (batchFilter !== 'ALL' && drv.driverClass !== batchFilter) return false;
+        if (stageFilter === 'running') return drv.activeShardStatus === 'running';
+        if (stageFilter === 'progress') return drv.stage === 'scan' || drv.stage === 'map' || drv.stage === 'rewrite';
+        if (stageFilter === 'done') return drv.stage === 'verify_static' || drv.stage === 'built' || drv.stage === 'verified';
+        if (stageFilter === 'blocked') return drv.stage === 'blocked';
+        if (stageFilter === 'pending') return drv.stage === 'pending';
+        return true;
+      });
+
+      // Group filtered drivers by batch in C0 -> C1 -> C2 -> C3 order
+      const groups: Array<{ cls: DriverClassId; label: string; items: typeof filteredDrivers }> = [];
+      for (const batch of dm.batches) {
+        const items = filteredDrivers.filter((d) => d.driverClass === batch.driverClass);
+        if (items.length > 0) {
+          groups.push({ cls: batch.driverClass, label: batch.label, items });
+        }
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+        // Pinned live parallel subagents card at top
+        renderPinnedSubagentsCard('drv-'),
+
+        // Overall 38-driver summary & C0->C3 batch ladder selector
         h(
           'div',
           { style: styles.card },
           h(
             'div',
             { style: styles.cardTitle },
-            h('span', null, `步骤与门禁明细（${d.steps.length}）`),
-            d.bundle ? h('span', { style: styles.muted }, d.bundle) : null,
+            h('span', null, `驱动迁移矩阵（共 ${dm.total} 款）`),
+            h(
+              'span',
+              { style: styles.badge(dm.source === 'inventory' ? 'ok' : 'info') },
+              dm.source === 'inventory' ? '实测盘点数据' : '平台主数据',
+            ),
           ),
-          d.steps.length === 0
-            ? h('div', { style: styles.muted }, '暂无活跃 run；可在「控制与证据」页签启动 /hm2b-run。')
-            : h(
-                'div',
-                { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
-                ...d.steps.map((step, idx) =>
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px', ...styles.muted } },
+            h('span', null, `已过静态/构建/上板：${migratedCount}/${dm.total}（${pct}%）`),
+            h('span', null, `上板PASS ${dm.verified} · 进行中 ${dm.inProgress} · 阻塞 ${dm.blocked} · 待开始 ${dm.pending}`),
+          ),
+          h(
+            'div',
+            { style: styles.progressTrack },
+            h('div', {
+              style: {
+                width: `${pct}%`,
+                height: '100%',
+                backgroundColor: dm.blocked > 0 ? '#f59e0b' : '#10b981',
+                transition: 'width 0.25s ease',
+              },
+            }),
+          ),
+          // C0 -> C1 -> C2 -> C3 batch order cards
+          h(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', marginTop: '2px' } },
+            ...dm.batches.map((b) => {
+              const selected = batchFilter === b.driverClass;
+              const bDone = b.verified + b.built + b.staticPassed;
+              return h(
+                'button',
+                {
+                  key: b.driverClass,
+                  type: 'button',
+                  onClick: () => setBatchFilter(selected ? 'ALL' : b.driverClass),
+                  style: {
+                    textAlign: 'left',
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    color: 'inherit',
+                    border: `1px solid ${selected ? '#3b82f6' : 'var(--dsh-color-border-subtle, rgba(128,128,128,0.22))'}`,
+                    backgroundColor: selected
+                      ? 'rgba(59,130,246,0.14)'
+                      : b.activeWorkers > 0
+                        ? 'rgba(59,130,246,0.06)'
+                        : 'transparent',
+                  },
+                },
+                h(
+                  'div',
+                  { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', fontWeight: 600 } },
+                  h('span', null, `${b.order}. ${b.label}`),
+                  b.activeWorkers > 0
+                    ? h('span', { style: styles.badge('info') }, `⚡${b.activeWorkers}`)
+                    : h('span', { style: styles.muted }, `${bDone}/${b.total}`),
+                ),
+                h(
+                  'div',
+                  { style: { ...styles.muted, fontSize: '11px', marginTop: '2px' } },
+                  `完成 ${bDone} · 进行 ${b.inProgress}${b.blocked ? ` · 阻 ${b.blocked}` : ''} · 待 ${b.pending}`,
+                ),
+              );
+            }),
+          ),
+          // Stage filter pills
+          h(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' } },
+            ...(
+              [
+                ['all', `全部 (${dm.total})`],
+                ['running', `⚡运行中 (${dm.drivers.filter((d) => d.activeShardStatus === 'running').length})`],
+                ['progress', `改写中 (${dm.inProgress})`],
+                ['done', `已通过 (${migratedCount})`],
+                ['blocked', `阻塞 (${dm.blocked})`],
+                ['pending', `待开始 (${dm.pending})`],
+              ] as const
+            ).map(([key, label]) =>
+              h(
+                'button',
+                {
+                  key,
+                  type: 'button',
+                  onClick: () => setStageFilter(key),
+                  style: {
+                    ...styles.btn(stageFilter === key ? 'primary' : 'secondary'),
+                    padding: '2px 7px',
+                    fontSize: '11px',
+                  },
+                },
+                label,
+              ),
+            ),
+          ),
+        ),
+
+        // Driver rows grouped in strict C0 -> C1 -> C2 -> C3 ladder order
+        groups.length === 0
+          ? h('div', { style: styles.card }, h('div', { style: styles.muted }, '当前筛选条件下没有匹配的驱动。'))
+          : h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+              ...groups.map((grp) =>
+                h(
+                  'div',
+                  { key: grp.cls, style: styles.card },
                   h(
                     'div',
-                    {
-                      key: step.id,
-                      style: {
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '8px',
-                        padding: '5px 7px',
-                        borderRadius: '6px',
-                        backgroundColor:
-                          step.status === 'active'
-                            ? 'rgba(59, 130, 246, 0.12)'
-                            : 'rgba(128, 128, 128, 0.04)',
-                      },
-                    },
-                    h(
-                      'div',
-                      { style: { minWidth: 0, flex: 1 } },
-                      h(
+                    { style: styles.cardTitle },
+                    h('span', null, `${grp.label}（${grp.items.length} 款）`),
+                    h('span', { style: styles.muted }, 'scan · map · rewrite · 纯度 · 构建 · 上板'),
+                  ),
+                  h(
+                    'div',
+                    { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
+                    ...grp.items.map((drv) => {
+                      const meta = DRIVER_STAGE_META[drv.stage];
+                      const isRunning = drv.activeShardStatus === 'running';
+                      return h(
                         'div',
-                        { style: { fontWeight: step.status === 'active' ? 600 : 500, fontSize: '12px' } },
-                        `${idx + 1}. ${step.id}`,
-                      ),
-                      step.title !== step.id
-                        ? h('div', { style: styles.muted }, step.title)
-                        : null,
-                    ),
-                    h(
-                      'div',
-                      { style: { display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
-                      step.gateStatus && step.gateStatus !== 'na'
-                        ? h(
-                            'span',
-                            {
-                              style: styles.badge(
-                                step.gateStatus === 'pass'
-                                  ? 'ok'
-                                  : step.gateStatus === 'fail'
-                                    ? 'err'
-                                    : 'muted',
-                              ),
-                            },
-                            step.gateStatus === 'pass' ? '门禁✓' : step.gateStatus === 'fail' ? '门禁✗' : '待检',
-                          )
-                        : null,
-                      h('span', { style: styles.badge(stepTone(step.status)) }, step.status),
-                    ),
+                        {
+                          key: drv.name,
+                          style: {
+                            padding: '6px 8px',
+                            borderRadius: '6px',
+                            border: `1px solid ${isRunning ? 'rgba(59,130,246,0.45)' : 'var(--dsh-color-border-subtle, rgba(128,128,128,0.16))'}`,
+                            backgroundColor: isRunning
+                              ? 'rgba(59,130,246,0.08)'
+                              : drv.stage === 'blocked'
+                                ? 'rgba(239,68,68,0.06)'
+                                : 'rgba(128,128,128,0.03)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px',
+                          },
+                        },
+                        h(
+                          'div',
+                          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+                          h(
+                            'div',
+                            { style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: 0 } },
+                            h('span', { style: { ...styles.mono, fontWeight: 600, fontSize: '12px' } }, drv.name),
+                            h('span', { style: styles.badge('muted') }, drv.verifyLayer),
+                            typeof drv.rtRefs === 'number'
+                              ? h('span', { style: styles.muted }, `rt:${drv.rtRefs}`)
+                              : null,
+                            drv.activeShardId
+                              ? h(
+                                  'span',
+                                  { style: styles.badge(isRunning ? 'info' : workerTone(drv.activeShardStatus ?? 'queued')) },
+                                  `${isRunning ? '⚡ ' : ''}${drv.activeShardId}${drv.activeShardPhase && isRunning ? ` · ${drv.activeShardPhase}` : ''}`,
+                                )
+                              : null,
+                          ),
+                          h('span', { style: styles.badge(meta.tone) }, meta.label),
+                        ),
+                        // 6-segment mini lifecycle bar
+                        h(
+                          'div',
+                          { style: { display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '3px' } },
+                          ...DRIVER_STAGE_SEGMENTS.map((segLabel, idx) => {
+                            const segStep = idx + 1;
+                            const filled = drv.stage !== 'blocked' && drv.stageIndex >= segStep;
+                            const failedSeg = drv.stage === 'blocked' && segStep === drv.stageIndex;
+                            const bg = failedSeg
+                              ? '#ef4444'
+                              : filled
+                                ? drv.stageIndex >= 4
+                                  ? '#10b981'
+                                  : '#3b82f6'
+                                : 'rgba(148,163,184,0.22)';
+                            return h('div', {
+                              key: segLabel,
+                              title: segLabel,
+                              style: {
+                                height: '4px',
+                                borderRadius: '2px',
+                                backgroundColor: bg,
+                              },
+                            });
+                          }),
+                        ),
+                      );
+                    }),
                   ),
                 ),
               ),
-        ),
+            ),
       );
     };
 
@@ -798,22 +1375,6 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         (() => {
           const p = snapshot?.parallel;
           const wave = p?.activeWave ?? p?.recentWaves?.[0];
-          const workerTone = (st: ParallelWorkerStatus): 'ok' | 'warn' | 'err' | 'info' | 'muted' => {
-            if (st === 'completed') return 'ok';
-            if (st === 'running') return 'info';
-            if (st === 'blocked' || st === 'timed_out' || st === 'aborted') return 'warn';
-            if (st === 'failed') return 'err';
-            return 'muted';
-          };
-          const workerLabel = (st: ParallelWorkerStatus): string => {
-            if (st === 'running') return '运行中';
-            if (st === 'completed') return '已完成';
-            if (st === 'blocked') return '阻塞';
-            if (st === 'failed') return '失败';
-            if (st === 'timed_out') return '超时';
-            if (st === 'aborted') return '已中止';
-            return '排队中';
-          };
 
           return h(
             'div',
@@ -937,72 +1498,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                       `⚠ ${warn}`,
                     ),
                   ),
-                  ...wave.workers.map((w) =>
-                    h(
-                      'div',
-                      {
-                        key: w.shardId,
-                        style: {
-                          padding: '6px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid var(--dsh-color-border, rgba(128,128,128,0.2))',
-                          backgroundColor: 'rgba(128,128,128,0.05)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '3px',
-                        },
-                      },
-                      h(
-                        'div',
-                        { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
-                        h(
-                          'div',
-                          { style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' } },
-                          h('span', { style: { ...styles.mono, fontWeight: 600 } }, w.shardId),
-                          h('span', { style: styles.badge(workerTone(w.status)) }, workerLabel(w.status)),
-                          h('span', { style: styles.muted }, `${w.elapsedSec}s`),
-                          w.guardDenials > 0
-                            ? h('span', { style: styles.badge('warn') }, `拦截 ${w.guardDenials}`)
-                            : null,
-                        ),
-                        w.status === 'running' || w.status === 'queued'
-                          ? h(
-                              'button',
-                              {
-                                type: 'button',
-                                style: { ...styles.btn('danger'), padding: '2px 7px', fontSize: '11px' },
-                                disabled: busy !== null,
-                                onClick: () =>
-                                  void runParallelControl(`cancel-${w.shardId}`, {
-                                    kind: 'cancel-worker',
-                                    shardId: w.shardId,
-                                  }),
-                              },
-                              '中止',
-                            )
-                          : null,
-                      ),
-                      w.drivers.length > 0
-                        ? h('div', { style: styles.muted }, `驱动：${w.drivers.join(', ')}`)
-                        : null,
-                      w.writePaths.length > 0
-                        ? h('div', { style: { ...styles.muted, ...styles.mono } }, `写域：${w.writePaths.join(', ')}`)
-                        : null,
-                      w.summary || w.error
-                        ? h(
-                            'div',
-                            { style: { fontSize: '11px', color: w.error && !w.summary ? '#ef4444' : 'inherit' } },
-                            w.summary || w.error,
-                          )
-                        : null,
-                      ...(w.warnings ?? []).map((warning, i) =>
-                        h('div', { key: i, style: { fontSize: '11px', color: '#d97706' } }, warning),
-                      ),
-                      w.lastDenialReason
-                        ? h('div', { style: { fontSize: '11px', color: '#d97706' } }, `最近拦截：${w.lastDenialReason}`)
-                        : null,
-                    ),
-                  ),
+                  ...wave.workers.map((w) => renderWorkerCard(w, 'ctrl-')),
                 ),
           );
         })(),
@@ -1348,7 +1844,13 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         { style: styles.tabBar },
         ...(
           [
-            ['pipeline', '23 步流水线'],
+            ['pipeline', '总览与流水线'],
+            [
+              'drivers',
+              snapshot?.driverMatrix && snapshot.driverMatrix.total > 0
+                ? `驱动矩阵 (${snapshot.driverMatrix.verified + snapshot.driverMatrix.built + snapshot.driverMatrix.staticPassed}/${snapshot.driverMatrix.total})`
+                : '驱动矩阵',
+            ],
             [
               'control',
               snapshot?.parallel && snapshot.parallel.activeWorkers > 0
@@ -1378,11 +1880,13 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         { style: styles.body },
         activeTab === 'pipeline'
           ? renderPipelineTab()
-          : activeTab === 'control'
-            ? renderControlTab()
-            : activeTab === 'wsl'
-              ? renderWslTab()
-              : renderSerialTab(),
+          : activeTab === 'drivers'
+            ? renderDriversTab()
+            : activeTab === 'control'
+              ? renderControlTab()
+              : activeTab === 'wsl'
+                ? renderWslTab()
+                : renderSerialTab(),
       ),
     );
   }
