@@ -85,6 +85,7 @@ export class DevecoPanelService {
   private readonly subscribers = new Set<StreamSubscriber>();
   private readonly envCache = new Map<string, { checkedAt: string; report: WslEnvironmentReport }>();
   private readonly inFlightSnapshots = new Map<string, Promise<DashboardSnapshot>>();
+  private readonly refreshDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly unsubParallel: () => void;
   private fallbackServer: { server: http.Server; url: string; token: string } | null = null;
 
@@ -95,8 +96,28 @@ export class DevecoPanelService {
       namespace: 'devecoPanel',
     });
     this.unsubParallel = drvportParallelManager.onChange((sessionId, reason) => {
-      this.notifyRefresh(sessionId, reason);
+      if (
+        reason.startsWith('worker-activity:') ||
+        reason.startsWith('worker-write:') ||
+        reason.startsWith('worker-write-failed:') ||
+        reason.startsWith('worker-guard-denied:')
+      ) {
+        this.scheduleDebouncedRefresh(sessionId, reason, 1_500);
+      } else {
+        this.notifyRefresh(sessionId, reason);
+      }
     });
+  }
+
+  private scheduleDebouncedRefresh(sessionId: string, reason: string, delayMs: number): void {
+    const key = sessionId || '__global__';
+    if (this.refreshDebounceTimers.has(key)) return;
+    const timer = setTimeout(() => {
+      this.refreshDebounceTimers.delete(key);
+      this.notifyRefresh(sessionId, reason);
+    }, delayMs);
+    timer.unref?.();
+    this.refreshDebounceTimers.set(key, timer);
   }
 
   async getSnapshot(sessionId: string, forceRefresh?: boolean): Promise<DashboardSnapshot> {
@@ -275,6 +296,12 @@ export class DevecoPanelService {
   }
 
   notifyRefresh(sessionId: string, reason?: string): void {
+    const key = sessionId || '__global__';
+    const pending = this.refreshDebounceTimers.get(key);
+    if (pending) {
+      clearTimeout(pending);
+      this.refreshDebounceTimers.delete(key);
+    }
     for (const sub of this.subscribers) {
       if (!sessionId || !sub.sessionId || sub.sessionId === sessionId) {
         sub.push({ kind: 'refresh', sessionId: sessionId || sub.sessionId, reason });
@@ -371,6 +398,10 @@ export class DevecoPanelService {
     } catch {
       // ignore
     }
+    for (const timer of this.refreshDebounceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.refreshDebounceTimers.clear();
     for (const sub of this.subscribers) {
       sub.close();
     }

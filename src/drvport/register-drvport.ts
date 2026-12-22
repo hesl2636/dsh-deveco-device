@@ -34,7 +34,7 @@ import {
 } from '../wsl/bridge.js';
 import {
   clearWslBinding,
-  listWslDistros,
+  listWslDistrosAsync,
   resolveDrvportTarget,
   saveWslBinding,
   type DrvportExecutionTarget,
@@ -175,7 +175,7 @@ export function registerDrvportCommands(
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',
           '5. 启动成功后，由 DSH drvport 自动续推钩子接管步骤推进：每步严格按 runner 下发的任务书执行，完成后执行 `node .hm2b/bin/hm2b.js submit --step <id>`，直至 validation 阶段收尾。',
-          '6. **批内强制并发调度（覆盖旧单代理任务书 `tasks/migrate-driver-port.md` 串行限制）**：批间严格保持 `C0 → C1 → C2 → C3` 阶梯顺序（同一波次不得跨批混派）；进入 `survey` / `osapi-scan` / `osapi-map`（`mode="readonly"`）或 `driver-port` / `consume` / `cases` / `integrate`（`mode="scoped_write"`）且待处理驱动/模块数 ≥ 2、并发未关闭时，**必须优先调用工具 `oh_drvport_parallel`** 按驱动切分互不重叠分片并发执行（插件自动实施写域硬锁、防 `index.lock`/`scons` 互踩与反作弊检查）；每波次复核告警与阻塞项，整步所有波次收束后由主控代理统一合入共享文件、执行单次构建并只提交一次 `hm2b submit`。',
+          '6. **批内强制并发调度与 Plan A 全批次无人值守闭环（覆盖旧单代理任务书 `tasks/migrate-driver-port.md` 串行限制）**：批间严格保持 `C0 → C1 → C2 → C3` 阶梯顺序（同一波次不得跨批混派）；进入 `survey` / `osapi-scan` / `osapi-map`（`mode="readonly"`）或 `driver-port` / `consume`（`mode="scoped_write"`，`write_paths` 须带 `.drvport/evidence/fetch.json` 实际 SDK 前缀）且待处理驱动/模块数 ≥ 2、并发未关闭时，**必须优先调用工具 `oh_drvport_parallel`** 并发执行（`cases` 与 `integrate` 保持主控串行）。在 `driver-port` 步内依次完成 C0→C1→C2→C3 全部批次：单个驱动遇硬件缺失或厂商源码固有缺陷硬阻塞时立即隔离回滚该款并留痕记为后续 `SKIP`、保留推进其余正常驱动（勿调用全局 `hm2b pause`），整步全部批次收束后再统一合入共享文件并提交一次 `hm2b submit`。收尾若存在合法 `SKIP` 驱动，切勿提交 `facts.final: true`（设 `false` 或省略并提供非空 `trim_note`/`trim_switch`，对齐 `verification_plan.mode="batch"`）。',
         ]
           .filter(Boolean)
           .join('\n'),
@@ -289,13 +289,14 @@ export function registerDrvportCommands(
       }
       const extra = rawInput.trim();
       const execHint = target.mode === 'wsl' ? '（通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
+      const sidArg = agent?.id ? ` --session-id ${JSON.stringify(String(agent.id))}` : '';
       return wakeAgent(agent, {
         displayLine: extra ? `/hm2b-pause ${extra}` : '/hm2b-pause',
         contextSummary: '/hm2b-pause 暂停执行指令',
         instructions: [
           '# /hm2b-pause 命令',
           '',
-          `请执行 \`node .hm2b/bin/hm2b.js pause\`${execHint}暂停当前 run，并向用户转述 runner 输出。`,
+          `请执行 \`node .hm2b/bin/hm2b.js pause${sidArg}\`${execHint}暂停当前 run，并向用户转述 runner 输出。`,
           extra ? `用户附加参数/说明：${extra}` : '',
           '需要等待人工操作时使用 `--wait-for-user --note "<待办动作>"`（可选 `--reason-code`：`burn_approval`、`brom_required`、`hardware_missing`、`code_failure`、`bench_contention`、`user_decision`）。',
         ]
@@ -322,6 +323,7 @@ export function registerDrvportCommands(
       }
       const extra = rawInput.trim();
       const execHint = target.mode === 'wsl' ? '（所有命令均通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
+      const currentSid = agent?.id ? String(agent.id).trim() : '';
       return wakeAgent(agent, {
         displayLine: extra ? `/hm2b-resume ${extra}` : '/hm2b-resume',
         contextSummary: '/hm2b-resume 恢复执行指令',
@@ -330,9 +332,14 @@ export function registerDrvportCommands(
           '',
           `请加载角色 skill "oh-role-drvport-architect"${execHint}：`,
           ...formatTargetHint(target),
-          '1. 先执行 `node .hm2b/bin/hm2b.js status --json` 获取当前运行的 `session_id` 和等待原因。',
-          '2. 若上次暂停是等待人工操作，先核对用户已完成所记录的动作。',
-          '3. 将返回的 `session_id` 作为单独参数传入 `node .hm2b/bin/hm2b.js resume --session-id <session_id>`（失败步骤重试加 `--retry`），然后按当前步骤继续执行。',
+          currentSid
+            ? `1. 先执行 \`node .hm2b/bin/hm2b.js status --json --session-id ${JSON.stringify(currentSid)}\`（若当前会话无直接绑定的 run，再执行 \`node .hm2b/bin/hm2b.js status --json\`）获取目标 run 的 \`session_id\` 和等待原因。`
+            : '1. 先执行 `node .hm2b/bin/hm2b.js status --json` 获取当前运行的 `session_id` 和等待原因。',
+          currentSid
+            ? `2. **会话一致性核对**：当前 DSH 会话 ID 为 \`${currentSid}\`。若 status 返回的 run \`session_id\` 与当前会话 ID 不一致，务必明确向用户告警（跨会话恢复时，DSH 自动续推钩子只追踪创建该 run 的原会话 ID；建议回到原会话恢复，或使用 \`/hm2b-run --reuse-baseline <run-id>\` 在当前会话承接基线）；如确需继续恢复该 run，仍须传入 status 返回的原 \`--session-id <run_session_id>\`。`
+            : '',
+          '3. 若上次暂停是等待人工操作，先核对用户已完成所记录的动作。',
+          '4. 将目标 run 的 `session_id` 作为单独参数传入 `node .hm2b/bin/hm2b.js resume --session-id <session_id>`（失败步骤重试加 `--retry`），然后按当前步骤继续执行。',
           extra ? `用户附加参数/说明：${extra}` : '',
         ]
           .filter(Boolean)
@@ -357,6 +364,7 @@ export function registerDrvportCommands(
       }
       const extra = rawInput.trim();
       const execHint = target.mode === 'wsl' ? '（通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
+      const sidArg = agent?.id ? ` --session-id ${JSON.stringify(String(agent.id))}` : '';
       return wakeAgent(agent, {
         displayLine: extra ? `/hm2b-cancel ${extra}` : '/hm2b-cancel',
         contextSummary: '/hm2b-cancel 取消确认指令',
@@ -364,7 +372,7 @@ export function registerDrvportCommands(
           '# /hm2b-cancel 命令',
           '',
           '取消前必须先使用 `ask_user_question` 工具向用户确认一次（取消后 run 进入终态不可恢复）。',
-          `用户明确确认后，执行 \`node .hm2b/bin/hm2b.js cancel\`${execHint}并向用户转述 runner 输出。`,
+          `用户明确确认后，执行 \`node .hm2b/bin/hm2b.js cancel${sidArg}\`${execHint}并向用户转述 runner 输出。`,
           extra ? `用户附加说明：${extra}` : '',
         ]
           .filter(Boolean)
@@ -395,7 +403,7 @@ export function registerDrvportCommands(
         const sub = (parts[0] ?? 'status').toLowerCase();
 
         if (sub === 'list') {
-          const distros = listWslDistros({ bypassCache: true });
+          const distros = await listWslDistrosAsync({ bypassCache: true });
           if (distros.length === 0) {
             return { kind: 'success', text: '未检测到 WSL 发行版（或在非 Windows 环境运行）。' };
           }
@@ -476,7 +484,7 @@ export function registerDrvportCommands(
         }
 
         const target = resolveDrvportTarget(cwd);
-        const distros = listWslDistros();
+        const distros = await listWslDistrosAsync();
         const lines = [
           `当前驱动迁移执行目标：**${target.mode === 'wsl' ? `WSL (${target.distro})` : '本地直接执行'}**`,
           ...(target.mode === 'wsl'
@@ -549,6 +557,7 @@ export function registerDrvportCommands(
     input: { hint: '[status | on | off | max <1-8> | timeout <秒|0=不限时> | stop [shard_id]]' },
     async handler({ agent, rawInput, signal }) {
       const sessionId = agent?.id ? String(agent.id) : '';
+      const workspaceDir = resolveSessionDirectory(ctx, agent);
       const batch = parseSubcommandBatchStrict('hm2b-parallel', rawInput);
 
       const runOne = async (entry: { tokens: string[]; error?: string }): Promise<CommandResult> => {
@@ -562,7 +571,7 @@ export function registerDrvportCommands(
         const sub = (tokens[0] ?? 'status').toLowerCase();
 
         if (sub === 'on' || sub === 'enable') {
-          const updated = drvportParallelManager.updateSettings(sessionId, { enabled: true });
+          const updated = drvportParallelManager.updateSettings(sessionId, { enabled: true }, workspaceDir);
           return {
             kind: 'success',
             text: `已开启 drvport 步骤内并发子代理（当前最大并发：${updated.maxConcurrency}，单分片超时：${formatParallelTimeout(updated.timeoutSec)}）。`,
@@ -570,7 +579,7 @@ export function registerDrvportCommands(
         }
 
         if (sub === 'off' || sub === 'disable') {
-          const updated = drvportParallelManager.updateSettings(sessionId, { enabled: false });
+          const updated = drvportParallelManager.updateSettings(sessionId, { enabled: false }, workspaceDir);
           return {
             kind: 'success',
             text: `已关闭 drvport 步骤内并发子代理（后续步骤将纯串行执行；当前保留参数 max=${updated.maxConcurrency}）。`,
@@ -582,7 +591,7 @@ export function registerDrvportCommands(
           if (!Number.isInteger(n) || n < 1 || n > 8) {
             return { kind: 'error', text: '用法：`/hm2b-parallel max <1-8>`（整数，范围 1 到 8）。' };
           }
-          const updated = drvportParallelManager.updateSettings(sessionId, { maxConcurrency: n });
+          const updated = drvportParallelManager.updateSettings(sessionId, { maxConcurrency: n }, workspaceDir);
           return {
             kind: 'success',
             text: `已设置 drvport 并发上限为 **${updated.maxConcurrency}**（实际运行时会自动不超过 DSH 宿主 maxActiveSubagents）。`,
@@ -597,10 +606,10 @@ export function registerDrvportCommands(
           if (!isUnlimited && (!Number.isSafeInteger(sec) || sec < 60 || sec > MAX_TIMEOUT_SEC)) {
             return {
               kind: 'error',
-              text: '用法：`/hm2b-parallel timeout <秒数|0>`（输入 >= 60 的安全整数，或传 `0` / `off` 表示不限时；默认 1200s）。',
+              text: '用法：`/hm2b-parallel timeout <秒数|0>`（输入 >= 60 的安全整数，或传 `0` / `off` 表示不限时；默认 2400s）。',
             };
           }
-          const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec });
+          const updated = drvportParallelManager.updateSettings(sessionId, { timeoutSec: sec }, workspaceDir);
           return {
             kind: 'success',
             text: `已设置 drvport 并发单分片超时为 **${formatParallelTimeout(updated.timeoutSec)}**。`,

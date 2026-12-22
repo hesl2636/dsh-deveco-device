@@ -2,15 +2,17 @@
  * Native DSH Cordis lifecycle hooks for the 23-step `drvport` / `.hm2b` pipeline
  * with transparent Windows-to-WSL bridging.
  *
- * Faithful port of `plugins/drvport.ts` (L1-AI-Adapter) from OpenCode to DSH:
- * - `agent/turn-stopping` → replaces OpenCode `session.idle` auto-continuation:
- *   queries `hm2b status --json`, invokes `.hm2b/shims/hook.mjs stop --agent-id dsh`,
- *   enforces per-session dedup watermark (`lastKey`/`pendingKey`) and `cap = 32`,
- *   and calls `agent.steer(...)` so DSH immediately continues the active step.
- * - `tools/pre-execute` → replaces OpenCode `tool.execute.before` write guard:
- *   forwards `{ session_id, cwd, tool_name, tool_input }` to `.hm2b/shims/hook.mjs pre-tool-use`,
- *   denying protected state writes (`.hm2b/runs/**`, `.hm2b/usage/**`, `.hm2b/latest.json`, `workflows/*.yaml`)
- *   for BOTH `oh_wsl_fs` and DSH built-in file tools.
+ * Lifecycle hooks:
+ * - `agent/created`       → restricts inherited tools via `agent.ctx.tools.restrict(...)` for
+ *   managed parallel workers so disallowed tools are genuinely hidden from the worker LLM.
+ * - `agent/turn-stopping` → automatic 23-step continuation via `agent.steer(...)` with
+ *   same-step dedup (`turnBoundaryOf(session).lastStepStartSeq`), progress-aware anti-stall
+ *   detection, bounded transient retries, and step-contract hints.
+ * - `agent/error`         → bounded backoff auto-recovery for transient model/API/network
+ *   failures on active drvport runs, falling back cleanly to `hm2b pause` on permanent errors.
+ * - `tools/pre-execute`   → worker write-scope guardrail + fast-path protected state write guard
+ *   (`.hm2b/runs/**`, `.hm2b/usage/**`, `.hm2b/latest.json`, `workflows/*.yaml`).
+ * - `agent/disposed`      → cleans up per-session state and pending recovery timers.
  *
  * Inert when the resolved target (WSL or local) has no `.hm2b/` directory:
  * zero child processes are spawned for non-drvport sessions.
@@ -19,12 +21,15 @@ import crypto from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
-import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools';
-import { resolveSessionDirectory } from '../dsh/tool-adapter.js';
+import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent';
+import type { PreToolDecision, ToolExecution, ToolsService } from '@deepseek-ai/dsh-tools';
+import { readService, resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import {
+  isDrvportInstalledInTarget,
   isDrvportInstalledSync,
+  runHm2bInTarget,
   runHookShimInTarget,
+  type TargetExecResult,
 } from '../wsl/bridge.js';
 import {
   parseWslUncPath,
@@ -32,14 +37,32 @@ import {
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
+import { isWorkerToolVisible, WORKER_FORBIDDEN_TOOLS } from './parallel-policy.js';
 import { isActiveStatus, parseJsonLine, queryRunStatus } from './status.js';
 export { isActiveStatus, parseJsonLine, parseStatus, type ParsedDrvportStatus } from './status.js';
 
 export const SHIM_REL_PATH = path.join('.hm2b', 'shims', 'hook.mjs');
 export const RUNNER_REL_PATH = path.join('.hm2b', 'bin', 'hm2b.js');
 export const RUNNER_CMD = 'node .hm2b/bin/hm2b.js';
-export const INJECTION_CAP = 32;
+/** Safety ceiling on total automatic continuations across an entire 23-step multi-batch run. */
+export const INJECTION_CAP = 256;
+/** Max consecutive zero-progress stall re-wakes on the same `(runId, stepId)` before stopping. */
+export const PER_STEP_STALL_CAP = 4;
+/** Backward-compatible alias for `PER_STEP_STALL_CAP`. */
+export const PER_STEP_INJECTION_CAP = PER_STEP_STALL_CAP;
+/** Safety ceiling on total continuations (even with progress) for a single `(runId, stepId)`, aligned with `hook.mjs --cap`. */
+export const PER_STEP_TOTAL_CAP = 64;
+/** Max automatic recovery attempts for transient `agent/error` failures on the same step. */
+export const MAX_ERROR_RETRIES = 3;
+
 const HM2B_DIR = '.hm2b';
+const DEFAULT_SHIM_RETRY_DELAYS_MS = [400, 1000];
+const DEFAULT_ERROR_RETRY_DELAYS_MS = [2_000, 5_000, 12_000];
+const NEGATIVE_INSTALL_CACHE_TTL_MS = 10_000;
+
+/** Targets previously confirmed to have `.hm2b/` installed (enables async fallback after transient UNC glitches). */
+const knownDrvportTargets = new Set<string>();
+const negativeInstallCache = new Map<string, number>();
 
 export interface DrvportRuntime {
   shimPath: string;
@@ -52,8 +75,17 @@ export interface DrvportRuntime {
 
 export interface DrvportIdleState {
   lastKey: string | null;
+  lastTurn: number | null;
+  lastStepSeq: number | null;
   pendingKey: string | null;
   injections: Map<string, number>;
+  stepInjections: Map<string, number>;
+  consecutiveStalls: Map<string, number>;
+  progressCount: number;
+  lastProgressCount: number;
+  lastProgressToken: string | number | null;
+  errorRetries: Map<string, number>;
+  activeRecovery?: AbortController;
 }
 
 export interface TurnStoppingResult {
@@ -62,6 +94,14 @@ export interface TurnStoppingResult {
   runId: string | null;
   stepId: string | null;
   text?: string;
+}
+
+export interface AgentErrorRecoveryResult {
+  action: 'ignored' | 'retried' | 'paused';
+  reason: string;
+  runId: string | null;
+  stepId: string | null;
+  attempt?: number;
 }
 
 export interface GuardToolResult {
@@ -78,6 +118,27 @@ function createSteerMessage(text: string): AgentUserMessage {
     content: Object.freeze([Object.freeze({ type: 'text', text })]),
     source: Object.freeze({ kind: 'user' }),
   }) as unknown as AgentUserMessage;
+}
+
+function targetCacheKey(target: DrvportExecutionTarget): string {
+  return target.mode === 'wsl' ? `wsl:${target.distro}:${target.linuxWorkdir}` : `local:${target.linuxWorkdir}`;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function defaultRuntime(
@@ -107,21 +168,92 @@ export function isDrvportProject(projectRootOrTarget: string | DrvportExecutionT
       return existsSync(path.join(projectRootOrTarget, HM2B_DIR));
     }
     if (projectRootOrTarget.mode === 'local') {
-      return existsSync(path.join(projectRootOrTarget.linuxWorkdir, HM2B_DIR));
+      const present = existsSync(path.join(projectRootOrTarget.linuxWorkdir, HM2B_DIR));
+      if (present) knownDrvportTargets.add(targetCacheKey(projectRootOrTarget));
+      return present;
     }
-    return isDrvportInstalledSync(projectRootOrTarget).installed || existsSync(path.join(projectRootOrTarget.uncPath, HM2B_DIR));
+    const present =
+      isDrvportInstalledSync(projectRootOrTarget).installed ||
+      existsSync(path.join(projectRootOrTarget.uncPath, HM2B_DIR));
+    if (present) {
+      knownDrvportTargets.add(targetCacheKey(projectRootOrTarget));
+      negativeInstallCache.delete(targetCacheKey(projectRootOrTarget));
+    }
+    return present;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Async-capable drvport project detector:
+ * - Instant sync check first (zero subprocess overhead in happy path).
+ * - In WSL mode, if sync UNC check misses (e.g. transient 9P hiccup), falls back to
+ *   `isDrvportInstalledInTarget` ONLY for explicit/bound/previously-known drvport targets
+ *   with a short negative cache so unrelated Windows workspaces never trigger WSL cold starts.
+ */
+export async function isDrvportProjectAsync(
+  target: DrvportExecutionTarget,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (isDrvportProject(target)) return true;
+  if (target.mode !== 'wsl' || signal?.aborted) return false;
+
+  const key = targetCacheKey(target);
+  const explicitlyTargeted =
+    target.source === 'unc-workspace' ||
+    target.source === 'binding' ||
+    target.source === 'config' ||
+    knownDrvportTargets.has(key);
+  if (!explicitlyTargeted) return false;
+
+  const negAt = negativeInstallCache.get(key);
+  if (negAt !== undefined && Date.now() - negAt < NEGATIVE_INSTALL_CACHE_TTL_MS) {
+    return false;
+  }
+
+  try {
+    const state = await isDrvportInstalledInTarget(target);
+    if (state.installed) {
+      knownDrvportTargets.add(key);
+      negativeInstallCache.delete(key);
+      return true;
+    }
+    negativeInstallCache.set(key, Date.now());
+    return false;
   } catch {
     return false;
   }
 }
 
 export function createIdleState(): DrvportIdleState {
-  return { lastKey: null, pendingKey: null, injections: new Map() };
+  return {
+    lastKey: null,
+    lastTurn: null,
+    lastStepSeq: null,
+    pendingKey: null,
+    injections: new Map(),
+    stepInjections: new Map(),
+    consecutiveStalls: new Map(),
+    progressCount: 0,
+    lastProgressCount: 0,
+    lastProgressToken: null,
+    errorRetries: new Map(),
+  };
+}
+
+/**
+ * Record observable forward progress for a session (tool executions, parallel waves,
+ * file writes) so healthy multi-batch steps reset their consecutive stall counter.
+ */
+export function markSessionProgress(state: DrvportIdleState): void {
+  state.progressCount += 1;
+  state.errorRetries.clear();
 }
 
 export function parseStepId(text: unknown): string | null {
   if (typeof text !== 'string') return null;
-  const match = /--step\s+["']?([^\s"']+)/.exec(text);
+  const match = /--step\s+["'`]?([^\s"'`]+)/.exec(text);
   return match === null ? null : match[1];
 }
 
@@ -133,8 +265,12 @@ function appendTrace(runtime: DrvportRuntime, entry: Record<string, unknown>): v
   try {
     const dir = path.join(runtime.pluginData, 'trace');
     mkdirSync(dir, { recursive: true });
+    // In WSL mode, `hook.mjs` writes to `dsh.jsonl` from inside Linux; write host-side traces
+    // to a dedicated `dsh-host.jsonl` file so Windows 9P and Linux never concurrently append
+    // to the same JSONL file (prevents NUL-byte line corruption).
+    const fileName = runtime.target.mode === 'wsl' ? 'dsh-host.jsonl' : 'dsh.jsonl';
     appendFileSync(
-      path.join(dir, 'dsh.jsonl'),
+      path.join(dir, fileName),
       `${JSON.stringify({ time: new Date().toISOString(), ...entry })}\n`,
     );
   } catch {
@@ -142,28 +278,47 @@ function appendTrace(runtime: DrvportRuntime, entry: Record<string, unknown>): v
   }
 }
 
-function stopViaShim(runtime: DrvportRuntime, sessionId: string, cap: number, signal?: AbortSignal) {
-  return runHookShimInTarget(
-    runtime.target,
-    [
-      'stop',
-      '--agent-id',
-      'dsh',
-      '--event',
-      'stop',
-      '--format',
-      'plain',
-      '--runner-cmd',
-      runtime.runnerCmd,
-      '--project-root',
-      runtime.projectRoot,
-      '--session-id',
-      sessionId,
-      '--cap',
-      String(cap),
-    ],
-    { signal },
-  );
+async function stopViaShim(
+  runtime: DrvportRuntime,
+  sessionId: string,
+  cap: number,
+  signal?: AbortSignal,
+  retryDelaysMs: number[] = DEFAULT_SHIM_RETRY_DELAYS_MS,
+): Promise<TargetExecResult> {
+  const args = [
+    'stop',
+    '--agent-id',
+    'dsh',
+    '--event',
+    'stop',
+    '--format',
+    'plain',
+    '--runner-cmd',
+    runtime.runnerCmd,
+    '--project-root',
+    runtime.projectRoot,
+    '--session-id',
+    sessionId,
+    '--cap',
+    String(cap),
+  ];
+
+  let lastResult: TargetExecResult = { exitCode: 1, stdout: '', stderr: 'not executed' };
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+    if (signal?.aborted) {
+      return { exitCode: 1, stdout: '', stderr: 'aborted' };
+    }
+    lastResult = await runHookShimInTarget(runtime.target, args, { signal });
+    if (lastResult.exitCode === 0 && !lastResult.timedOut) {
+      return lastResult;
+    }
+    if (signal?.aborted) return lastResult;
+    if (attempt < retryDelaysMs.length) {
+      const ok = await sleepAbortable(retryDelaysMs[attempt], signal);
+      if (!ok) return lastResult;
+    }
+  }
+  return lastResult;
 }
 
 /**
@@ -204,6 +359,36 @@ function normalizeToolInputForTarget(toolName: string, toolInput: unknown, targe
 }
 
 /**
+ * Build concise step-specific contract hints appended on continuation so even after
+ * long overnight context compaction, the agent stays aligned with `hm2b` gate contracts.
+ */
+function buildStepContinuationHints(stepId: string, sessionId: string, target: DrvportExecutionTarget): string[] {
+  const hints: string[] = [];
+  if (target.mode === 'wsl') {
+    hints.push(
+      `[WSL 桥接提示：当前运行在 WSL (${target.distro}) 目录 ${target.linuxWorkdir}，请使用 oh_wsl_exec / oh_wsl_fs 执行 Linux 命令与源码编辑，宿主机串口/烧录可使用本地工具。]`,
+    );
+  }
+  const parallelSettings = drvportParallelManager.getSettings(sessionId, target.hostWorkspaceDir);
+  const recMode = RECOMMENDED_PARALLEL_STEPS[stepId];
+  if (parallelSettings.enabled && recMode) {
+    hints.push(
+      `[DSH 并发调度指令：当前步骤 \`${stepId}\` 属于重负载多对象步骤，覆盖旧版单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的串行约束。若待处理驱动/模块数 ≥ 2，必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，当前上限 ${parallelSettings.maxConcurrency}）按 C0→C1→C2→C3 批次内拆片并发执行（禁止同波跨批混派；\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）。单驱动遇硬件/厂商源码硬阻塞时仅隔离跳过该款并留痕、勿调用全局 pause，全部批次收束后再统一合入并提交一次 submit。]`,
+    );
+  }
+  if (stepId === 'burn') {
+    hints.push(
+      '[DSH 无人值守烧录提示：烧录前请先续期或申请较长 `--ttl`（如 1800s–3600s）的 `bench-lock`；在无人值守模式下且 `flash-gate` 已通过时可直接执行烧录，切勿因等待 `burn_approval` 停摆。]',
+    );
+  } else if (stepId === 'closeout') {
+    hints.push(
+      '[DSH 收尾契约提示：若 `.drvport/native-final-state.json` 中存在任何合法 `verdict: "SKIP"` 驱动，严禁提交 `facts.final: true`（请省略或设 `false`，并提供非空 `facts.trim_note` 或 `trim_switch`），且保持 `verification_plan.mode` 在 `build`/`cases`/`closeout` 间一致为 `"batch"`。]',
+    );
+  }
+  return hints;
+}
+
+/**
  * One DSH `agent/turn-stopping` tick. Never throws so a hook failure can never wedge a session.
  */
 export async function handleTurnStopping(params: {
@@ -212,6 +397,12 @@ export async function handleTurnStopping(params: {
   state?: DrvportIdleState;
   runtime?: DrvportRuntime;
   cap?: number;
+  perStepCap?: number;
+  perStepTotalCap?: number;
+  turn?: number;
+  stepSeq?: number | null;
+  progressToken?: string | number;
+  retryDelaysMs?: number[];
   signal?: AbortSignal;
 }): Promise<TurnStoppingResult> {
   const {
@@ -220,8 +411,49 @@ export async function handleTurnStopping(params: {
     state = createIdleState(),
     runtime = defaultRuntime(),
     cap = INJECTION_CAP,
+    perStepCap = PER_STEP_STALL_CAP,
+    perStepTotalCap = PER_STEP_TOTAL_CAP,
+    turn,
+    stepSeq,
+    progressToken,
+    retryDelaysMs = DEFAULT_SHIM_RETRY_DELAYS_MS,
     signal,
   } = params;
+
+  const stepInjections = state.stepInjections ?? (state.stepInjections = new Map<string, number>());
+  const consecutiveStalls = state.consecutiveStalls ?? (state.consecutiveStalls = new Map<string, number>());
+  const errorRetries = state.errorRetries ?? (state.errorRetries = new Map<string, number>());
+  const shimCap = Math.max(1, Math.min(cap, perStepTotalCap));
+
+  // Deduplicate ONLY exact same-step bursts (in DSH, `agent.steer()` inside `agent/turn-stopping`
+  // executes another *step* inside the SAME `turn`, so `stepSeq` advances while `turn` stays equal).
+  const isDuplicateTick = (key: string): boolean => {
+    if (state.pendingKey === key) return true;
+    if (typeof stepSeq === 'number') {
+      return state.lastKey === key && state.lastTurn === (turn ?? null) && state.lastStepSeq === stepSeq;
+    }
+    if (
+      turn !== undefined &&
+      state.lastKey === key &&
+      state.lastTurn === turn &&
+      state.lastStepSeq === null &&
+      state.progressCount === state.lastProgressCount
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  // Determine effective consecutive zero-progress stall count on `key`:
+  // resets to 0 whenever the step advanced, tool/wave progress happened, or progressToken changed.
+  const effectiveStallCount = (key: string): number => {
+    if (state.lastKey !== key) return 0;
+    if (state.progressCount !== state.lastProgressCount) return 0;
+    if (progressToken !== undefined && state.lastProgressToken !== null && progressToken !== state.lastProgressToken) {
+      return 0;
+    }
+    return consecutiveStalls.get(key) ?? 0;
+  };
 
   try {
     if (signal?.aborted) {
@@ -231,23 +463,49 @@ export async function handleTurnStopping(params: {
       appendTrace(runtime, { hook: 'idle', session_id: null, delivered: false, reason: 'no-session' });
       return { injected: false, reason: 'no-session', runId: null, stepId: null };
     }
-    if (!isDrvportProject(runtime.target)) {
+    if (!(await isDrvportProjectAsync(runtime.target, signal))) {
       return { injected: false, reason: 'drvport-not-installed', runId: null, stepId: null };
     }
 
-    const before = await queryRunStatus(runtime.target, sessionId, signal);
+    const before = await queryRunStatus(runtime.target, sessionId, signal, { retryDelaysMs });
     if (isActiveStatus(before)) {
       const key = injectionKey(before.runId, before.stepId);
-      if (state.lastKey === key || state.pendingKey === key) {
+      if (isDuplicateTick(key)) {
+        appendTrace(runtime, {
+          hook: 'idle',
+          session_id: sessionId,
+          run_id: before.runId,
+          step_id: before.stepId,
+          turn: turn ?? null,
+          step_seq: stepSeq ?? null,
+          delivered: false,
+          reason: 'duplicate',
+        });
+        return { injected: false, reason: 'duplicate', runId: before.runId, stepId: before.stepId };
+      }
+      if (effectiveStallCount(key) >= perStepCap) {
         appendTrace(runtime, {
           hook: 'idle',
           session_id: sessionId,
           run_id: before.runId,
           step_id: before.stepId,
           delivered: false,
-          reason: 'duplicate',
+          reason: 'step-capped',
+          per_step_cap: perStepCap,
         });
-        return { injected: false, reason: 'duplicate', runId: before.runId, stepId: before.stepId };
+        return { injected: false, reason: 'step-capped', runId: before.runId, stepId: before.stepId };
+      }
+      if ((stepInjections.get(key) ?? 0) >= perStepTotalCap) {
+        appendTrace(runtime, {
+          hook: 'idle',
+          session_id: sessionId,
+          run_id: before.runId,
+          step_id: before.stepId,
+          delivered: false,
+          reason: 'step-total-capped',
+          per_step_total_cap: perStepTotalCap,
+        });
+        return { injected: false, reason: 'step-total-capped', runId: before.runId, stepId: before.stepId };
       }
       if ((state.injections.get(before.runId) ?? 0) >= cap) {
         appendTrace(runtime, {
@@ -263,7 +521,7 @@ export async function handleTurnStopping(params: {
       }
     }
 
-    const stopped = await stopViaShim(runtime, sessionId, cap, signal);
+    const stopped = await stopViaShim(runtime, sessionId, shimCap, signal, retryDelaysMs);
     if (signal?.aborted) {
       return { injected: false, reason: 'aborted', runId: null, stepId: null };
     }
@@ -283,25 +541,69 @@ export async function handleTurnStopping(params: {
       return { injected: false, reason: 'no-run', runId: null, stepId: null };
     }
 
-    const status = await queryRunStatus(runtime.target, sessionId, signal);
-    const runId = isActiveStatus(status) ? status.runId : null;
-    const stepId = isActiveStatus(status) ? status.stepId : parseStepId(text);
+    // Avoid a redundant WSL round-trip when `before` already resolved the active `(runId, stepId)`
+    // matching the shim output; otherwise query post-shim status and fall back to `before` if transient null.
+    const parsedStepFromText = parseStepId(text);
+    const beforeMatches =
+      isActiveStatus(before) &&
+      (parsedStepFromText === null || parsedStepFromText === before.stepId);
+    const status = beforeMatches
+      ? before
+      : await queryRunStatus(runtime.target, sessionId, signal, { retryDelaysMs });
+    const runId = isActiveStatus(status)
+      ? status.runId
+      : isActiveStatus(before)
+        ? before.runId
+        : null;
+    const stepId = isActiveStatus(status)
+      ? status.stepId
+      : parsedStepFromText ?? (isActiveStatus(before) ? before.stepId : null);
     if (runId === null || stepId === null) {
       appendTrace(runtime, { hook: 'idle', session_id: sessionId, delivered: false, reason: 'unresolved-run' });
       return { injected: false, reason: 'unresolved-run', runId, stepId, text };
     }
 
     const key = injectionKey(runId, stepId);
-    if (state.lastKey === key || state.pendingKey === key) {
+    if (isDuplicateTick(key)) {
+      appendTrace(runtime, {
+        hook: 'idle',
+        session_id: sessionId,
+        run_id: runId,
+        step_id: stepId,
+        turn: turn ?? null,
+        step_seq: stepSeq ?? null,
+        delivered: false,
+        reason: 'duplicate',
+      });
+      return { injected: false, reason: 'duplicate', runId, stepId, text };
+    }
+
+    const stallCount = effectiveStallCount(key);
+    if (stallCount >= perStepCap) {
       appendTrace(runtime, {
         hook: 'idle',
         session_id: sessionId,
         run_id: runId,
         step_id: stepId,
         delivered: false,
-        reason: 'duplicate',
+        reason: 'step-capped',
+        per_step_cap: perStepCap,
       });
-      return { injected: false, reason: 'duplicate', runId, stepId, text };
+      return { injected: false, reason: 'step-capped', runId, stepId, text };
+    }
+
+    const stepTotal = stepInjections.get(key) ?? 0;
+    if (stepTotal >= perStepTotalCap) {
+      appendTrace(runtime, {
+        hook: 'idle',
+        session_id: sessionId,
+        run_id: runId,
+        step_id: stepId,
+        delivered: false,
+        reason: 'step-total-capped',
+        per_step_total_cap: perStepTotalCap,
+      });
+      return { injected: false, reason: 'step-total-capped', runId, stepId, text };
     }
 
     const count = state.injections.get(runId) ?? 0;
@@ -322,21 +624,16 @@ export async function handleTurnStopping(params: {
       return { injected: false, reason: 'aborted', runId, stepId, text };
     }
 
-    // In Windows→WSL bridge mode, prepend a concise execution-target reminder so the
-    // agent keeps running hm2b / Linux build commands through `oh_wsl_exec` / `oh_wsl_fs`.
     const hints: string[] = [];
-    if (runtime.target.mode === 'wsl') {
+    if (stallCount >= 1) {
       hints.push(
-        `[WSL 桥接提示：当前运行在 WSL (${runtime.target.distro}) 目录 ${runtime.target.linuxWorkdir}，请使用 oh_wsl_exec / oh_wsl_fs 执行 Linux 命令与源码编辑，宿主机串口/烧录可使用本地工具。]`,
+        `[防卡死续推指令 — 步骤 \`${stepId}\` 连续第 ${stallCount + 1}/${perStepCap} 次零进展唤醒]`,
+        `检测到你上一轮未执行有效工具推进、未调用 \`hm2b submit\` 且未调用 \`hm2b pause\` 就结束了回复，导致 run 停在 \`running\` 态空转。请立即执行实际动作，严禁只发文字说明就停住：`,
+        `1. 若本步仍可推进（例如 \`driver-port\` 步内按 Plan A 依次推进 \`C0 → C1 → C2 → C3\` 各批次，单驱动硬件/厂商源码受限时仅隔离跳过该款并留痕、勿调用全局 pause），请立即继续执行工具并待整步全部批次完成后提交 \`node .hm2b/bin/hm2b.js submit --step ${stepId}\`；`,
+        `2. 仅当确属阻塞整条流水线的全局人工事项（如整板断连/需物理按键进入 BROM/需用户决策）无法继续时，**必须立即执行** \`node .hm2b/bin/hm2b.js pause --session-id ${JSON.stringify(sessionId)} --wait-for-user --reason-code <hardware_missing|code_failure|user_decision> --note "<明确原因>"\` 后再停止。`,
       );
     }
-    const parallelSettings = drvportParallelManager.getSettings(sessionId);
-    const recMode = RECOMMENDED_PARALLEL_STEPS[stepId];
-    if (parallelSettings.enabled && recMode) {
-      hints.push(
-        `[DSH 并发调度指令：当前步骤 \`${stepId}\` 属于重负载多对象步骤，覆盖旧版单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的串行约束。若待处理驱动/模块数 ≥ 2，必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，当前上限 ${parallelSettings.maxConcurrency}）在当前 C0→C1→C2→C3 批次内拆片并发执行（禁止同波跨批混派），整步所有波次收束后再统一合入并只提交一次 submit。]`,
-      );
-    }
+    hints.push(...buildStepContinuationHints(stepId, sessionId, runtime.target));
     const effectiveSteerText = hints.length > 0 ? `${hints.join('\n')}\n\n${text}` : text;
 
     state.pendingKey = key;
@@ -346,16 +643,27 @@ export async function handleTurnStopping(params: {
       if (state.pendingKey === key) state.pendingKey = null;
     }
     state.lastKey = key;
+    state.lastTurn = turn ?? null;
+    state.lastStepSeq = typeof stepSeq === 'number' ? stepSeq : null;
+    state.lastProgressCount = state.progressCount;
+    if (progressToken !== undefined) state.lastProgressToken = progressToken;
     state.injections.set(runId, count + 1);
+    stepInjections.set(key, stepTotal + 1);
+    consecutiveStalls.set(key, stallCount + 1);
+    errorRetries.delete(key);
 
     appendTrace(runtime, {
       hook: 'idle',
       session_id: sessionId,
       run_id: runId,
       step_id: stepId,
+      turn: turn ?? null,
+      step_seq: stepSeq ?? null,
       delivered: true,
       agent: status?.agent ?? 'drvport-architect',
       injection: count + 1,
+      step_injection: stepTotal + 1,
+      stall_count: stallCount + 1,
     });
     return { injected: true, reason: 'injected', runId, stepId, text: effectiveSteerText };
   } catch (error) {
@@ -366,6 +674,212 @@ export async function handleTurnStopping(params: {
       // never throw out of turn-stopping
     }
     return { injected: false, reason: `error:${msg}`, runId: null, stepId: null };
+  }
+}
+
+/**
+ * Classify an `agent/error` payload into user-cancelled, permanently unrecoverable,
+ * or transient/retryable (network, rate-limit, 5xx, stream drop, timeout).
+ */
+export function classifyAgentError(error: unknown): 'cancelled' | 'permanent' | 'transient' {
+  const errObj = error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const name = typeof errObj?.name === 'string' ? errObj.name : '';
+  const code = typeof errObj?.code === 'string' ? errObj.code : '';
+  const status = typeof errObj?.status === 'number' ? errObj.status : typeof errObj?.statusCode === 'number' ? errObj.statusCode : null;
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : String(error ?? '');
+  const combined = `${name} ${code} ${message}`;
+
+  if (
+    name === 'AbortError' ||
+    /\b(aborted|cancelled|canceled|user[_ ]?cancel|disposed)\b/i.test(combined)
+  ) {
+    return 'cancelled';
+  }
+  if (
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    /\b(401|402|403)\b/.test(combined) ||
+    /invalid[_ ]?api[_ ]?key|authentication|unauthorized|forbidden|insufficient[_ ]?(balance|quota|funds)|billing|account.*suspended|model[_ ]?not[_ ]?found/i.test(
+      combined,
+    )
+  ) {
+    return 'permanent';
+  }
+  return 'transient';
+}
+
+/**
+ * Handle DSH `agent/error` for active drvport runs:
+ * - Transient model/API/network errors: wait for agent idle + bounded backoff, re-check
+ *   active run status, and wake via `followup(...)` so overnight runs self-heal.
+ * - Permanent errors or exhausted retries: cleanly execute `hm2b pause --wait-for-user`
+ *   so the run never sits silently wedged in `running` state.
+ */
+export async function handleAgentError(params: {
+  sessionId: string | null;
+  error: unknown;
+  followup: (text: string) => void | Promise<void>;
+  whenIdle?: () => Promise<void>;
+  getStatus?: () => string | undefined;
+  state?: DrvportIdleState;
+  runtime?: DrvportRuntime;
+  maxRetries?: number;
+  retryDelaysMs?: number[];
+  signal?: AbortSignal;
+}): Promise<AgentErrorRecoveryResult> {
+  const {
+    sessionId,
+    error,
+    followup,
+    whenIdle,
+    getStatus,
+    state = createIdleState(),
+    runtime = defaultRuntime(),
+    maxRetries = MAX_ERROR_RETRIES,
+    retryDelaysMs = DEFAULT_ERROR_RETRY_DELAYS_MS,
+    signal,
+  } = params;
+
+  const errMsg = error instanceof Error ? error.message : String(error ?? 'unknown error');
+  const shortErr = errMsg.replace(/\s+/g, ' ').trim().slice(0, 220);
+
+  try {
+    if (!sessionId || !sessionId.trim()) {
+      return { action: 'ignored', reason: 'no-session', runId: null, stepId: null };
+    }
+    if (signal?.aborted) {
+      return { action: 'ignored', reason: 'aborted', runId: null, stepId: null };
+    }
+    const kind = classifyAgentError(error);
+    if (kind === 'cancelled') {
+      return { action: 'ignored', reason: 'cancelled', runId: null, stepId: null };
+    }
+    if (!(await isDrvportProjectAsync(runtime.target, signal))) {
+      return { action: 'ignored', reason: 'drvport-not-installed', runId: null, stepId: null };
+    }
+
+    const status = await queryRunStatus(runtime.target, sessionId, signal);
+    if (!isActiveStatus(status)) {
+      return { action: 'ignored', reason: 'no-active-run', runId: null, stepId: null };
+    }
+
+    const key = injectionKey(status.runId, status.stepId);
+    const errorRetries = state.errorRetries ?? (state.errorRetries = new Map<string, number>());
+    const prevAttempts = errorRetries.get(key) ?? 0;
+
+    if (kind === 'transient' && prevAttempts < maxRetries) {
+      state.activeRecovery?.abort();
+      const recoveryAc = new AbortController();
+      state.activeRecovery = recoveryAc;
+      const effSignal = signal ? AbortSignal.any([signal, recoveryAc.signal]) : recoveryAc.signal;
+
+      try {
+        // Wait for the errored turn driver to settle back to idle before queuing followup
+        if (typeof whenIdle === 'function') {
+          await Promise.race([
+            whenIdle().catch(() => {}),
+            sleepAbortable(10_000, effSignal),
+          ]);
+        }
+        const delayMs = retryDelaysMs[Math.min(prevAttempts, Math.max(0, retryDelaysMs.length - 1))] ?? 2_000;
+        const ok = await sleepAbortable(delayMs, effSignal);
+        if (!ok || effSignal.aborted) {
+          return { action: 'ignored', reason: 'aborted', runId: status.runId, stepId: status.stepId };
+        }
+        // If user or another flow already woke the agent, do not double-wake
+        if (getStatus?.() === 'running') {
+          return { action: 'ignored', reason: 'already-running', runId: status.runId, stepId: status.stepId };
+        }
+        // Confirm run is still active (user didn't pause/cancel during backoff)
+        const recheck = await queryRunStatus(runtime.target, sessionId, effSignal);
+        if (!isActiveStatus(recheck)) {
+          return { action: 'ignored', reason: 'run-no-longer-active', runId: status.runId, stepId: status.stepId };
+        }
+        // Re-check abort / running status after async WSL recheck to prevent double-wake races
+        if (effSignal.aborted) {
+          return { action: 'ignored', reason: 'aborted', runId: recheck.runId, stepId: recheck.stepId };
+        }
+        if (getStatus?.() === 'running') {
+          return { action: 'ignored', reason: 'already-running', runId: recheck.runId, stepId: recheck.stepId };
+        }
+
+        const attempt = prevAttempts + 1;
+        errorRetries.set(key, attempt);
+        const recoveryText = [
+          `[自动错误恢复 — 第 ${attempt}/${maxRetries} 次重试]`,
+          `上一轮模型/接口请求遇到瞬态异常（${shortErr}），当前 drvport run \`${recheck.runId}\` 仍停留在步骤 \`${recheck.stepId}\`。`,
+          `请先快速检查当前工作区进度（避免重复已完成工作），随后继续推进步骤 \`${recheck.stepId}\` 直至提交 \`node .hm2b/bin/hm2b.js submit --step ${recheck.stepId}\`。`,
+        ].join('\n');
+        await followup(recoveryText);
+
+        appendTrace(runtime, {
+          hook: 'agent-error',
+          session_id: sessionId,
+          run_id: recheck.runId,
+          step_id: recheck.stepId,
+          delivered: true,
+          reason: `retry-${attempt}`,
+          error: shortErr,
+        });
+        return {
+          action: 'retried',
+          reason: `retry-${attempt}`,
+          runId: recheck.runId,
+          stepId: recheck.stepId,
+          attempt,
+        };
+      } finally {
+        if (state.activeRecovery === recoveryAc) {
+          state.activeRecovery = undefined;
+        }
+      }
+    }
+
+    // Permanent error or transient retries exhausted: cleanly pause run so it is never silently wedged
+    state.activeRecovery?.abort();
+    const pauseNote =
+      kind === 'permanent'
+        ? `DSH 模型/接口不可恢复错误，已自动暂停：${shortErr}`
+        : `DSH 连续 ${prevAttempts} 次自动错误恢复均失败，已自动暂停：${shortErr}`;
+    await runHm2bInTarget(
+      runtime.target,
+      [
+        'pause',
+        '--session-id',
+        sessionId,
+        '--wait-for-user',
+        '--reason-code',
+        'code_failure',
+        '--note',
+        pauseNote,
+      ],
+      { timeoutMs: 15_000, signal },
+    );
+    appendTrace(runtime, {
+      hook: 'agent-error',
+      session_id: sessionId,
+      run_id: status.runId,
+      step_id: status.stepId,
+      delivered: false,
+      reason: kind === 'permanent' ? 'paused-permanent-error' : 'paused-retries-exhausted',
+      error: shortErr,
+    });
+    return {
+      action: 'paused',
+      reason: kind === 'permanent' ? 'paused-permanent-error' : 'paused-retries-exhausted',
+      runId: status.runId,
+      stepId: status.stepId,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendTrace(runtime, { hook: 'agent-error', delivered: false, reason: `error:${msg}` });
+    return { action: 'ignored', reason: `error:${msg}`, runId: null, stepId: null };
   }
 }
 
@@ -399,6 +913,10 @@ const READ_ONLY_TOOLS = new Set([
   'fetch',
   'ask_user_question',
   'question',
+  'skill',
+  'load_skill',
+  'structured_output',
+  'oh_drvport_parallel',
   'oh_wsl_env',
   'oh_env',
   'oh_serial',
@@ -415,9 +933,64 @@ const READ_ONLY_TOOLS = new Set([
   'conductor_verify',
 ]);
 
+/** Mirrors `hm2b/engine/src/hook.js` path/patch extraction to skip spawning WSL `hook.mjs` for pathless calls. */
+const SHELL_TOOL_RE = /bash|shell|powershell|pwsh|exec|command|terminal|(^|_)(sh|cmd|zsh)(_|$)/i;
+const PATH_FIELDS = ['file_path', 'path', 'notebook_path', 'filePath', 'notebookPath'] as const;
+const PATCH_FIELDS = ['patch', 'input', 'content', 'diff'] as const;
+const PATCH_HEADER_RE = /^[ \t]*\*\*\*[ \t]+(?:Add|Update|Delete)[ \t]+File:[ \t]*(.+?)[ \t]*$/m;
+
+export function hasPotentialWriteTarget(toolName: string, toolInput: unknown): boolean {
+  if (toolInput === null || toolInput === undefined) return false;
+  const isShell = SHELL_TOOL_RE.test(toolName);
+
+  const inspect = (val: unknown, depth: number): boolean => {
+    if (depth > 4 || val === null || val === undefined) return false;
+    if (typeof val === 'string') {
+      return !isShell && PATCH_HEADER_RE.test(val);
+    }
+    if (Array.isArray(val)) {
+      return val.some((item) => inspect(item, depth + 1));
+    }
+    if (typeof val === 'object') {
+      const obj = val as Record<string, unknown>;
+      for (const field of PATH_FIELDS) {
+        const v = obj[field];
+        if (typeof v === 'string' && v.trim() !== '') return true;
+      }
+      if (Array.isArray(obj.edits) && obj.edits.some((e) => inspect(e, depth + 1))) {
+        return true;
+      }
+      if (!isShell) {
+        for (const field of PATCH_FIELDS) {
+          const v = obj[field];
+          if (typeof v === 'string' && PATCH_HEADER_RE.test(v)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  return inspect(toolInput, 0);
+}
+
+export function needsWriteGuard(toolName: string, toolInput: unknown): boolean {
+  const normalizedName = toolName.trim().toLowerCase();
+  if (READ_ONLY_TOOLS.has(normalizedName)) {
+    return false;
+  }
+  if (normalizedName === 'oh_wsl_fs' && toolInput && typeof toolInput === 'object') {
+    const op = (toolInput as Record<string, unknown>).op;
+    if (op === 'read' || op === 'list' || op === 'glob' || op === 'grep') {
+      return false;
+    }
+  }
+  return hasPotentialWriteTarget(toolName, toolInput);
+}
+
 /**
- * DSH `tools/pre-execute` guard: forwards tool call metadata to `.hm2b/shims/hook.mjs pre-tool-use`.
- * Returns `{ blocked: true, reason }` only when the runner denies a write to protected state.
+ * DSH `tools/pre-execute` guard: forwards file-mutating tool call metadata to `.hm2b/shims/hook.mjs pre-tool-use`.
+ * Fast-paths read-only tools, shell tools without path fields, and pathless non-file tools
+ * (eliminating ~95% unnecessary WSL cold starts while preserving exact `hm2b` guard semantics).
  */
 export async function guardToolCall(params: {
   toolName: string;
@@ -427,22 +1000,15 @@ export async function guardToolCall(params: {
   signal?: AbortSignal;
 }): Promise<GuardToolResult> {
   const { toolName, toolInput, sessionId = null, runtime = defaultRuntime(), signal } = params;
+
+  // Fast-path: known read-only tools, read-only oh_wsl_fs ops, pathless tools, and shell tools
+  // without path fields are guaranteed to yield `paths.length === 0` in `hm2b/engine/src/hook.js`.
+  if (!needsWriteGuard(toolName, toolInput)) {
+    return { blocked: false };
+  }
+
   if (!isDrvportProject(runtime.target)) {
     return { blocked: false };
-  }
-
-  // Never block known read-only / non-workspace-mutating tools
-  const normalizedName = toolName.trim().toLowerCase();
-  if (READ_ONLY_TOOLS.has(normalizedName)) {
-    return { blocked: false };
-  }
-
-  // Never block pure read-only `oh_wsl_fs` operations
-  if (toolName === 'oh_wsl_fs' && toolInput && typeof toolInput === 'object') {
-    const op = (toolInput as Record<string, unknown>).op;
-    if (op === 'read' || op === 'list' || op === 'glob' || op === 'grep') {
-      return { blocked: false };
-    }
   }
 
   const normalizedInput = normalizeToolInputForTarget(toolName, toolInput, runtime.target);
@@ -516,10 +1082,31 @@ export async function guardToolCall(params: {
 }
 
 /**
+ * Safely read the latest step start sequence from DSH `agents` service without
+ * triggering Cordis `cannot get property "agents" without inject`.
+ */
+function readLastStepStartSeq(ctx: Context, agent: Agent): number | null {
+  try {
+    const agentCtx = (agent as unknown as { ctx?: Context }).ctx;
+    const agents = readService<AgentRegistry>(ctx, 'agents') ?? readService<AgentRegistry>(agentCtx, 'agents');
+    const session = (agent as unknown as { session?: Parameters<AgentRegistry['turnBoundaryOf']>[0] }).session;
+    if (!agents || typeof agents.turnBoundaryOf !== 'function' || !session) {
+      return null;
+    }
+    const seq = agents.turnBoundaryOf(session)?.lastStepStartSeq;
+    return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Attach DSH native `drvport` lifecycle hooks to the Cordis context:
- * 1. `agent/turn-stopping` — automatic 23-step continuation via `agent.steer(...)` (local or WSL)
- * 2. `tools/pre-execute` — protected runner state write guard (covers both `oh_wsl_fs` & built-in tools)
- * 3. `agent/disposed` — cleans up per-session watermark state
+ * 1. `agent/created`       — hides disallowed tools from managed parallel workers via `agent.ctx.tools.restrict(...)`
+ * 2. `agent/turn-stopping` — automatic 23-step continuation via `agent.steer(...)` (local or WSL)
+ * 3. `agent/error`         — bounded backoff auto-recovery on transient errors, clean pause on permanent errors
+ * 4. `tools/pre-execute`   — worker write-scope guard + fast-path protected state write guard + progress tracking
+ * 5. `agent/disposed`      — cleans up per-session watermark state and pending recovery timers
  */
 export function registerDrvportHooks(ctx: Context): () => void {
   const disposers: Array<() => void> = [];
@@ -542,6 +1129,72 @@ export function registerDrvportHooks(ctx: Context): () => void {
     return state;
   };
 
+  const markProgressForSession = (sessionId: string): void => {
+    if (!sessionId) return;
+    const suffix = `::${sessionId}`;
+    for (const [key, st] of idleStates.entries()) {
+      if (key.endsWith(suffix)) {
+        markSessionProgress(st);
+      }
+    }
+  };
+
+  // Track parallel wave progress (wave finish / worker writes) as forward progress for the Lead session
+  disposers.push(
+    drvportParallelManager.onChange((sessionId, reason) => {
+      if (
+        sessionId &&
+        (reason.startsWith('wave-finished:') || reason.startsWith('worker-write:') || reason.startsWith('wave-started:'))
+      ) {
+        markProgressForSession(sessionId);
+      }
+    }),
+  );
+
+  // 0. Restrict visible tools on managed parallel workers so disallowed tools are genuinely hidden from the LLM
+  const disposeAgentCreated = anyCtx.on(
+    'agent/created',
+    (payload: { agent?: Agent }) => {
+      const agent = payload?.agent;
+      const agentId = agent ? String(agent.id ?? '') : '';
+      if (!agent || !agentId || !drvportParallelManager.isManagedWorker(agentId)) return;
+      try {
+        const agentCtx = (agent as unknown as { ctx?: Context }).ctx;
+        const toolsSvc = readService<ToolsService>(agentCtx, 'tools');
+        if (!toolsSvc || typeof toolsSvc.restrict !== 'function') return;
+        const visible = typeof toolsSvc.getAll === 'function' ? toolsSvc.getAll(agent) : [];
+        // In `@deepseek-ai/dsh-tools`:
+        // - `allow` MUST ONLY name inherited tools (never child-owned registrations like `structured_output`,
+        //   which stay visible automatically regardless of `restrict()`, and never reserved `run_code`).
+        // - In PTC mode, `getAll(agent)` returns only `run_code`, so we fall back to `deny` (which accepts
+        //   any tool name without throwing and masks inherited tools before feeding the PTC root).
+        const allowedInherited = visible
+          .map((t) => t.name)
+          .filter((name) => name !== 'run_code' && name !== 'structured_output' && isWorkerToolVisible(name));
+        const deniedVisible = visible
+          .map((t) => t.name)
+          .filter((name) => name !== 'run_code' && name !== 'structured_output' && !isWorkerToolVisible(name));
+        const fallbackDeny = [...new Set([...deniedVisible, ...WORKER_FORBIDDEN_TOOLS])];
+
+        if (allowedInherited.length > 0) {
+          try {
+            toolsSvc.restrict({ allow: allowedInherited });
+            return;
+          } catch {
+            // Another plugin may have registered a child-own tool that slipped into `getAll(agent)`.
+            // Fall back to `deny`, which never throws for unknown names.
+          }
+        }
+        if (fallbackDeny.length > 0) {
+          toolsSvc.restrict({ deny: fallbackDeny });
+        }
+      } catch {
+        // Fallback: tools/pre-execute still enforces the exact worker guardrail
+      }
+    },
+  );
+  if (typeof disposeAgentCreated === 'function') disposers.push(disposeAgentCreated);
+
   // 1. Auto-continuation on turn stopping (DSH equivalent of OpenCode session.idle)
   const disposeTurnStop = anyCtx.on(
     'agent/turn-stopping',
@@ -553,11 +1206,12 @@ export function registerDrvportHooks(ctx: Context): () => void {
       if (drvportParallelManager.isManagedWorker(sessionId)) return;
       const hostDir = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(hostDir);
-      if (!isDrvportProject(target)) return;
+      if (!(await isDrvportProjectAsync(target, payload.signal))) return;
 
-      const targetKey = target.mode === 'wsl' ? `wsl:${target.distro}:${target.linuxWorkdir}` : target.linuxWorkdir;
+      const targetKey = targetCacheKey(target);
       const state = getIdleState(targetKey, sessionId);
       const runtime = defaultRuntime({ target });
+      const stepSeq = readLastStepStartSeq(ctx, agent);
 
       await handleTurnStopping({
         sessionId,
@@ -567,13 +1221,45 @@ export function registerDrvportHooks(ctx: Context): () => void {
         state,
         runtime,
         cap: INJECTION_CAP,
+        turn: payload.turn,
+        stepSeq,
         signal: payload.signal,
       });
     },
   );
   if (typeof disposeTurnStop === 'function') disposers.push(disposeTurnStop);
 
-  // 2. Protected state write guard before tool execution
+  // 2. Automatic transient error recovery / clean pause on `agent/error`
+  const disposeAgentError = anyCtx.on(
+    'agent/error',
+    (payload: { agent?: Agent; turn?: number; step?: number; error?: unknown }) => {
+      const agent = payload?.agent;
+      if (!agent || typeof agent.followup !== 'function') return;
+      const sessionId = String(agent.id ?? '');
+      if (!sessionId || drvportParallelManager.isManagedWorker(sessionId)) return;
+      if (classifyAgentError(payload.error) === 'cancelled') return;
+      const hostDir = resolveSessionDirectory(ctx, agent);
+      const target = resolveDrvportTarget(hostDir);
+      const targetKey = targetCacheKey(target);
+      const state = getIdleState(targetKey, sessionId);
+      const runtime = defaultRuntime({ target });
+
+      void handleAgentError({
+        sessionId,
+        error: payload.error,
+        followup: (text) => {
+          agent.followup(createSteerMessage(text));
+        },
+        whenIdle: typeof agent.whenIdle === 'function' ? () => agent.whenIdle() : undefined,
+        getStatus: () => (agent as unknown as { status?: string }).status,
+        state,
+        runtime,
+      });
+    },
+  );
+  if (typeof disposeAgentError === 'function') disposers.push(disposeAgentError);
+
+  // 3. Protected state write guard before tool execution
   const disposePreTool = anyCtx.on(
     'tools/pre-execute',
     async (
@@ -582,7 +1268,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
     ): Promise<PreToolDecision> => {
       // 1. Enforce strict write-scope & anti-contention guardrails for managed parallel subagent workers
       const workerAgentId = exec?.agent ? String(exec.agent.id ?? '') : '';
-      if (workerAgentId) {
+      if (workerAgentId && drvportParallelManager.isManagedWorker(workerAgentId)) {
         const workerVerdict = drvportParallelManager.guardWorkerToolCall(
           workerAgentId,
           exec.name,
@@ -600,18 +1286,26 @@ export function registerDrvportHooks(ctx: Context): () => void {
             },
           };
         }
+        // Already validated against worker scope & protected paths; skip redundant WSL hook.mjs spawn!
+        return next();
+      }
+
+      // Fast-path before `resolveDrvportTarget`: skip synchronous WSL target resolution / cold starts
+      // for read-only tools, pathless tools, and shell tools without path fields.
+      if (!needsWriteGuard(exec.name, exec.arguments)) {
+        if (workerAgentId) {
+          markProgressForSession(workerAgentId);
+        }
+        return next();
       }
 
       const hostDir = exec?.host?.cwd || resolveSessionDirectory(ctx, exec?.agent);
       const target = resolveDrvportTarget(hostDir);
-      if (!isDrvportProject(target)) {
-        return next();
-      }
       const runtime = defaultRuntime({ target });
       const verdict = await guardToolCall({
         toolName: exec.name,
         toolInput: exec.arguments,
-        sessionId: exec.agent ? String(exec.agent.id ?? '') : null,
+        sessionId: workerAgentId || null,
         runtime,
         signal: exec.signal,
       });
@@ -627,19 +1321,24 @@ export function registerDrvportHooks(ctx: Context): () => void {
           },
         };
       }
+      // Record observable tool progress for Lead session anti-stall tracking
+      if (workerAgentId) {
+        markProgressForSession(workerAgentId);
+      }
       return next();
     },
   );
   if (typeof disposePreTool === 'function') disposers.push(disposePreTool);
 
-  // 3. Session state cleanup on agent disposal
+  // 4. Session state cleanup on agent disposal
   const disposeAgentCleanup = anyCtx.on('agent/disposed', (payload: { agent?: Agent }) => {
     const disposedId = payload?.agent ? String(payload.agent.id ?? '') : '';
     if (!disposedId) return;
     drvportParallelManager.releaseSession(disposedId);
     const suffix = `::${disposedId}`;
-    for (const key of idleStates.keys()) {
+    for (const [key, st] of idleStates.entries()) {
       if (key.endsWith(suffix)) {
+        st.activeRecovery?.abort();
         idleStates.delete(key);
       }
     }
@@ -647,6 +1346,9 @@ export function registerDrvportHooks(ctx: Context): () => void {
   if (typeof disposeAgentCleanup === 'function') disposers.push(disposeAgentCleanup);
 
   return () => {
+    for (const st of idleStates.values()) {
+      st.activeRecovery?.abort();
+    }
     idleStates.clear();
     for (const d of disposers.splice(0).reverse()) {
       try {

@@ -99,6 +99,11 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     factory: createWslFsTool,
     options: {
+      isConcurrencySafe(args) {
+        if (!args || typeof args !== 'object') return false;
+        const op = (args as { op?: unknown }).op;
+        return op === 'read' || op === 'list' || op === 'glob' || op === 'grep';
+      },
       presentCall(args) {
         const a = (args ?? {}) as { op?: string; file_path?: string; path?: string; content?: string; pattern?: string };
         const target = a.file_path ?? a.path ?? '.';

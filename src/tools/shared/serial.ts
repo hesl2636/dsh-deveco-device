@@ -162,6 +162,8 @@ export interface SerialReadOptions {
   stopOn?: string
   /** 打开串口后拉 DTR 脉冲复位（RESET 接 DTR 的开发板） */
   dtrReset?: boolean
+  /** Cooperative cancellation signal. */
+  signal?: AbortSignal
 }
 
 export interface SerialReadResult {
@@ -297,11 +299,20 @@ export async function readSerial(opts: SerialReadOptions): Promise<SerialReadRes
   }
 
   const controller = new AbortController();
+  const onCallerAbort = () => controller.abort();
+  if (opts.signal?.aborted) {
+    return { output: '', timedOut: false, stoppedOnKeyword: false, error: 'aborted' };
+  }
+  opts.signal?.addEventListener('abort', onCallerAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), durationMs + 2000);
 
-  const state = await readSerialLoop(port, controller, stopOn);
-
-  clearTimeout(timer);
+  let state: ReadState;
+  try {
+    state = await readSerialLoop(port, controller, stopOn);
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onCallerAbort);
+  }
 
   let stoppedOnKeyword = state.stoppedOnKeyword;
   if (stopOn && state.accumulated.includes(stopOn) && !stoppedOnKeyword) {
@@ -310,9 +321,9 @@ export async function readSerial(opts: SerialReadOptions): Promise<SerialReadRes
 
   return {
     output: cleanCrLf(state.accumulated).trim(),
-    timedOut: state.timedOut,
+    timedOut: opts.signal?.aborted ? false : state.timedOut,
     stoppedOnKeyword,
-    error: state.execError,
+    error: opts.signal?.aborted ? 'aborted' : state.execError,
   };
 }
 
@@ -350,17 +361,25 @@ function buildPsScript(comNum: string, baud: number, durationSec: number, stopOn
 }
 
 async function readSerialViaInterop(opts: SerialReadOptions): Promise<SerialReadResult> {
-  const { port, baud, durationMs, stopOn, dtrReset } = opts;
+  const { port, baud, durationMs, stopOn, dtrReset, signal } = opts;
   const comNum = port.replace(/^COM/, '');
   const durationSec = Math.ceil(durationMs / 1000);
   const psScript = buildPsScript(comNum, baud, durationSec, stopOn, dtrReset);
 
-  const r = await runProcess('powershell.exe', ['-NoProfile', '-Command', psScript], {
-    cwd: process.cwd(),
-    timeoutMs: durationMs + 10000,
-    useInterop: true,
-  });
+  const r = await runProcess(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+    {
+      cwd: process.cwd(),
+      timeoutMs: durationMs + 10000,
+      useInterop: true,
+      signal,
+    },
+  );
 
+  if (r.error === 'aborted') {
+    return { output: '', timedOut: false, stoppedOnKeyword: false, error: 'aborted' };
+  }
   if (r.error === 'vsock_failed') {
     return { output: '', timedOut: false, stoppedOnKeyword: false, error: 'vsock_failed' };
   }

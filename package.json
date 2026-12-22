@@ -75,7 +75,7 @@
   "scripts": {
     "build": "tsdown && node scripts/build-client.mjs && tsc -p tsconfig.dts.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --configLoader runner",
     "check": "pnpm run typecheck && pnpm run build && pnpm run test",
     "prepack": "pnpm run build",
     "pack:tgz": "pnpm pack"

@@ -52,11 +52,56 @@ export function isActiveStatus(status: ParsedDrvportStatus | null): status is Pa
   return status !== null && status.runStatus === 'running' && status.stepStatus === 'active';
 }
 
-export async function queryRunStatus(target: DrvportExecutionTarget, sessionId: string, signal?: AbortSignal) {
-  const result = await runHm2bInTarget(
-    target,
-    ['status', '--json', '--session-id', sessionId, '--project-root', target.linuxWorkdir],
-    { signal, timeoutMs: 12_000 },
-  );
-  return result.exitCode === 0 ? parseStatus(result.stdout) : null;
+const DEFAULT_STATUS_RETRY_DELAYS_MS = [400, 1000];
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isCleanNoActiveRun(stdout: string, stderr: string): boolean {
+  const env = parseJsonLine(stdout);
+  if (env && env.ok === false) return true;
+  const combined = `${stdout}\n${stderr}`;
+  return /no active run|NO_ACTIVE_RUN/i.test(combined);
+}
+
+export async function queryRunStatus(
+  target: DrvportExecutionTarget,
+  sessionId: string,
+  signal?: AbortSignal,
+  options?: { retryDelaysMs?: number[] },
+): Promise<ParsedDrvportStatus | null> {
+  const retryDelays = options?.retryDelaysMs ?? DEFAULT_STATUS_RETRY_DELAYS_MS;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    if (signal?.aborted) return null;
+    const result = await runHm2bInTarget(
+      target,
+      ['status', '--json', '--session-id', sessionId, '--project-root', target.linuxWorkdir],
+      { signal, timeoutMs: 12_000 },
+    );
+    if (result.exitCode === 0) {
+      return parseStatus(result.stdout);
+    }
+    if (signal?.aborted || isCleanNoActiveRun(result.stdout, result.stderr)) {
+      return null;
+    }
+    if (attempt < retryDelays.length) {
+      const ok = await sleepAbortable(retryDelays[attempt], signal);
+      if (!ok) return null;
+    }
+  }
+  return null;
 }

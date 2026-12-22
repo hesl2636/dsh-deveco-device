@@ -10,6 +10,8 @@ import path from 'node:path';
 import { resolveWorkspaceRoot } from '../core/runtime-paths.js';
 import { readSerial } from '../tools/shared/serial.js';
 import { toContent, type V2ToolContext } from '../tools/shared/result.js';
+import { execArgvInTarget } from '../wsl/bridge.js';
+import { expandWslPath, resolveDrvportTarget, toWslUncPath } from '../wsl/target.js';
 
 interface OhSerialArgs {
   action: 'list' | 'read';
@@ -65,9 +67,9 @@ function buildListPs(probeOpen: boolean): string {
   ].join('\n');
 }
 
-export async function listSerialPorts(options?: { probeOpen?: boolean }): Promise<SerialPortInfo[]> {
+export async function listSerialPorts(options?: { probeOpen?: boolean; signal?: AbortSignal }): Promise<SerialPortInfo[]> {
   const probeOpen = options?.probeOpen !== false;
-  return process.platform === 'win32' ? listWindowsPorts(probeOpen) : listPosixPorts();
+  return process.platform === 'win32' ? listWindowsPorts(probeOpen, options?.signal) : listPosixPorts();
 }
 
 export function createTool(location: string) {
@@ -89,9 +91,16 @@ export function createTool(location: string) {
       additionalProperties: false,
     },
     async execute(args: OhSerialArgs, context: V2ToolContext) {
+      if (context?.signal?.aborted) {
+        return toContent({
+          title: 'oh_serial 已取消',
+          output: '串口操作已取消。',
+          metadata: { ok: false, success: false, error: 'aborted' },
+        });
+      }
       if (args.action === 'list') {
         try {
-          const ports = await listSerialPorts({ probeOpen: true });
+          const ports = await listSerialPorts({ probeOpen: true, signal: context?.signal });
           const lines = ports.length === 0
             ? ['未检测到可用串口设备。请确认开发板已连接并安装驱动。']
             : [
@@ -125,15 +134,45 @@ export function createTool(location: string) {
       const baud = Number.isInteger(args.baud) && (args.baud as number) > 0 ? (args.baud as number) : 115200;
       const durationMs = Math.min(Math.max(args.duration_ms ?? 5000, 200), 120_000);
       try {
-        const res = await readSerial({ port, baud, durationMs });
+        const res = await readSerial({ port, baud, durationMs, signal: context?.signal });
         const raw = res.output ?? '';
         let resolvedLogFile: string | undefined;
-        if (args.log_file?.trim()) {
+        if (args.log_file?.trim() && res.error !== 'aborted' && !context?.signal?.aborted) {
           const rawLog = args.log_file.trim();
-          const baseDir = resolveWorkspaceRoot({ directory: location });
-          resolvedLogFile = path.isAbsolute(rawLog) ? rawLog : path.resolve(baseDir, rawLog);
-          fs.mkdirSync(path.dirname(resolvedLogFile), { recursive: true });
-          fs.writeFileSync(resolvedLogFile, raw, 'utf-8');
+          const target = resolveDrvportTarget(location);
+          const isExplicitWinAbs = /^[A-Za-z]:[\\/]/.test(rawLog) || rawLog.startsWith('\\\\');
+          if (target.mode === 'wsl' && !isExplicitWinAbs) {
+            const posixRaw = rawLog.replace(/\\/g, '/');
+            const expandedLinux =
+              posixRaw === '~' || posixRaw.startsWith('~/')
+                ? expandWslPath(target.distro, posixRaw)
+                : posixRaw.startsWith('/')
+                  ? posixRaw
+                  : `${target.linuxWorkdir.replace(/\/+$/, '')}/${posixRaw.replace(/^\.?\//, '')}`;
+            const linuxLogPath = path.posix.normalize(expandedLinux);
+            const uncLogPath = toWslUncPath(target.distro, linuxLogPath);
+            try {
+              fs.mkdirSync(path.dirname(uncLogPath), { recursive: true });
+              fs.writeFileSync(uncLogPath, raw, 'utf-8');
+            } catch {
+              const writeScript =
+                "const fs=require('node:fs'),path=require('node:path');const p=process.argv[1];fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,fs.readFileSync(0,'utf8'),'utf8');";
+              const w = await execArgvInTarget(target, ['node', '-e', writeScript, linuxLogPath], {
+                input: raw,
+                timeoutMs: 10_000,
+                signal: context?.signal,
+              });
+              if (w.exitCode !== 0) {
+                throw new Error(w.stderr.trim() || `写入 WSL 日志失败: ${linuxLogPath}`);
+              }
+            }
+            resolvedLogFile = linuxLogPath;
+          } else {
+            const baseDir = resolveWorkspaceRoot({ directory: location });
+            resolvedLogFile = path.isAbsolute(rawLog) ? rawLog : path.resolve(baseDir, rawLog);
+            fs.mkdirSync(path.dirname(resolvedLogFile), { recursive: true });
+            fs.writeFileSync(resolvedLogFile, raw, 'utf-8');
+          }
         }
         const trimmed = raw.trim();
         return toContent({
@@ -161,8 +200,12 @@ export function createTool(location: string) {
   };
 }
 
-function listWindowsPorts(probeOpen = true): Promise<SerialPortInfo[]> {
+function listWindowsPorts(probeOpen = true, signal?: AbortSignal): Promise<SerialPortInfo[]> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('串口枚举已取消'));
+      return;
+    }
     let settled = false;
     const child = spawn(
       'powershell.exe',
@@ -173,8 +216,14 @@ function listWindowsPorts(probeOpen = true): Promise<SerialPortInfo[]> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       fn();
     };
+    const onAbort = () => {
+      try { child.kill(); } catch { /* ignore */ }
+      finish(() => reject(new Error('串口枚举已取消')));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
       try { child.kill(); } catch { /* ignore */ }
       finish(() => reject(new Error('枚举 Windows 串口超时（12s）')));

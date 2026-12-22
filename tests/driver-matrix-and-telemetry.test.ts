@@ -4,7 +4,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Context } from '@deepseek-ai/cordis';
 import * as plugin from '../src/index.js';
-import { installDrvportPack } from '../src/drvport/installer.js';
+import { installDrvportPack, runHm2bRunner } from '../src/drvport/installer.js';
+import { createIdleState, defaultRuntime, handleTurnStopping } from '../src/drvport/hooks.js';
 import { buildDriverMatrix } from '../src/panel/driver-matrix.js';
 import { collectDashboardSnapshot } from '../src/panel/snapshot.js';
 import {
@@ -612,5 +613,81 @@ describe('PR #2 Review Regressions: 38-driver matrix, telemetry, parallel hints,
     expect(parsedB.data?.run?.run_id).toBe(runId);
 
     await fork.dispose();
+  }, 30_000);
+
+  it('re-wakes stalled runs across consecutive turns on the same step with escalating anti-stall directive instead of dropping as duplicate', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-antistall-'));
+    tempDirs.push(tmpDir);
+    expect(installDrvportPack(tmpDir).ok).toBe(true);
+
+    const sessionId = 'sess-stall-1';
+    const input = 'd21x https://gitcode.com/gcw_xMTB3PXk/luban-lite-d21x https://gitcode.com/openharmony/kernel_liteos_m/tree/74db625042a6b2a75d63b6f5d7aff8e7f1e214de';
+    const started = await runHm2bRunner(tmpDir, ['run', '--input', input, '--session-id', sessionId, '--json', '--allow-local-gates']);
+    expect(started.exitCode, started.stderr).toBe(0);
+
+    const state = createIdleState();
+    const runtime = defaultRuntime({ projectRoot: tmpDir });
+    const steered: string[] = [];
+
+    // Turn 6 ends on active step -> injection #1 succeeds (normal continuation)
+    const r1 = await handleTurnStopping({
+      sessionId,
+      steer: (t) => { steered.push(t); },
+      state,
+      runtime,
+      turn: 6,
+      perStepCap: 3,
+    });
+    expect(r1.injected, JSON.stringify(r1)).toBe(true);
+    expect(steered[0]).not.toContain('防卡死续推指令');
+
+    // Duplicate callback within the SAME turn (turn=6) IS deduplicated
+    const rDup = await handleTurnStopping({
+      sessionId,
+      steer: (t) => { steered.push(t); },
+      state,
+      runtime,
+      turn: 6,
+      perStepCap: 3,
+    });
+    expect(rDup.injected).toBe(false);
+    expect(rDup.reason).toBe('duplicate');
+
+    // Turn 7 ends while step is STILL running -> MUST re-wake with anti-stall directive (NOT dropped as duplicate!)
+    const r2 = await handleTurnStopping({
+      sessionId,
+      steer: (t) => { steered.push(t); },
+      state,
+      runtime,
+      turn: 7,
+      perStepCap: 3,
+    });
+    expect(r2.injected, JSON.stringify(r2)).toBe(true);
+    expect(steered[1]).toContain('防卡死续推指令');
+    expect(steered[1]).toContain('hm2b.js pause --session-id');
+    expect(steered[1]).toContain('--wait-for-user');
+
+    // Turn 8 -> injection #3 succeeds
+    const r3 = await handleTurnStopping({
+      sessionId,
+      steer: (t) => { steered.push(t); },
+      state,
+      runtime,
+      turn: 8,
+      perStepCap: 3,
+    });
+    expect(r3.injected, JSON.stringify(r3)).toBe(true);
+
+    // Turn 9 -> hits perStepCap=3 cleanly (no infinite loop)
+    const r4 = await handleTurnStopping({
+      sessionId,
+      steer: (t) => { steered.push(t); },
+      state,
+      runtime,
+      turn: 9,
+      perStepCap: 3,
+    });
+    expect(r4.injected).toBe(false);
+    expect(r4.reason).toBe('step-capped');
   }, 30_000);
 });
