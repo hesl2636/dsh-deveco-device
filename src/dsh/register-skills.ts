@@ -12,6 +12,7 @@ import {
   resolveBundledDrvportSkillsDir,
   resolveBundledSkillsDir,
 } from '../core/runtime-paths.js';
+import { getActiveConfig } from '../config.js';
 
 interface ParsedSkillFile {
   name: string;
@@ -74,9 +75,13 @@ export function registerAllSkills(ctx: Context): () => void {
   const disposers: Array<() => void> = [];
   const registeredSkillNames = new Set<string>();
 
-  const registerSkillDirectoryTree = (rootDir: string) => {
+  const registerSkillDirectoryTree = (rootDir: string, options?: { wslBridgeNotice?: boolean }) => {
     if (!fs.existsSync(rootDir)) return;
     const entries = fs.readdirSync(rootDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const addWslNotice =
+      options?.wslBridgeNotice === true &&
+      process.platform === 'win32' &&
+      getActiveConfig().enableWslBridge !== false;
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const skillDir = path.join(rootDir, entry.name);
@@ -84,12 +89,15 @@ export function registerAllSkills(ctx: Context): () => void {
       if (!fs.existsSync(skillMd)) continue;
       const parsed = parseMarkdownWithFrontmatter(skillMd, entry.name);
       if (!parsed || registeredSkillNames.has(parsed.name)) continue;
+      const wslPrefix = addWslNotice
+        ? `> **Windows→WSL 桥接路径提示**：若当前会话运行在 WSL 目录 \`<linuxWorkdir>\`，本技能引用的 \`scripts/\`、\`references/\`、\`templates/\`、\`assets/\` 相对路径均位于 WSL 工作目录下的 \`skills/${entry.name}/...\`（例如 \`skills/${entry.name}/scripts/...\`）。请一律通过 \`oh_wsl_exec\` / \`oh_wsl_fs\` 访问 WSL 侧副本，**切勿**把本技能在 Windows 宿主机上的 \`resourceBase\` 路径直接传给 Linux 命令。\n\n`
+        : '';
       try {
         const dispose = skills.register({
           name: parsed.name,
           description: parsed.description,
           ...(parsed.whenToUse ? { whenToUse: parsed.whenToUse } : {}),
-          content: parsed.body,
+          content: `${wslPrefix}${parsed.body}`,
           path: skillMd,
           source: 'bundled',
           provider: 'dsh-deveco-device',
@@ -113,7 +121,7 @@ export function registerAllSkills(ctx: Context): () => void {
   registerSkillDirectoryTree(resolveBundledSkillsDir());
 
   // 2. Register all 28 L1-AI-Adapter drvport skills from assets/drvport/skills/*/SKILL.md
-  registerSkillDirectoryTree(resolveBundledDrvportSkillsDir());
+  registerSkillDirectoryTree(resolveBundledDrvportSkillsDir(), { wslBridgeNotice: true });
 
   // 3. Register specialist Agent role definitions as model-invocable role skills (`oh-role-*`)
   const agentsRoot = resolveBundledAgentsDir();

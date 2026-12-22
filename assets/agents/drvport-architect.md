@@ -28,7 +28,8 @@ color: "#34d399"
 - **烧录、`pinmux` 与串口防踩坑红线**：
   - 进入 `burn` / `cases` 前续期较长 `--ttl` 的 `bench-lock`（如 `1800`–`3600`）；无人值守且 `flash-gate` 通过后直接执行烧录，勿停等 `burn_approval`。
   - 编译与烧录前核查**最新 `$SDK/.config`**（`scons --apply-def` 写入此处，勿信陈旧 `output/.../.config`）对照板级 `target/<chip>/<board>/pinmux.c`：禁止任何双外设引脚冲突（如 `d21x` 上 `GPAI0/PSADC0` 覆盖 `PA.0 UART0_TX`、`GPAI1/PSADC1` 覆盖 `PA.1 UART0_RX`、`DVP`/`GMAC0`/`UART3`/`CAP0` 在 `PE.0–PE.10` 互撞），且未加密 SPI-NAND 严禁盲开 `CONFIG_AIC_SPIENC_QSPI0=y`。
-  - 串口无增长时先检查/重拉 `serialhub`（确认 `open=1`），**严禁盲目反复向 `COM5` 发断电帧或重开 `AiBurn`**；烧录后 0 字节静默时按 `serialhub` → `$SDK/.config` pinmux → `C3 → C2 → C1 → C0` 二分回退定位，仍无法恢复必须 `node .hm2b/bin/hm2b.js pause --session-id <当前会话> --wait-for-user --reason-code code_failure --note "<明确现象>"`。
+  - 串口无增长时先检查/重拉 `serialhub`（确认 `open=1`），**严禁盲目反复向 `COM5` 发断电帧或重开 `AiBurn`**；`d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会每次重启 AiBurn 且烧完不会自动重拉 `serialhub`——若目标镜像已加载请加 `--skip-reload`、板子已在 BROM 请加 `--no-serial`，烧完须手动确认/重拉 `serialhub`（后台启动须加 `</dev/null >/dev/null 2>&1`）；烧录后 0 字节静默时按 `serialhub` → `output/<variant>/.config` & `$SDK/.config` pinmux → `C3 → C2 → C1 → C0` 二分回退定位，仍无法恢复必须 `node .hm2b/bin/hm2b.js pause --session-id <当前会话> --wait-for-user --reason-code code_failure --note "<明确现象>"`。
+  - L1 `drvport` 阶段一律使用 `skills/d21x-*`（如 `d21x-serial-link` / `d21x-image-burn` / `d21x-image-build`），不要误用 L0 工具 `oh_compile` / `oh_verify` / `oh_flash_device` / `oh_serial`。
 - **真实证据与合法 `SKIP` 红线**：
   - 严禁编造 `PROVISIONAL GATE FIXTURE` / `synthetic` / `placeholder` 假日志，严禁串口 0 字节强推 `cases` / `green-compare` / `closeout`，严禁用样本文件冒充 `consume` 通过或用未链接 fixture 冒充 `integrate` 通过。
   - `cases` 阶段必须严格区分**单边 native FAIL**（代码/注册/测试面差异 → 修复、重编、重测）与**双边均受限/无硬件**（保留真实失败证据记 `SKIP`）。

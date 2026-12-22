@@ -86,10 +86,12 @@ function formatTargetHint(target: DrvportExecutionTarget): string[] {
   if (target.mode === 'wsl') {
     return [
       `执行环境：**Windows → WSL 透明桥接**（发行版：\`${target.distro}\`，Linux 工作目录：\`${target.linuxWorkdir}\`，来源：${target.source}）`,
-      '工具使用约定：',
-      '- 所有 `node .hm2b/bin/hm2b.js ...` 命令、源码拉取、交叉编译与 21 道 Linux 门禁统一使用工具 `oh_wsl_exec` 在 WSL 内执行；',
+      '工具与路径约定（严格区分 L1 drvport 与 L0 工具）：',
+      '- 所有 `node .hm2b/bin/hm2b.js ...` 命令、源码拉取、交叉编译、`d211-flash-auto.sh` 与 21 道 Linux 门禁统一使用工具 `oh_wsl_exec` 在 WSL 内执行；',
+      '- 启动后台常驻进程（如 `serialhub` / `uart_web.py`）时必须重定向 `</dev/null >/dev/null 2>&1`，避免 `oh_wsl_exec` 等待管道 EOF 超时并杀掉子进程；',
       '- Linux 源码阅读/编辑/检索统一使用工具 `oh_wsl_fs`（自动受写保护门禁约束）；',
-      '- Windows 宿主机串口读取、AiBurn 烧录等宿主机动作继续使用本地工具（如 `oh_serial` / 本地命令）。',
+      `- 28 个 drvport 技能的 \`scripts/\`、\`references/\`、\`templates/\` 一律位于 \`${target.linuxWorkdir}/skills/<skill-name>/...\`，切勿把 Windows 路径传给 \`oh_wsl_exec\`；`,
+      '- 串口/烧录/构建/验证一律按 `skills/d21x-*`（`d21x-serial-link` / `d21x-image-burn` / `d21x-image-build`）执行，**不要误用 L0 工具**（`oh_compile` / `oh_verify` / `oh_flash_device` / `oh_serial`）。',
     ];
   }
   return [`执行环境：本地目录 \`${target.linuxWorkdir}\``];

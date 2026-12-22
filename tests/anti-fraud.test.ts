@@ -15,7 +15,9 @@ import {
 } from '../src/drvport/anti-fraud.js';
 import { getActiveConfig, setActiveConfig } from '../src/config.js';
 import { drvportParallelManager } from '../src/drvport/parallel.js';
-import { buildInlineParallelTriggerHint } from '../src/wsl/tools.js';
+import { createWslFsTool, buildInlineParallelTriggerHint } from '../src/wsl/tools.js';
+import { execArgvInTarget } from '../src/wsl/bridge.js';
+import { guardToolCall, defaultRuntime } from '../src/drvport/hooks.js';
 import { registerDrvportHooks } from '../src/drvport/hooks.js';
 import { buildDriverMatrix } from '../src/panel/driver-matrix.js';
 import type { PipelineStepItem } from '../src/panel/types.js';
@@ -333,15 +335,37 @@ struct aic_pinmux aic_pinmux_config[] = {
     expect(issues.some((s) => s.includes('PE.6') && s.includes('AIC_USING_DVP') && s.includes('AIC_USING_GMAC0'))).toBe(true);
     expect(issues.some((s) => s.includes('PB.0'))).toBe(false);
     expect(issues.some((s) => s.includes('PA.1'))).toBe(false); // commented out
+
+    // Case 3: Macro pin names resolved from CONFIG_...="Px.y" string entries
+    const macroPinmux = `
+#ifdef AIC_USING_UART0
+    {5, PIN_PULL_DIS, 3, "PA.0"},
+#endif
+#ifdef AIC_USING_CTP
+    {1, PIN_PULL_DIS, 3, AIC_TOUCH_PANEL_INT_PIN},
+#endif
+`;
+    const macroCfg = 'CONFIG_AIC_USING_UART0=y\nCONFIG_AIC_USING_CTP=y\nCONFIG_AIC_TOUCH_PANEL_INT_PIN="PA.0"\n';
+    const macroIssues = detectPinmuxAndKconfigConflicts(macroCfg, '', macroPinmux, 'target/d21x/board/pinmux.c');
+    expect(macroIssues.some((s) => s.includes('PA.0') && s.includes('AIC_USING_CTP'))).toBe(true);
   });
 
-  it('prefers newest $SDK/.config over stale output/*native*/.config when auditing board pinmux.c', async () => {
+  it('audits newest $SDK/.config on build, and audits BOTH image output/.config and $SDK/.config on burn', async () => {
     const root = mkTmp('dsh-sdk-cfg-');
     const sdk = path.join(root, 'code', 'luban-lite-d21x', 'luban', 'luban-lite');
     const outDir = path.join(sdk, 'output', 'd21x_d211db-v3-nand_rt-thread_liteos_native');
+    const imgDir = path.join(outDir, 'images');
     const boardDir = path.join(sdk, 'target', 'd21x', 'd211db-v3-nand');
-    fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(imgDir, { recursive: true });
     fs.mkdirSync(boardDir, { recursive: true });
+    fs.mkdirSync(path.join(root, '.drvport', 'evidence'), { recursive: true });
+    fs.mkdirSync(path.join(root, '.hm2b'), { recursive: true });
+    const imgPath = path.join(imgDir, 'd21x.img');
+    fs.writeFileSync(imgPath, 'fake');
+    fs.writeFileSync(
+      path.join(root, '.drvport', 'evidence', 'build.json'),
+      JSON.stringify({ facts: { image: imgPath } }),
+    );
     fs.writeFileSync(
       path.join(boardDir, 'pinmux.c'),
       `#ifdef AIC_USING_UART3\n  {5, PIN_PULL_UP, 3, "PE.10"},\n#endif\n#ifdef AIC_USING_DVP\n  {3, PIN_PULL_DIS, 3, "PE.10"},\n#endif\n`,
@@ -352,33 +376,88 @@ struct aic_pinmux aic_pinmux_config[] = {
     const header = 'CONFIG_PRJ_CHIP="d21x"\nCONFIG_PRJ_BOARD="d211db-v3-nand"\n';
     const oldTime = new Date('2026-12-22T07:30:00Z');
     const newTime = new Date('2026-12-22T09:30:00Z');
+    const target = { mode: 'local' as const, linuxWorkdir: root, hostWorkspaceDir: root, source: 'local' as const };
 
-    // A: stale output/.config has UART3+DVP conflict, newer $SDK/.config is clean -> allow!
+    // A: stale bad out/.config + newer clean $SDK/.config -> build ALLOWED, burn BLOCKED (image still built bad!)
     fs.writeFileSync(outCfg, `${header}CONFIG_AIC_USING_UART3=y\nCONFIG_AIC_USING_DVP=y\n`);
     fs.utimesSync(outCfg, oldTime, oldTime);
     fs.writeFileSync(sdkCfg, `${header}CONFIG_AIC_USING_UART3=y\n`);
     fs.utimesSync(sdkCfg, newTime, newTime);
-    const cleanVerdict = await guardHm2bSubmit({
-      target: { mode: 'local', linuxWorkdir: root, hostWorkspaceDir: root, source: 'local' },
+    const buildClean = await guardHm2bSubmit({
+      target,
+      toolName: 'oh_wsl_exec',
+      toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step build' },
+    });
+    expect(buildClean.blocked).toBe(false);
+    const burnStaleBad = await guardHm2bSubmit({
+      target,
       toolName: 'oh_wsl_exec',
       toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step burn' },
     });
-    expect(cleanVerdict.blocked).toBe(false);
+    expect(burnStaleBad.blocked).toBe(true);
+    expect(burnStaleBad.code).toBe('DRVPORT_PINMUX_CONFLICT');
+    expect(burnStaleBad.reason).toContain('PE.10');
 
-    // B: stale output/.config is clean, newer $SDK/.config adds DVP collision on PE.10 -> block!
+    // Verify anti-fraud block was recorded in trace JSONL
+    const traceFile = path.join(root, '.hm2b', 'runs', '.hooks', 'trace', 'dsh.jsonl');
+    expect(fs.existsSync(traceFile)).toBe(true);
+    expect(fs.readFileSync(traceFile, 'utf8')).toContain('DRVPORT_PINMUX_CONFLICT');
+
+    // B: clean out/.config + newer bad $SDK/.config -> burn BLOCKED (drift conflict!)
     fs.writeFileSync(outCfg, `${header}CONFIG_AIC_USING_UART3=y\n`);
     fs.utimesSync(outCfg, oldTime, oldTime);
     fs.writeFileSync(sdkCfg, `${header}CONFIG_AIC_USING_UART3=y\nCONFIG_AIC_USING_DVP=y\n`);
     fs.utimesSync(sdkCfg, newTime, newTime);
-    const badVerdict = await guardHm2bSubmit({
-      target: { mode: 'local', linuxWorkdir: root, hostWorkspaceDir: root, source: 'local' },
+    const burnDriftBad = await guardHm2bSubmit({
+      target,
       toolName: 'oh_wsl_exec',
       toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step burn' },
     });
-    expect(badVerdict.blocked).toBe(true);
-    expect(badVerdict.code).toBe('DRVPORT_PINMUX_CONFLICT');
-    expect(badVerdict.reason).toContain('PE.10');
-    expect(badVerdict.reason).toContain('pinmux.c');
+    expect(burnDriftBad.blocked).toBe(true);
+    expect(burnDriftBad.code).toBe('DRVPORT_PINMUX_CONFLICT');
+    expect(burnDriftBad.reason).toContain('漂移');
+  });
+
+  it('preserves head+tail on large outputs, reports CRLF edit mismatch, and fast-paths non-protected write guard', async () => {
+    const root = mkTmp('dsh-bridge-audit-');
+    const target = { mode: 'local' as const, linuxWorkdir: root, hostWorkspaceDir: root, source: 'local' as const };
+
+    // 1. Head + tail preservation with explicit omission banner
+    const outRes = await execArgvInTarget(
+      target,
+      ['node', '-e', 'process.stdout.write("FIRST_ERROR_HERE\\n" + "x".repeat(20000) + "\\nLAST_SUMMARY_HERE\\n");'],
+      { maxOutputBytes: 4096 },
+    );
+    expect(outRes.exitCode).toBe(0);
+    expect(outRes.stdout).toContain('FIRST_ERROR_HERE');
+    expect(outRes.stdout).toContain('LAST_SUMMARY_HERE');
+    expect(outRes.stdout).toContain('输出过长已截断');
+
+    // 2. oh_wsl_fs edit reports CRLF vs LF mismatch explicitly
+    setActiveConfig({ enableWslBridge: false });
+    try {
+      const crlfFile = path.join(root, 'vendor.c');
+      fs.writeFileSync(crlfFile, 'int a = 1;\r\nint b = 2;\r\n');
+      const fsTool = createWslFsTool(root);
+      const editRes = await fsTool.execute({
+        op: 'edit',
+        file_path: 'vendor.c',
+        old_string: 'int a = 1;\nint b = 2;',
+        new_string: 'int a = 3;\nint b = 4;',
+      });
+      expect(editRes.content).toContain('CRLF vs LF');
+
+      // 3. guardToolCall fast-paths ordinary source file edits even with no .hm2b shim spawned
+      const runtime = defaultRuntime({ target });
+      const fastOk = await guardToolCall({
+        toolName: 'oh_wsl_fs',
+        toolInput: { op: 'write', file_path: 'bsp/artinchip/drv/wdt/drv_wdt_native.c', content: '// ok' },
+        runtime,
+      });
+      expect(fastOk.blocked).toBe(false);
+    } finally {
+      setActiveConfig({});
+    }
   });
 
   it('defaults to faithful OpenCode single-driver mode (parallel OFF) and requires post-wave verification when opted in', async () => {

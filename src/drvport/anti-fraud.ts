@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execArgvInTarget } from '../wsl/bridge.js';
 import type { DrvportExecutionTarget } from '../wsl/target.js';
+import { parseJsonLine } from './status.js';
 
 export interface AntiFraudVerdict {
   blocked: boolean;
@@ -195,11 +196,20 @@ export interface PinmuxConflict {
 export function parsePinmuxConflicts(pinmuxText: string, configText: string): PinmuxConflict[] {
   if (!pinmuxText || !configText) return [];
   const enabled = new Set<string>();
+  const macroValues = new Map<string, string>();
   for (const rawLine of configText.split(/\r?\n/)) {
-    const m = /^CONFIG_([A-Z0-9_]+)=y\b/.exec(rawLine.trim());
-    if (m) {
-      enabled.add(m[1]);
-      enabled.add(`CONFIG_${m[1]}`);
+    const trimmed = rawLine.trim();
+    const boolMatch = /^CONFIG_([A-Z0-9_]+)=y\b/.exec(trimmed);
+    if (boolMatch) {
+      enabled.add(boolMatch[1]);
+      enabled.add(`CONFIG_${boolMatch[1]}`);
+      continue;
+    }
+    const strMatch = /^CONFIG_([A-Z0-9_]+)="([^"]+)"/.exec(trimmed);
+    if (strMatch) {
+      const val = strMatch[2].trim();
+      macroValues.set(strMatch[1], val);
+      macroValues.set(`CONFIG_${strMatch[1]}`, val);
     }
   }
 
@@ -239,10 +249,12 @@ export function parsePinmuxConflicts(pinmuxText: string, configText: string): Pi
     } else if (/^#\s*endif\b/.test(line) && stack.length > 0) {
       stack.pop();
     } else if (stack.every((f) => f.active)) {
-      const pm = /\{\s*(\d+)\s*,\s*[^,]+,\s*[^,]+,\s*"(P[A-Z]\.\d+)"/.exec(line);
+      const pm = /\{\s*(\d+)\s*,\s*[^,]+,\s*[^,]+,\s*(?:"(P[A-Z]\.\d+)"|([A-Za-z_][A-Za-z0-9_]*))/.exec(line);
       if (pm) {
         const func = pm[1];
-        const pin = pm[2];
+        const rawPin = pm[2] ?? (pm[3] ? macroValues.get(pm[3]) : undefined);
+        const pin = rawPin && /^P[A-Z]\.\d+$/.test(rawPin) ? rawPin : null;
+        if (!pin) continue;
         const owner = stack.map((f) => f.label).join(' & ');
         if (!owner) continue; // ignore unconditional fallback entries
         const arr = claimsByPin.get(pin) ?? [];
@@ -385,6 +397,8 @@ interface AntiFraudProbeData {
   finalState: { total: number; passCount: number; envLimitedCount: number; skipCount: number } | null;
   configText: string | null;
   configSource: string | null;
+  secondaryConfigText: string | null;
+  secondaryConfigSource: string | null;
   pinmuxText: string | null;
   pinmuxSource: string | null;
 }
@@ -415,6 +429,8 @@ const out = {
   finalState: null,
   configText: null,
   configSource: null,
+  secondaryConfigText: null,
+  secondaryConfigSource: null,
   pinmuxText: null,
   pinmuxSource: null,
 };
@@ -492,14 +508,23 @@ if (step === 'build' || step === 'burn') {
   };
 
   const buildRaw = readTextSafe(path.join(root, '.drvport', 'evidence', 'build.json'));
+  let imageOutCfg = null;
   if (buildRaw) {
     try {
       const bj = JSON.parse(buildRaw);
       const facts = bj && bj.facts && typeof bj.facts === 'object' ? bj.facts : {};
+      if (typeof facts.image === 'string' && facts.image.trim()) {
+        const imgAbs = path.isAbsolute(facts.image) ? facts.image : path.resolve(root, facts.image);
+        const imgDir = path.dirname(imgAbs);
+        if (path.basename(imgDir) === 'images') {
+          imageOutCfg = path.join(path.dirname(imgDir), '.config');
+          addCfg(imageOutCfg, step === 'burn' ? 4 : 2);
+        }
+      }
       for (const k of ['config', 'defconfig']) {
         if (typeof facts[k] === 'string' && facts[k].trim()) {
           const fp = path.isAbsolute(facts[k]) ? facts[k] : path.resolve(root, facts[k]);
-          addCfg(fp, k === 'config' ? 2 : 1);
+          addCfg(fp, k === 'config' ? (step === 'burn' ? 4 : 2) : 1);
         }
       }
     } catch {}
@@ -507,6 +532,7 @@ if (step === 'build' || step === 'burn') {
 
   const prune = new Set(['.git', 'images', 'bsp', 'packages', 'kernel', 'application', 'tools', 'doc', 'docs', 'components', 'node_modules']);
   const codeDir = path.join(root, 'code');
+  const sdkCfgPaths = [];
   if (fs.existsSync(codeDir)) {
     const stack = [{ dir: codeDir, depth: 0 }];
     while (stack.length > 0) {
@@ -518,7 +544,9 @@ if (step === 'build' || step === 'burn') {
       const hasDotCfg = entries.some((e) => e.isFile() && e.name === '.config');
       if (hasTarget) sdkRoots.push(dir);
       if (hasDotCfg && (hasTarget || entries.some((e) => e.isFile() && e.name === 'SConstruct'))) {
-        addCfg(path.join(dir, '.config'), 3);
+        const p = path.join(dir, '.config');
+        sdkCfgPaths.push(path.resolve(p));
+        addCfg(p, 3);
       }
       for (const e of entries) {
         if (!e.isDirectory() || prune.has(e.name)) continue;
@@ -538,9 +566,13 @@ if (step === 'build' || step === 'burn') {
     }
   }
 
-  // Prefer the newest .config on disk (e.g. $SDK/.config written by scons --apply-def),
-  // breaking ties in favor of $SDK/.config (rank 3) > output/*native*/.config (2) > defconfig (1).
-  cfgCandidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.rank - a.rank));
+  // On burn, prefer the config baked into build.json's image (rank 4) and also audit $SDK/.config as secondary;
+  // on build, prefer the newest .config on disk (e.g. $SDK/.config written by scons --apply-def).
+  if (step === 'burn') {
+    cfgCandidates.sort((a, b) => (b.rank - a.rank) || (b.mtimeMs - a.mtimeMs));
+  } else {
+    cfgCandidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.rank - a.rank));
+  }
   let chosenPath = null;
   for (const c of cfgCandidates) {
     const raw = readTextSafe(c.path, 1024 * 1024);
@@ -549,6 +581,16 @@ if (step === 'build' || step === 'burn') {
       out.configSource = path.relative(root, c.path).replace(/\\/g, '/');
       chosenPath = c.path;
       break;
+    }
+  }
+  if (step === 'burn' && chosenPath && sdkCfgPaths.length > 0) {
+    const secPath = sdkCfgPaths.find((p) => p !== chosenPath);
+    if (secPath) {
+      const secRaw = readTextSafe(secPath, 1024 * 1024);
+      if (secRaw && secRaw !== out.configText) {
+        out.secondaryConfigText = secRaw;
+        out.secondaryConfigSource = path.relative(root, secPath).replace(/\\/g, '/');
+      }
     }
   }
 
@@ -589,6 +631,8 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
       finalState: null,
       configText: null,
       configSource: null,
+      secondaryConfigText: null,
+      secondaryConfigSource: null,
       pinmuxText: null,
       pinmuxSource: null,
     };
@@ -674,16 +718,24 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
       if (buildRaw) {
         const bj = JSON.parse(buildRaw) as Record<string, any>;
         const facts = bj?.facts && typeof bj.facts === 'object' ? bj.facts : {};
+        if (typeof facts.image === 'string' && facts.image.trim()) {
+          const imgAbs = path.isAbsolute(facts.image) ? facts.image : path.resolve(root, facts.image);
+          const imgDir = path.dirname(imgAbs);
+          if (path.basename(imgDir) === 'images') {
+            addCfg(path.join(path.dirname(imgDir), '.config'), step === 'burn' ? 4 : 2);
+          }
+        }
         for (const k of ['config', 'defconfig']) {
           if (typeof facts[k] === 'string' && facts[k].trim()) {
             const fp = path.isAbsolute(facts[k]) ? facts[k] : path.resolve(root, facts[k]);
-            addCfg(fp, k === 'config' ? 2 : 1);
+            addCfg(fp, k === 'config' ? (step === 'burn' ? 4 : 2) : 1);
           }
         }
       }
 
       const prune = new Set(['.git', 'images', 'bsp', 'packages', 'kernel', 'application', 'tools', 'doc', 'docs', 'components', 'node_modules']);
       const codeDir = path.join(root, 'code');
+      const sdkCfgPaths: string[] = [];
       if (fs.existsSync(codeDir)) {
         const stack: Array<{ dir: string; depth: number }> = [{ dir: codeDir, depth: 0 }];
         while (stack.length > 0) {
@@ -699,7 +751,9 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
           const hasDotCfg = entries.some((e) => e.isFile() && e.name === '.config');
           if (hasTarget) sdkRoots.push(dir);
           if (hasDotCfg && (hasTarget || entries.some((e) => e.isFile() && e.name === 'SConstruct'))) {
-            addCfg(path.join(dir, '.config'), 3);
+            const p = path.join(dir, '.config');
+            sdkCfgPaths.push(path.resolve(p));
+            addCfg(p, 3);
           }
           for (const e of entries) {
             if (!e.isDirectory() || prune.has(e.name)) continue;
@@ -721,7 +775,11 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
         }
       }
 
-      cfgCandidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.rank - a.rank));
+      if (step === 'burn') {
+        cfgCandidates.sort((a, b) => (b.rank - a.rank) || (b.mtimeMs - a.mtimeMs));
+      } else {
+        cfgCandidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.rank - a.rank));
+      }
       let chosenPath: string | null = null;
       for (const c of cfgCandidates) {
         const raw = readSafe(c.path, 1024 * 1024);
@@ -730,6 +788,16 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
           out.configSource = path.relative(root, c.path).replace(/\\/g, '/');
           chosenPath = c.path;
           break;
+        }
+      }
+      if (step === 'burn' && chosenPath && sdkCfgPaths.length > 0) {
+        const secPath = sdkCfgPaths.find((p) => p !== chosenPath);
+        if (secPath) {
+          const secRaw = readSafe(secPath, 1024 * 1024);
+          if (secRaw && secRaw !== out.configText) {
+            out.secondaryConfigText = secRaw;
+            out.secondaryConfigSource = path.relative(root, secPath).replace(/\\/g, '/');
+          }
         }
       }
 
@@ -783,6 +851,21 @@ export function evaluateAntiFraudProbe(
         reason: `拦截 \`hm2b submit --step ${step}\`：在 \`${data.configSource ?? '.config'}\` 中检测到高危 pinmux / Flash 配置冲突：\n- ${conflicts.join('\n- ')}\n请先关闭冲突开关并重新编译后再提交/烧录。`,
       };
     }
+    if (step === 'burn' && data.secondaryConfigText) {
+      const secConflicts = detectPinmuxAndKconfigConflicts(
+        data.secondaryConfigText,
+        commandText,
+        data.pinmuxText,
+        data.pinmuxSource,
+      );
+      if (secConflicts.length > 0) {
+        return {
+          blocked: true,
+          code: 'DRVPORT_PINMUX_CONFLICT',
+          reason: `拦截 \`hm2b submit --step burn\`：在工作区 \`${data.secondaryConfigSource ?? '$SDK/.config'}\` 中检测到高危 pinmux / Flash 配置冲突（与镜像构建配置存在漂移）：\n- ${secConflicts.join('\n- ')}\n请先修复冲突开关并重新编译后再烧录。`,
+        };
+      }
+    }
   }
 
   if (data.evidenceText) {
@@ -829,6 +912,25 @@ export function evaluateAntiFraudProbe(
   return { blocked: false };
 }
 
+function appendAntiFraudTrace(
+  target: DrvportExecutionTarget,
+  entry: Record<string, unknown>,
+): void {
+  try {
+    const hostFsRoot = target.mode === 'wsl' ? target.uncPath : target.linuxWorkdir;
+    const dir = path.join(hostFsRoot, '.hm2b', 'runs', '.hooks', 'trace');
+    if (!fs.existsSync(path.join(hostFsRoot, '.hm2b'))) return;
+    fs.mkdirSync(dir, { recursive: true });
+    const fileName = target.mode === 'wsl' ? 'dsh-host.jsonl' : 'dsh.jsonl';
+    fs.appendFileSync(
+      path.join(dir, fileName),
+      `${JSON.stringify({ time: new Date().toISOString(), hook: 'anti-fraud', ...entry })}\n`,
+    );
+  } catch {
+    // trace is diagnostic only
+  }
+}
+
 export async function guardHm2bSubmit(params: {
   target: DrvportExecutionTarget;
   sessionId?: string | null;
@@ -846,22 +948,34 @@ export async function guardHm2bSubmit(params: {
   const sid = params.sessionId?.trim() || '';
 
   let probe: AntiFraudProbeData | null = null;
+  let probeStatus = 'ok';
   if (params.target.mode === 'wsl') {
     const res = await execArgvInTarget(
       params.target,
       ['node', '-e', ANTI_FRAUD_PROBE_SCRIPT, step, sid],
-      { timeoutMs: 8_000, signal: params.signal },
+      { timeoutMs: 20_000, signal: params.signal },
     );
-    if (res.exitCode === 0 && res.stdout.trim()) {
-      try {
-        probe = JSON.parse(res.stdout.trim()) as AntiFraudProbeData;
-      } catch {
-        probe = null;
-      }
+    if (res.timedOut) {
+      probeStatus = 'probe-timeout';
+    } else if (res.exitCode !== 0) {
+      probeStatus = `probe-exit-${res.exitCode}`;
+    } else {
+      probe = parseJsonLine(res.stdout) as AntiFraudProbeData | null;
+      if (!probe) probeStatus = 'probe-bad-json';
     }
   } else {
     probe = probeLocal(params.target.linuxWorkdir, step, sid);
+    if (!probe) probeStatus = 'probe-local-error';
   }
 
-  return evaluateAntiFraudProbe(step, probe, commandText);
+  const verdict = evaluateAntiFraudProbe(step, probe, commandText);
+  if (verdict.blocked || probeStatus !== 'ok') {
+    appendAntiFraudTrace(params.target, {
+      session_id: sid || null,
+      step_id: step,
+      delivered: verdict.blocked,
+      reason: verdict.blocked ? verdict.code : probeStatus,
+    });
+  }
+  return verdict;
 }

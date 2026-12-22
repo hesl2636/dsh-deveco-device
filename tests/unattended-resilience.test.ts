@@ -302,6 +302,8 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     expect(burnHint).toContain('bench-lock');
     expect(burnHint).toContain('burn_approval');
     expect(burnHint).toContain('$SDK/.config');
+    expect(burnHint).toContain('output/<variant>/.config');
+    expect(burnHint).toContain('--skip-reload');
     expect(burnHint).toContain('serialhub');
 
     const casesHint = buildInlineStepContractHint(

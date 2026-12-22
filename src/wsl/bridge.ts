@@ -62,7 +62,65 @@ export interface WslEnvironmentReport {
   error?: string;
 }
 
-const DEFAULT_MAX_OUTPUT_BYTES = 512 * 1024;
+const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/**
+ * Bounded UTF-8 buffer preserving BOTH head (first errors / pinmux warnings / header)
+ * and tail (final summary / exit status) with an explicit omission banner instead of
+ * silently discarding the start of large build/nm/rg outputs.
+ */
+function createHeadTailCollector(maxBytes: number) {
+  const safeMax = Math.max(256, maxBytes);
+  const headCap = Math.floor(safeMax * 0.25);
+  const tailCap = Math.max(128, safeMax - headCap);
+  let headBuf = Buffer.alloc(0);
+  let tailBuf = Buffer.alloc(0);
+  let headFull = false;
+  let omittedBytes = 0;
+
+  return {
+    push(chunk: Buffer) {
+      if (!headFull) {
+        const remainingHead = headCap - headBuf.length;
+        if (chunk.length <= remainingHead) {
+          headBuf = headBuf.length === 0 ? Buffer.from(chunk) : Buffer.concat([headBuf, chunk]);
+          return;
+        }
+        if (remainingHead > 0) {
+          headBuf = Buffer.concat([headBuf, chunk.subarray(0, remainingHead)]);
+        }
+        headFull = true;
+        const rest = chunk.subarray(Math.max(0, remainingHead));
+        if (rest.length >= tailCap) {
+          omittedBytes += tailBuf.length + (rest.length - tailCap);
+          tailBuf = Buffer.from(rest.subarray(rest.length - tailCap));
+        } else {
+          tailBuf = Buffer.from(rest);
+        }
+        return;
+      }
+
+      if (chunk.length >= tailCap) {
+        omittedBytes += tailBuf.length + (chunk.length - tailCap);
+        tailBuf = Buffer.from(chunk.subarray(chunk.length - tailCap));
+        return;
+      }
+      const combinedLen = tailBuf.length + chunk.length;
+      if (combinedLen <= tailCap) {
+        tailBuf = Buffer.concat([tailBuf, chunk]);
+      } else {
+        const drop = combinedLen - tailCap;
+        omittedBytes += drop;
+        tailBuf = Buffer.concat([tailBuf.subarray(drop), chunk]);
+      }
+    },
+    toString(): string {
+      if (!headFull) return headBuf.toString('utf8');
+      if (omittedBytes <= 0) return Buffer.concat([headBuf, tailBuf]).toString('utf8');
+      return `${headBuf.toString('utf8')}\n[... 输出过长已截断：省略约 ${omittedBytes} 字节（保留首部与尾部）...]\n${tailBuf.toString('utf8')}`;
+    },
+  };
+}
 
 export function shellQuotePosix(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
@@ -128,15 +186,8 @@ function spawnBuffered(
 
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
-    let stdout = '';
-    let stderr = '';
-    const appendCapped = (cur: string, chunk: Buffer) => {
-      const next = cur + chunk.toString('utf8');
-      if (next.length > maxBytes) {
-        return next.slice(next.length - maxBytes);
-      }
-      return next;
-    };
+    const stdoutCol = createHeadTailCollector(maxBytes);
+    const stderrCol = createHeadTailCollector(maxBytes);
 
     timer = setTimeout(() => {
       try {
@@ -146,24 +197,24 @@ function spawnBuffered(
       }
       finish({
         exitCode: 1,
-        stdout,
-        stderr: `${stderr}\ntimeout after ${timeoutMs}ms`.trim(),
+        stdout: stdoutCol.toString(),
+        stderr: `${stderrCol.toString()}\ntimeout after ${timeoutMs}ms`.trim(),
         timedOut: true,
       });
     }, timeoutMs);
     timer.unref?.();
 
     child.stdout?.on('data', (chunk: Buffer) => {
-      stdout = appendCapped(stdout, chunk);
+      stdoutCol.push(chunk);
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderr = appendCapped(stderr, chunk);
+      stderrCol.push(chunk);
     });
     child.on('error', (error) => {
-      finish({ exitCode: 1, stdout, stderr: `${stderr}${error.message}` });
+      finish({ exitCode: 1, stdout: stdoutCol.toString(), stderr: `${stderrCol.toString()}${error.message}` });
     });
     child.on('close', (code) => {
-      finish({ exitCode: code ?? 1, stdout, stderr });
+      finish({ exitCode: code ?? 1, stdout: stdoutCol.toString(), stderr: stderrCol.toString() });
     });
     child.stdin?.on('error', () => {
       // ignore EPIPE / write EOF if child exits before consuming stdin

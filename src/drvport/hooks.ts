@@ -998,9 +998,55 @@ export function needsWriteGuard(toolName: string, toolInput: unknown): boolean {
 }
 
 /**
+ * Mirrors `hm2b/engine/src/hook.js` + `manifest.js` (`workflows/*.yaml`, `.hm2b/runs/**`,
+ * `.hm2b/usage/**`, `.hm2b/latest.json`) to avoid spawning ~900 cold `wsl.exe` processes for
+ * ordinary source edits while keeping `hook.mjs` authoritative for any protected candidate.
+ */
+const PROTECTED_CANDIDATE_RE = /(?:^|[\\/])(?:\.hm2b|workflows)(?:$|[\\/])|\.ya?ml$|^\.\.$|[\\/]\.\.(?:[\\/]|$)/i;
+
+function mayTouchProtectedSurface(toolName: string, toolInput: unknown): boolean {
+  const isShell = SHELL_TOOL_RE.test(toolName);
+  const paths: string[] = [];
+  let sawPatchHeader = false;
+
+  const inspect = (val: unknown, depth: number): void => {
+    if (depth > 4 || val === null || val === undefined) return;
+    if (typeof val === 'string') {
+      if (!isShell && PATCH_HEADER_RE.test(val)) sawPatchHeader = true;
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) inspect(item, depth + 1);
+      return;
+    }
+    if (typeof val === 'object') {
+      const obj = val as Record<string, unknown>;
+      for (const field of PATH_FIELDS) {
+        const v = obj[field];
+        if (typeof v === 'string' && v.trim() !== '') paths.push(v.trim());
+      }
+      if (Array.isArray(obj.edits)) {
+        for (const e of obj.edits) inspect(e, depth + 1);
+      }
+      if (!isShell) {
+        for (const field of PATCH_FIELDS) {
+          const v = obj[field];
+          if (typeof v === 'string' && PATCH_HEADER_RE.test(v)) sawPatchHeader = true;
+        }
+      }
+    }
+  };
+
+  inspect(toolInput, 0);
+  if (sawPatchHeader || paths.length === 0) return true;
+  return paths.some((p) => PROTECTED_CANDIDATE_RE.test(p.replace(/\\/g, '/')));
+}
+
+/**
  * DSH `tools/pre-execute` guard: forwards file-mutating tool call metadata to `.hm2b/shims/hook.mjs pre-tool-use`.
- * Fast-paths read-only tools, shell tools without path fields, and pathless non-file tools
- * (eliminating ~95% unnecessary WSL cold starts while preserving exact `hm2b` guard semantics).
+ * Fast-paths read-only tools, pathless tools, shell tools without path fields, and concrete non-protected
+ * source file paths (eliminating ~95% unnecessary WSL cold starts while keeping `hook.mjs` authoritative for
+ * `.hm2b/**`, `workflows/**`, `*.yaml`, `..`, and patch headers).
  */
 export async function guardToolCall(params: {
   toolName: string;
@@ -1017,11 +1063,15 @@ export async function guardToolCall(params: {
     return { blocked: false };
   }
 
+  const normalizedInput = normalizeToolInputForTarget(toolName, toolInput, runtime.target);
+  if (!mayTouchProtectedSurface(toolName, normalizedInput)) {
+    return { blocked: false };
+  }
+
   if (!isDrvportProject(runtime.target)) {
     return { blocked: false };
   }
 
-  const normalizedInput = normalizeToolInputForTarget(toolName, toolInput, runtime.target);
   const payload = {
     session_id: sessionId,
     cwd: runtime.projectRoot,
@@ -1041,7 +1091,7 @@ export async function guardToolCall(params: {
     '--agent-id',
     'dsh',
     '--dialect',
-    'opencode',
+    'dsh',
     '--event',
     'pre-tool-use',
     '--format',
@@ -1246,7 +1296,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
       const agent = payload?.agent;
       if (!agent || typeof agent.followup !== 'function') return;
       const sessionId = String(agent.id ?? '');
-      if (!sessionId || drvportParallelManager.isManagedWorker(sessionId)) return;
+      if (!sessionId || drvportParallelManager.isKnownWorker(sessionId)) return;
       if (classifyAgentError(payload.error) === 'cancelled') return;
       const hostDir = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(hostDir);
