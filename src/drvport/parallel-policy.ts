@@ -58,6 +58,8 @@ export const WORKER_FORBIDDEN_TOOLS: readonly string[] = Object.freeze([
   'subagent',
   'spawn_subagent',
   'task',
+  'cua_run_code',
+  'cua',
   'web_search',
   'fetch',
 ]);
@@ -165,16 +167,31 @@ export function checkWorkerTool(worker: WorkerFilePolicy, tool: string, input: u
     };
   }
   const args = input && typeof input === 'object' ? input as Record<string, unknown> : {};
-  if (args.distro !== undefined || typeof args.op !== 'string') {
-    return { blocked: true, code: 'PARALLEL_INVALID_FS', reason: '必须指定文件操作，禁止覆盖分片的发行版。' };
+  if (typeof args.op !== 'string') {
+    return { blocked: true, code: 'PARALLEL_INVALID_FS', reason: '必须指定文件操作 op（read/list/glob/grep/write/edit）。' };
+  }
+  if (args.distro !== undefined) {
+    const matchesTargetDistro =
+      worker.target.mode === 'wsl' &&
+      typeof args.distro === 'string' &&
+      args.distro.trim().toLowerCase() === worker.target.distro.toLowerCase();
+    if (!matchesTargetDistro) {
+      return { blocked: true, code: 'PARALLEL_INVALID_FS', reason: '禁止覆盖分片的发行版，请省略 distro 参数。' };
+    }
   }
   if (READ_OPS.has(args.op)) return { blocked: false };
+  if (args.op !== 'write' && args.op !== 'edit') {
+    return {
+      blocked: true,
+      code: 'PARALLEL_INVALID_FS_OP',
+      reason: `无效的文件操作 op="${args.op.slice(0, 40)}"，仅支持 read/list/glob/grep/write/edit。`,
+    };
+  }
   if (worker.mode === 'readonly') {
     return { blocked: true, code: 'PARALLEL_READONLY_WRITE', reason: '只读分片禁止写入文件。' };
   }
   const raw = args.file_path ?? args.path;
-  if ((args.op !== 'write' && args.op !== 'edit') || typeof raw !== 'string' ||
-      (args.file_path !== undefined && args.path !== undefined)) {
+  if (typeof raw !== 'string' || (args.file_path !== undefined && args.path !== undefined)) {
     return { blocked: true, code: 'PARALLEL_UNKNOWN_WRITE_TARGET', reason: '仅允许 write/edit，并须提供唯一目标文件。' };
   }
   const { target } = worker;

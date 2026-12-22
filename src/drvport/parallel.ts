@@ -665,7 +665,7 @@ function buildWorkerPrompt(params: {
       : []),
     '',
     '## 硬性纪律',
-    '- 文件操作使用 oh_wsl_fs，不覆盖 distro。禁止 Shell、构建、安装、烧录和继续派发。',
+    '- 文件操作使用 oh_wsl_fs，不要传 distro 参数，也不要对超大文件（如 `.drvport/osapi-scan.json` 等 >4MB 文件）做全量 `read`，请改用 `op="grep"` 精准检索。禁止 Shell、构建、安装、烧录和继续派发。',
     '- 严禁写入 `.hm2b/**`、`.drvport/evidence/**`、`workflows/*.yaml`；严禁调用 `hm2b submit`。',
     '- 严禁执行 `git fetch`/`sparse-checkout`/`commit` 或全量 `scons`/硬件烧录（这些统一由主控代理汇总后串行执行）。',
     '- 严禁使用 `#define <native_sym> rt_<sym>` 宏别名假迁移。',

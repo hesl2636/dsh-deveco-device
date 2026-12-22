@@ -249,20 +249,81 @@ try {
   if (req.scopedWrite) checkRelativeFile(rawPath);
   if (req.op === 'read') {
     if (!fs.existsSync(fullPath)) fail('File not found: ' + fullPath);
-    const raw = fs.readFileSync(fullPath, 'utf8');
-    const lines = raw.split(/\\r?\\n/);
+    const st = fs.statSync(fullPath);
+    if (st.isDirectory()) fail('Path is a directory: ' + fullPath + ' (use op="list")');
     const offset = Math.max(1, Number(req.offset || 1));
     const limit = Math.min(2000, Math.max(1, Number(req.limit || 250)));
-    const slice = lines.slice(offset - 1, offset - 1 + limit);
-    const numbered = slice.map((line, i) => String(offset + i).padStart(5, ' ') + ' | ' + line).join('\\n');
-    process.stdout.write(JSON.stringify({
-      ok: true,
-      path: fullPath,
-      offset,
-      totalLines: lines.length,
-      returnedLines: slice.length,
-      text: numbered,
-    }));
+    const LARGE_FILE_BYTES = 4 * 1024 * 1024;
+    const MAX_STREAM_SCAN_BYTES = 8 * 1024 * 1024;
+    if (st.size > LARGE_FILE_BYTES) {
+      // Stream bounded chunks so reading the head of a huge file (e.g. 43MB osapi-scan.json)
+      // stays instant without loading tens of megabytes into memory.
+      const { StringDecoder } = require('node:string_decoder');
+      const decoder = new StringDecoder('utf8');
+      const fd = fs.openSync(fullPath, 'r');
+      const chunkSize = 64 * 1024;
+      const buf = Buffer.allocUnsafe(chunkSize);
+      const slice = [];
+      let carry = '';
+      let lineNo = 0;
+      let bytesReadTotal = 0;
+      let hitEof = false;
+      try {
+        while (bytesReadTotal < MAX_STREAM_SCAN_BYTES && slice.length < limit) {
+          const n = fs.readSync(fd, buf, 0, chunkSize, bytesReadTotal);
+          if (n <= 0) {
+            hitEof = true;
+            carry += decoder.end();
+            break;
+          }
+          bytesReadTotal += n;
+          const combined = carry + decoder.write(buf.subarray(0, n));
+          const parts = combined.split(/\\r?\\n/);
+          carry = parts.pop() || '';
+          for (const part of parts) {
+            lineNo += 1;
+            if (lineNo >= offset && slice.length < limit) {
+              slice.push(part);
+            }
+          }
+        }
+        if (hitEof && carry && slice.length < limit) {
+          lineNo += 1;
+          if (lineNo >= offset) slice.push(carry);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (slice.length === 0 && !hitEof) {
+        const mb = (st.size / (1024 * 1024)).toFixed(1);
+        fail('File is ' + mb + ' MB; seeking to line ' + offset + ' exceeded the 8 MB read cap. Use op="grep" with a narrow pattern instead.');
+      }
+      const numbered = slice.map((line, i) => String(offset + i).padStart(5, ' ') + ' | ' + line).join('\\n');
+      process.stdout.write(JSON.stringify({
+        ok: true,
+        path: fullPath,
+        offset,
+        totalLines: hitEof ? lineNo : undefined,
+        sizeBytes: st.size,
+        returnedLines: slice.length,
+        truncatedScan: !hitEof,
+        note: !hitEof ? '大文件已按流式窗口读取；如需检索特定驱动请改用 op="grep"。' : undefined,
+        text: numbered,
+      }));
+    } else {
+      const raw = fs.readFileSync(fullPath, 'utf8');
+      const lines = raw.split(/\\r?\\n/);
+      const slice = lines.slice(offset - 1, offset - 1 + limit);
+      const numbered = slice.map((line, i) => String(offset + i).padStart(5, ' ') + ' | ' + line).join('\\n');
+      process.stdout.write(JSON.stringify({
+        ok: true,
+        path: fullPath,
+        offset,
+        totalLines: lines.length,
+        returnedLines: slice.length,
+        text: numbered,
+      }));
+    }
   } else if (req.op === 'write') {
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
     fs.writeFileSync(fullPath, String(req.content ?? ''), 'utf8');
