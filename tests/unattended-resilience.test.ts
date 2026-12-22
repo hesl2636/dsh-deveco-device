@@ -899,6 +899,25 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     expect(res.timedOut).toBe(true);
     expect(res.exitCode).not.toBe(0);
 
+    // Huge scripts (>16 KB, e.g. SNAPSHOT_PROBE_SCRIPT) must not hit Windows CreateProcess ENAMETOOLONG.
+    const bigPad = 'x'.repeat(24_000);
+    const bigRes = await bridge.execArgvInTarget(
+      target,
+      ['node', '-e', `const s = ${JSON.stringify(bigPad)}; process.stdout.write(String(s.length));`],
+      { timeoutMs: 10_000 },
+    );
+    expect(bigRes.exitCode, bigRes.stderr).toBe(0);
+    expect(bigRes.stdout).toBe('24000');
+
+    // Stdin payload (`options.input`) must stay intact on fd 0 without duplicating base64 in argv.
+    const stdinRes = await bridge.execArgvInTarget(
+      target,
+      ['node', '-e', 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write("echo:"+d));'],
+      { input: 'hello-wsl-stdin', timeoutMs: 10_000 },
+    );
+    expect(stdinRes.exitCode, stdinRes.stderr).toBe(0);
+    expect(stdinRes.stdout).toBe('echo:hello-wsl-stdin');
+
     // Real WSL preflight test with absolute Linux path in `.drvport/evidence/fetch.json` `facts.repo_dir`
     const wslDir = `/tmp/dsh-wsl-preflight-${Date.now()}`;
     const setupRes = await bridge.execBashInTarget(
