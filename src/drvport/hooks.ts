@@ -37,6 +37,12 @@ import {
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
+import {
+  extractHm2bSubmitStep,
+  guardHm2bSubmit,
+  guardPowerCycleCommand,
+  resetPowerCycleGuard,
+} from './anti-fraud.js';
 import { isWorkerToolVisible, WORKER_FORBIDDEN_TOOLS } from './parallel-policy.js';
 import { isActiveStatus, parseJsonLine, queryRunStatus } from './status.js';
 export { isActiveStatus, parseJsonLine, parseStatus, type ParsedDrvportStatus } from './status.js';
@@ -1157,7 +1163,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
     (payload: { agent?: Agent }) => {
       const agent = payload?.agent;
       const agentId = agent ? String(agent.id ?? '') : '';
-      if (!agent || !agentId || !drvportParallelManager.isManagedWorker(agentId)) return;
+      if (!agent || !agentId || !drvportParallelManager.isKnownWorker(agentId)) return;
       try {
         const agentCtx = (agent as unknown as { ctx?: Context }).ctx;
         const toolsSvc = readService<ToolsService>(agentCtx, 'tools');
@@ -1203,7 +1209,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
       if (!agent || typeof agent.steer !== 'function') return;
       const sessionId = String(agent.id ?? '');
       // Never auto-steer managed parallel worker children — only the Lead agent owns hm2b progression.
-      if (drvportParallelManager.isManagedWorker(sessionId)) return;
+      if (drvportParallelManager.isKnownWorker(sessionId)) return;
       const hostDir = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(hostDir);
       if (!(await isDrvportProjectAsync(target, payload.signal))) return;
@@ -1268,7 +1274,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
     ): Promise<PreToolDecision> => {
       // 1. Enforce strict write-scope & anti-contention guardrails for managed parallel subagent workers
       const workerAgentId = exec?.agent ? String(exec.agent.id ?? '') : '';
-      if (workerAgentId && drvportParallelManager.isManagedWorker(workerAgentId)) {
+      if (workerAgentId && drvportParallelManager.isKnownWorker(workerAgentId)) {
         const workerVerdict = drvportParallelManager.guardWorkerToolCall(
           workerAgentId,
           exec.name,
@@ -1288,6 +1294,70 @@ export function registerDrvportHooks(ctx: Context): () => void {
         }
         // Already validated against worker scope & protected paths; skip redundant WSL hook.mjs spawn!
         return next();
+      }
+
+      // 1b. Block Lead sessions from reviving historical parallel workers via `send_message`,
+      //     which would bypass `oh_drvport_parallel` guardrails, `scons` locking, and sidebar visibility.
+      if (workerAgentId && exec.name.trim().toLowerCase() === 'send_message') {
+        const bypassVerdict = drvportParallelManager.guardSendMessageBypass(
+          workerAgentId,
+          exec.name,
+          exec.arguments,
+        );
+        if (bypassVerdict.blocked) {
+          const reason = bypassVerdict.reason ?? 'denied send_message bypass on drvport worker';
+          return {
+            kind: 'deny',
+            reason,
+            info: {
+              name: 'DrvportParallelGuardError',
+              code: bypassVerdict.code ?? 'PARALLEL_BYPASS_FORBIDDEN',
+              reason,
+            },
+          };
+        }
+      }
+
+      // 1c. Prevent mindless repeated COM5 relay power-cycling (requires checking serialhub first)
+      const powerVerdict = guardPowerCycleCommand(workerAgentId || null, exec.name, exec.arguments);
+      if (powerVerdict.blocked) {
+        const reason = powerVerdict.reason ?? 'denied repeated power-cycle command';
+        return {
+          kind: 'deny',
+          reason,
+          info: {
+            name: 'DrvportAntiFraudError',
+            code: powerVerdict.code ?? 'DRVPORT_POWER_CYCLE_SPAM',
+            reason,
+          },
+        };
+      }
+
+      // 1d. Zero-trust anti-fraud & pinmux safety guard on `hm2b submit`
+      //     (blocks fake fixture logs, silent-board burn bypass, incomplete consume,
+      //      mass-SKIP closeout, and d21x UART0/SPIENC config conflicts before runner executes).
+      if (extractHm2bSubmitStep(exec.name, exec.arguments)) {
+        const submitHostDir = exec?.host?.cwd || resolveSessionDirectory(ctx, exec?.agent);
+        const submitTarget = resolveDrvportTarget(submitHostDir);
+        const fraudVerdict = await guardHm2bSubmit({
+          target: submitTarget,
+          sessionId: workerAgentId || null,
+          toolName: exec.name,
+          toolInput: exec.arguments,
+          signal: exec.signal,
+        });
+        if (fraudVerdict.blocked) {
+          const reason = fraudVerdict.reason ?? 'denied by drvport anti-fraud guard';
+          return {
+            kind: 'deny',
+            reason,
+            info: {
+              name: 'DrvportAntiFraudError',
+              code: fraudVerdict.code ?? 'DRVPORT_ANTI_FRAUD',
+              reason,
+            },
+          };
+        }
       }
 
       // Fast-path before `resolveDrvportTarget`: skip synchronous WSL target resolution / cold starts
@@ -1335,6 +1405,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
     const disposedId = payload?.agent ? String(payload.agent.id ?? '') : '';
     if (!disposedId) return;
     drvportParallelManager.releaseSession(disposedId);
+    resetPowerCycleGuard(disposedId);
     const suffix = `::${disposedId}`;
     for (const [key, st] of idleStates.entries()) {
       if (key.endsWith(suffix)) {

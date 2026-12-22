@@ -39,6 +39,7 @@ import type { DrvportExecutionTarget } from '../wsl/target.js';
 import { queryRunStatus, isActiveStatus } from './status.js';
 import {
   WORKER_PATH_GUARD_SCRIPT,
+  WORKER_READ_TOOLS,
   checkWorkerTool,
   isPathAllowedByScopes,
   isProtectedPath,
@@ -1356,6 +1357,103 @@ function savePersistedParallelSettings(
   }
 }
 
+export interface PersistedManagedWorker {
+  childId: string;
+  parentSessionId: string;
+  shardId: string;
+  agentName?: string;
+  stepId: string;
+  runId?: string;
+  mode: ParallelWorkerMode;
+  recordedAt: string;
+}
+
+interface PersistedManagedWorkersStore {
+  schema: 'dsh.drvport.managed-workers/v1';
+  updatedAt: string;
+  workers: Record<string, PersistedManagedWorker>;
+}
+
+const MAX_PERSISTED_WORKERS = 500;
+const MAX_PERSISTED_WORKER_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ORPHAN_READ_OPS = new Set(['read', 'list', 'glob', 'grep']);
+
+export function getManagedWorkersFilePath(): string {
+  return path.join(path.dirname(getParallelSettingsFilePath()), 'managed-workers.json');
+}
+
+function loadPersistedManagedWorkers(): Record<string, PersistedManagedWorker> {
+  const file = getManagedWorkersFilePath();
+  if (!fs.existsSync(file)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.workers || typeof parsed.workers !== 'object') {
+      return {};
+    }
+    const cutoff = Date.now() - MAX_PERSISTED_WORKER_AGE_MS;
+    const out: Record<string, PersistedManagedWorker> = {};
+    for (const [id, raw] of Object.entries(parsed.workers as Record<string, unknown>)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      if (
+        typeof r.childId !== 'string' ||
+        typeof r.parentSessionId !== 'string' ||
+        typeof r.shardId !== 'string' ||
+        typeof r.stepId !== 'string' ||
+        (r.mode !== 'readonly' && r.mode !== 'scoped_write') ||
+        typeof r.recordedAt !== 'string'
+      ) {
+        continue;
+      }
+      const ts = Date.parse(r.recordedAt);
+      if (Number.isFinite(ts) && ts < cutoff) continue;
+      out[id] = {
+        childId: r.childId,
+        parentSessionId: r.parentSessionId,
+        shardId: r.shardId,
+        ...(typeof r.agentName === 'string' && r.agentName.trim() ? { agentName: r.agentName.trim() } : {}),
+        stepId: r.stepId,
+        ...(typeof r.runId === 'string' && r.runId.trim() ? { runId: r.runId.trim() } : {}),
+        mode: r.mode,
+        recordedAt: r.recordedAt,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function savePersistedManagedWorkers(workers: Record<string, PersistedManagedWorker>): void {
+  try {
+    const file = getManagedWorkersFilePath();
+    const pruned = pruneRecord(workers, MAX_PERSISTED_WORKERS);
+    const store: PersistedManagedWorkersStore = {
+      schema: 'dsh.drvport.managed-workers/v1',
+      updatedAt: new Date().toISOString(),
+      workers: pruned,
+    };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmp, file);
+  } catch {
+    // Best-effort persistence: never break active dispatch
+  }
+}
+
+function extractSendMessageTarget(toolInput: unknown): string | null {
+  if (!toolInput || typeof toolInput !== 'object') return null;
+  const obj = toolInput as Record<string, unknown>;
+  for (const key of ['agent', 'target', 'recipient', 'name', 'to', 'childId', 'child_id', 'sessionId', 'session_id']) {
+    const v = obj[key];
+    if (typeof v === 'string' && v.trim()) {
+      return v.trim();
+    }
+  }
+  return null;
+}
+
 /** Only local providers support reserved identities and the host-side worker guard. */
 export function resolveSubagentProvider(subagents: SubagentRuntime): SubagentProvider | undefined {
   for (const name of ['in-process', 'spawn-in-process', 'local', 'spawn', 'default', 'fork']) {
@@ -1396,6 +1494,84 @@ export class DrvportParallelManager {
   private readonly activeByChildId = new Map<string, ActiveWorkerRecord>();
   private readonly wavesByParent = new Map<string, WaveRecord[]>();
   private readonly listeners = new Set<ChangeListener>();
+  private persistedWorkers?: Record<string, PersistedManagedWorker>;
+  private persistedWorkersPath?: string;
+
+  private getPersistedWorkers(): Record<string, PersistedManagedWorker> {
+    const file = getManagedWorkersFilePath();
+    if (!this.persistedWorkers || this.persistedWorkersPath !== file) {
+      this.persistedWorkers = loadPersistedManagedWorkers();
+      this.persistedWorkersPath = file;
+    }
+    return this.persistedWorkers;
+  }
+
+  private recordPersistedWorker(entry: PersistedManagedWorker): void {
+    const workers = this.getPersistedWorkers();
+    delete workers[entry.childId];
+    workers[entry.childId] = entry;
+    this.persistedWorkers = pruneRecord(workers, MAX_PERSISTED_WORKERS);
+    savePersistedManagedWorkers(this.persistedWorkers);
+  }
+
+  findPersistedWorker(agentId: string | undefined | null): PersistedManagedWorker | undefined {
+    if (!agentId) return undefined;
+    return this.getPersistedWorkers()[agentId];
+  }
+
+  hasManagedWorkersForParent(parentSessionId: string | undefined | null): boolean {
+    const sid = parentSessionId?.trim();
+    if (!sid) return false;
+    if (this.wavesByParent.has(sid)) return true;
+    for (const w of Object.values(this.getPersistedWorkers())) {
+      if (w.parentSessionId === sid) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Block Lead sessions from using DSH native `send_message` to revive historical
+   * parallel workers (`agent-N` / `childId`), which would bypass `oh_drvport_parallel`
+   * write-scope isolation, `scons` anti-contention, and sidebar telemetry.
+   */
+  guardSendMessageBypass(
+    parentSessionId: string | undefined | null,
+    toolName: string,
+    toolInput: unknown,
+  ): ParallelGuardVerdict {
+    if (!parentSessionId || toolName.trim().toLowerCase() !== 'send_message') {
+      return { blocked: false };
+    }
+    const target = extractSendMessageTarget(toolInput);
+    if (!target) return { blocked: false };
+    const sid = parentSessionId.trim();
+    const targetLower = target.toLowerCase();
+
+    const matchedLive = [...this.activeByChildId.values()].find(
+      (w) =>
+        w.parentSessionId === sid &&
+        (w.childSessionId === target ||
+          w.activation?.name?.toLowerCase() === targetLower),
+    );
+    const persistedList = Object.values(this.getPersistedWorkers()).filter(
+      (w) => w.parentSessionId === sid,
+    );
+    const matchedPersisted = persistedList.find(
+      (w) => w.childId === target || w.agentName?.toLowerCase() === targetLower,
+    );
+    const matchesCatalogAgent =
+      (this.wavesByParent.has(sid) || persistedList.length > 0) && /^agent-\d+$/i.test(target);
+
+    if (matchedLive || matchedPersisted || matchesCatalogAgent) {
+      return {
+        blocked: true,
+        code: 'PARALLEL_BYPASS_FORBIDDEN',
+        reason:
+          '严禁在 drvport 流水线中通过 send_message 直接续接或指挥历史并发分片（会绕过 oh_drvport_parallel 写域隔离、防 scons 互踩护栏与侧边栏监控）。请重新调用 oh_drvport_parallel(action="run", ...) 派发新波次；若分片已部分落盘，可在 task 中说明先核对既有文件再补齐。',
+      };
+    }
+    return { blocked: false };
+  }
 
   onChange(listener: ChangeListener): () => void {
     this.listeners.add(listener);
@@ -1471,8 +1647,19 @@ export class DrvportParallelManager {
   }
 
   /**
+   * Check whether an agent ID belongs to an active OR previously persisted parallel drvport worker.
+   * Ensures revived post-wave / post-restart workers cannot bypass guardrails.
+   */
+  isKnownWorker(agentId: string | undefined | null): boolean {
+    if (!agentId) return false;
+    return this.activeByChildId.has(agentId) || Boolean(this.findPersistedWorker(agentId));
+  }
+
+  /**
    * Enforce runtime `tools/pre-execute` isolation for a managed parallel worker.
-   * Returns `{ blocked: false }` immediately for non-worker agents (zero overhead).
+   * - Active wave workers are enforced against their live `writePaths` scope.
+   * - Revived post-wave / post-restart orphan workers are locked down to read-only inspection
+   *   so they cannot execute `cua_run_code`, Shell, `scons`, or uncoordinated writes.
    */
   guardWorkerToolCall(
     agentId: string | undefined | null,
@@ -1481,7 +1668,21 @@ export class DrvportParallelManager {
   ): ParallelGuardVerdict {
     if (!agentId) return { blocked: false };
     const worker = this.activeByChildId.get(agentId);
-    if (!worker) return { blocked: false };
+    if (!worker) {
+      const orphan = this.findPersistedWorker(agentId);
+      if (!orphan) return { blocked: false };
+      const name = toolName.trim().toLowerCase();
+      if (WORKER_READ_TOOLS.has(name)) return { blocked: false };
+      if (name === 'oh_wsl_fs' && toolInput && typeof toolInput === 'object') {
+        const op = (toolInput as Record<string, unknown>).op;
+        if (typeof op === 'string' && ORPHAN_READ_OPS.has(op)) return { blocked: false };
+      }
+      return {
+        blocked: true,
+        code: 'PARALLEL_ORPHAN_WORKER',
+        reason: `该分片（${orphan.shardId}）属于已结束或重启前的旧并发波次，已脱离 oh_drvport_parallel 调度与写域护栏；禁止继续写入或执行 Shell / cua_run_code。请立即结束当前回复，交由主控通过 oh_drvport_parallel 重新派发。`,
+      };
+    }
 
     const verdict = checkWorkerTool(worker, toolName, toolInput);
     const info = summarizeWorkerToolCall(
@@ -1744,6 +1945,15 @@ export class DrvportParallelManager {
       const childId = crypto.randomUUID() as SessionId;
       worker.childSessionId = childId;
       this.activeByChildId.set(childId, worker);
+      this.recordPersistedWorker({
+        childId,
+        parentSessionId,
+        shardId: worker.shardId,
+        stepId: wave.stepId,
+        ...(wave.runId ? { runId: wave.runId } : {}),
+        mode: wave.mode,
+        recordedAt: new Date().toISOString(),
+      });
       try {
         const structured = provider.capabilities.outputSchema;
         const promptText = buildWorkerPrompt({ stepId: wave.stepId, mode: wave.mode, shard, target, structured });
@@ -1761,6 +1971,18 @@ export class DrvportParallelManager {
         });
         worker.activation = activation;
         if (activation.childId !== childId) throw new Error('子会话 ID 与预留值不一致，派发已中止。');
+        if (activation.name) {
+          this.recordPersistedWorker({
+            childId,
+            parentSessionId,
+            shardId: worker.shardId,
+            agentName: activation.name,
+            stepId: wave.stepId,
+            ...(wave.runId ? { runId: wave.runId } : {}),
+            mode: wave.mode,
+            recordedAt: new Date().toISOString(),
+          });
+        }
         // Cancellation can race the publication of a child. Its signal only covers startup.
         if (worker.cancelReason) void disposeWorker(worker);
         this.emitChange(parentSessionId, `worker-published:${worker.shardId}`);
@@ -2146,6 +2368,8 @@ export class DrvportParallelManager {
       this.activeByChildId.clear();
       this.wavesByParent.clear();
       this.sessionSettings.clear();
+      this.persistedWorkers = undefined;
+      this.persistedWorkersPath = undefined;
       this.resetting = undefined;
     });
     for (const run of runs) run.controller.abort();
