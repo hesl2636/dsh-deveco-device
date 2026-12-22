@@ -1041,8 +1041,10 @@ if (!sdkPrefix && !fs.existsSync(path.join(root, 'bsp'))) {
   try {
     if (fs.existsSync(codeDir)) {
       for (const e of fs.readdirSync(codeDir, { withFileTypes: true })) {
-        if (e.isDirectory() && fs.existsSync(path.join(codeDir, e.name, 'bsp'))) {
-          sdkPrefix = 'code/' + e.name;
+        if (!e.isDirectory()) continue;
+        const cand = descendNestedSdkRoot('code/' + e.name);
+        if (fs.existsSync(path.join(root, cand, 'bsp'))) {
+          sdkPrefix = cand;
           break;
         }
       }
@@ -1191,7 +1193,7 @@ function probeScopedWritePreflightLocal(
         for (const k of ['SDK_ROOT', 'sdk_root', 'repo_dir']) {
           const rel = resolveRelCandidate(pj[k], k);
           if (rel) {
-            sdkPrefix = rel;
+            sdkPrefix = descendNestedSdkRoot(rel);
             break;
           }
         }
@@ -1203,8 +1205,10 @@ function probeScopedWritePreflightLocal(
     try {
       if (fs.existsSync(codeDir)) {
         for (const e of fs.readdirSync(codeDir, { withFileTypes: true })) {
-          if (e.isDirectory() && fs.existsSync(path.join(codeDir, e.name, 'bsp'))) {
-            sdkPrefix = `code/${e.name}`;
+          if (!e.isDirectory()) continue;
+          const cand = descendNestedSdkRoot(`code/${e.name}`);
+          if (fs.existsSync(path.join(root, cand, 'bsp'))) {
+            sdkPrefix = cand;
             break;
           }
         }
@@ -1496,16 +1500,17 @@ function savePersistedManagedWorkers(workers: Record<string, PersistedManagedWor
   }
 }
 
-function extractSendMessageTarget(toolInput: unknown): string | null {
-  if (!toolInput || typeof toolInput !== 'object') return null;
+function extractSendMessageTargets(toolInput: unknown): string[] {
+  if (!toolInput || typeof toolInput !== 'object') return [];
   const obj = toolInput as Record<string, unknown>;
+  const targets: string[] = [];
   for (const key of ['agent', 'target', 'recipient', 'name', 'to', 'childId', 'child_id', 'sessionId', 'session_id']) {
     const v = obj[key];
     if (typeof v === 'string' && v.trim()) {
-      return v.trim();
+      targets.push(v.trim());
     }
   }
-  return null;
+  return [...new Set(targets)];
 }
 
 /** Only local providers support reserved identities and the host-side worker guard. */
@@ -1596,33 +1601,35 @@ export class DrvportParallelManager {
     if (!parentSessionId || toolName.trim().toLowerCase() !== 'send_message') {
       return { blocked: false };
     }
-    const target = extractSendMessageTarget(toolInput);
-    if (!target) return { blocked: false };
+    const targets = extractSendMessageTargets(toolInput);
+    if (targets.length === 0) return { blocked: false };
     const sid = parentSessionId.trim();
-    const targetLower = target.toLowerCase();
-
-    const matchedLive = [...this.activeByChildId.values()].find(
-      (w) =>
-        w.parentSessionId === sid &&
-        (w.childSessionId === target ||
-          w.activation?.name?.toLowerCase() === targetLower),
-    );
     const allPersisted = Object.values(this.getPersistedWorkers());
-    const matchedPersistedGlobalId = allPersisted.find((w) => w.childId === target);
     const persistedList = allPersisted.filter((w) => w.parentSessionId === sid);
-    const matchedPersisted = persistedList.find(
-      (w) => w.childId === target || w.agentName?.toLowerCase() === targetLower,
-    );
-    const matchesCatalogAgent =
-      (this.wavesByParent.has(sid) || persistedList.length > 0) && /^agent-\d+$/i.test(target);
+    const hasOwnHistory = this.wavesByParent.has(sid) || persistedList.length > 0;
 
-    if (matchedLive || matchedPersistedGlobalId || matchedPersisted || matchesCatalogAgent) {
-      return {
-        blocked: true,
-        code: 'PARALLEL_BYPASS_FORBIDDEN',
-        reason:
-          '严禁在 drvport 流水线中通过 send_message 直接续接或指挥历史并发分片（会绕过 oh_drvport_parallel 写域隔离、防 scons 互踩护栏与侧边栏监控）。请重新调用 oh_drvport_parallel(action="run", ...) 派发新波次；若分片已部分落盘，可在 task 中说明先核对既有文件再补齐。',
-      };
+    for (const target of targets) {
+      const targetLower = target.toLowerCase();
+      const matchedLive = [...this.activeByChildId.values()].find(
+        (w) =>
+          w.parentSessionId === sid &&
+          (w.childSessionId === target ||
+            w.activation?.name?.toLowerCase() === targetLower),
+      );
+      const matchedPersistedGlobalId = allPersisted.find((w) => w.childId === target);
+      const matchedPersisted = persistedList.find(
+        (w) => w.childId === target || w.agentName?.toLowerCase() === targetLower,
+      );
+      const matchesCatalogAgent = hasOwnHistory && /^agent-\d+$/i.test(target);
+
+      if (matchedLive || matchedPersistedGlobalId || matchedPersisted || matchesCatalogAgent) {
+        return {
+          blocked: true,
+          code: 'PARALLEL_BYPASS_FORBIDDEN',
+          reason:
+            '严禁在 drvport 流水线中通过 send_message 直接续接或指挥历史并发分片（会绕过 oh_drvport_parallel 写域隔离、防 scons 互踩护栏与侧边栏监控）。请重新调用 oh_drvport_parallel(action="run", ...) 派发新波次；若分片已部分落盘，可在 task 中说明先核对既有文件再补齐。',
+        };
+      }
     }
     return { blocked: false };
   }

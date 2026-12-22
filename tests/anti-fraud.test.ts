@@ -7,6 +7,7 @@ import {
   detectIncompleteConsume,
   detectPinmuxAndKconfigConflicts,
   detectPlaceholderEvidence,
+  extractCommandCdDir,
   extractCommandProjectRoot,
   extractCommandSessionId,
   extractHm2bSubmitStep,
@@ -18,15 +19,18 @@ import {
 } from '../src/drvport/anti-fraud.js';
 import { getActiveConfig, setActiveConfig } from '../src/config.js';
 import { DrvportParallelManager, drvportParallelManager, getManagedWorkersFilePath, validateParallelPlan } from '../src/drvport/parallel.js';
+import { WORKER_FORBIDDEN_TOOLS } from '../src/drvport/parallel-policy.js';
 import { createWslFsTool, buildInlineParallelTriggerHint, buildInlineStepContractHint } from '../src/wsl/tools.js';
 import { execArgvInTarget, execBashInTarget } from '../src/wsl/bridge.js';
-import { listWslDistrosAsync, pickDefaultWslDistro, toWslUncPath } from '../src/wsl/target.js';
+import { listWslDistrosAsync, pickDefaultWslDistro, resolveDrvportTarget, saveWslBinding, toWslUncPath } from '../src/wsl/target.js';
 import {
   classifyAgentError,
   createIdleState,
   defaultRuntime,
   guardToolCall,
+  handleAgentError,
   handleTurnStopping,
+  markSessionProgress,
   registerDrvportHooks,
 } from '../src/drvport/hooks.js';
 import { installDrvportPack, runHm2bRunner } from '../src/drvport/installer.js';
@@ -842,6 +846,273 @@ struct aic_pinmux aic_pinmux_config[] = {
       expect(fs.readFileSync(path.join(localRoot, 'a.c'), 'utf8')).toBe('int x = 1;\n');
       expect(fs.readdirSync(localRoot).filter((f) => f.includes('.dsh-tmp-'))).toEqual([]);
     } finally {
+      setActiveConfig({});
+    }
+  }, 30_000);
+
+  it('fixes review-round bugs: numeric #if pinmux, compound AiBurn bypass, cd&&submit, burnSilent retry, output/.config drift, errorRetries/timeout-AbortError, resolveDrvportTarget overrides, multi-field send_message, nested fetch-probe/fallback, and /hm2b-run//hm2b-pause', async () => {
+    // 1. Numeric `#if` / `#elif` / hex / `#define` in pinmux.c (not boolean coercion!)
+    const numPinmux = `
+#define AIC_REV 2
+#ifdef AIC_USING_UART0
+  {5, PIN_PULL_DIS, 3, "PA.0"},
+#endif
+#if AIC_MODE == 2
+  {2, PIN_PULL_DIS, 3, "PA.0"},
+#endif
+#if AIC_LEVEL >= 3
+  {3, PIN_PULL_DIS, 3, "PA.0"},
+#endif
+#if AIC_REV == 0x2 && AIC_USE_ALT == 1
+  {4, PIN_PULL_DIS, 3, "PA.0"},
+#endif
+`;
+    expect(parsePinmuxConflicts(numPinmux, 'CONFIG_AIC_USING_UART0=y\nCONFIG_AIC_MODE=1\nCONFIG_AIC_LEVEL=2\nCONFIG_AIC_USE_ALT=0\n')).toEqual([]);
+    expect(parsePinmuxConflicts(numPinmux, 'CONFIG_AIC_USING_UART0=y\nCONFIG_AIC_MODE=2\n')).toHaveLength(1);
+    expect(parsePinmuxConflicts(numPinmux, 'CONFIG_AIC_USING_UART0=y\nCONFIG_AIC_LEVEL=3\n')).toHaveLength(1);
+    expect(parsePinmuxConflicts(numPinmux, 'CONFIG_AIC_USING_UART0=y\nCONFIG_AIC_USE_ALT=1\n')).toHaveLength(1);
+
+    // 2. Compound command cannot bypass AiBurn restart cooldown by mentioning d211-flash-auto.sh
+    resetPowerCycleGuard('sess-aiburn-compound');
+    expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'powershell.exe -File restart_aiburn.ps1' }, 1_000).blocked).toBe(false);
+    expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'powershell.exe -File restart_aiburn.ps1; bash d211-flash-auto.sh foo.img' }, 20_000).blocked).toBe(true);
+    expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'Stop-Process -Name AiBurn -Force # d211-flash-auto.sh' }, 25_000).blocked).toBe(true);
+    expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'bash d211-flash-auto.sh foo.img' }, 30_000).blocked).toBe(false);
+    resetPowerCycleGuard('sess-aiburn-compound');
+
+    // 3. `extractCommandCdDir` + `tools/pre-execute` resolves `cd <dir> && hm2b submit` even when host cwd differs
+    expect(extractCommandCdDir('cd /root/work/d21x && node .hm2b/bin/hm2b.js submit --step closeout')).toBe('/root/work/d21x');
+    expect(extractCommandCdDir('cd "$WORK" && node .hm2b/bin/hm2b.js submit --step closeout')).toBeNull();
+    expect(extractCommandCdDir('cd - && node .hm2b/bin/hm2b.js submit --step closeout')).toBeNull();
+
+    const otherCwd = mkTmp('dsh-other-cwd-');
+    const realRoot = mkTmp('dsh-cd-root-');
+    fs.mkdirSync(path.join(realRoot, '.drvport', 'evidence'), { recursive: true });
+    fs.mkdirSync(path.join(realRoot, '.hm2b', 'runs', 'R-CD', 'evidence'), { recursive: true });
+    fs.writeFileSync(path.join(realRoot, '.hm2b', 'latest.json'), JSON.stringify({ active_run_id: 'R-CD' }));
+    fs.writeFileSync(path.join(realRoot, '.hm2b', 'runs', 'R-CD', 'state.json'), JSON.stringify({ current_step_id: 'cases' }));
+    fs.writeFileSync(path.join(realRoot, '.hm2b', 'runs', 'R-CD', 'evidence', 'burn.json'), JSON.stringify({ facts: { shell_probe: { bytes: 0 } } }));
+    fs.writeFileSync(path.join(realRoot, '.drvport', 'evidence', 'cases.json'), JSON.stringify({ facts: { ab_runs: [] } }));
+
+    setActiveConfig({ enableWslBridge: false });
+    const hookCtx = new Context();
+    const listeners = new Map<string, any>();
+    const origOn = hookCtx.on.bind(hookCtx);
+    (hookCtx as any).on = (ev: string, fn: any) => {
+      listeners.set(ev, fn);
+      return origOn(ev as never, fn);
+    };
+    const disposeHook = registerDrvportHooks(hookCtx);
+    try {
+      const preTool = listeners.get('tools/pre-execute');
+      const blockedCd = await preTool(
+        {
+          name: 'oh_wsl_exec',
+          arguments: { command: `cd "${realRoot}" && node .hm2b/bin/hm2b.js submit` },
+          agent: { id: 'lead-cd' },
+          host: { cwd: otherCwd },
+          signal: new AbortController().signal,
+        },
+        async () => ({ kind: 'allow' }),
+      );
+      expect(blockedCd.kind).toBe('deny');
+      expect(blockedCd.info?.code).toBe('DRVPORT_BURN_SILENT_BLOCKED');
+    } finally {
+      disposeHook();
+      setActiveConfig({});
+    }
+
+    // 4. `burnSilent` does NOT false-positive when retry booted with bytes > 0 and boot_version
+    const retryRoot = mkTmp('dsh-burn-retry-');
+    fs.mkdirSync(path.join(retryRoot, '.drvport', 'evidence'), { recursive: true });
+    fs.mkdirSync(path.join(retryRoot, '.hm2b', 'runs', 'R-OK', 'evidence'), { recursive: true });
+    fs.writeFileSync(path.join(retryRoot, '.hm2b', 'latest.json'), JSON.stringify({ active_run_id: 'R-OK' }));
+    fs.writeFileSync(
+      path.join(retryRoot, '.hm2b', 'runs', 'R-OK', 'evidence', 'burn.json'),
+      JSON.stringify({
+        facts: {
+          shell_probe: { bytes: 512 },
+          boot_version: 'Built on Dec 22 2026 17:28:33',
+          notes: ['Attempt 1: shell 120s 未应答; Attempt 2: boot ok'],
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(retryRoot, '.drvport', 'evidence', 'cases.json'), JSON.stringify({ facts: { ab_runs: [] } }));
+    const retryOk = await guardHm2bSubmit({
+      target: { mode: 'local', linuxWorkdir: retryRoot, hostWorkspaceDir: retryRoot, source: 'local' },
+      toolName: 'oh_wsl_exec',
+      toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step cases' },
+    });
+    expect(retryOk.blocked).toBe(false);
+
+    // 5. `burn` catches dirty `output/*native*/.config` even when build.json omits image/config and $SDK/.config is clean
+    const outDriftRoot = mkTmp('dsh-out-drift-');
+    const sdk = path.join(outDriftRoot, 'code', 'sdk');
+    const outNative = path.join(sdk, 'output', 'd21x_native');
+    const pmDir = path.join(sdk, 'target', 'd21x', 'b1');
+    fs.mkdirSync(outNative, { recursive: true });
+    fs.mkdirSync(pmDir, { recursive: true });
+    fs.mkdirSync(path.join(outDriftRoot, '.drvport', 'evidence'), { recursive: true });
+    fs.writeFileSync(path.join(sdk, '.config'), 'CONFIG_PRJ_CHIP="d21x"\nCONFIG_PRJ_BOARD="b1"\nCONFIG_AIC_USING_UART0=y\n');
+    fs.writeFileSync(path.join(outNative, '.config'), 'CONFIG_PRJ_CHIP="d21x"\nCONFIG_PRJ_BOARD="b1"\nCONFIG_AIC_USING_UART0=y\nCONFIG_AIC_USING_GPAI0=y\n');
+    fs.writeFileSync(path.join(pmDir, 'pinmux.c'), '#ifdef AIC_USING_UART0\n{5,0,3,"PA.0"},\n#endif\n#ifdef AIC_USING_GPAI0\n{2,0,3,"PA.0"},\n#endif\n');
+    fs.writeFileSync(path.join(outDriftRoot, '.drvport', 'evidence', 'build.json'), JSON.stringify({ facts: {} }));
+    const driftBlocked = await guardHm2bSubmit({
+      target: { mode: 'local', linuxWorkdir: outDriftRoot, hostWorkspaceDir: outDriftRoot, source: 'local' },
+      toolName: 'oh_wsl_exec',
+      toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step burn' },
+    });
+    expect(driftBlocked.blocked).toBe(true);
+    expect(driftBlocked.code).toBe('DRVPORT_PINMUX_CONFLICT');
+    expect(driftBlocked.reason).toContain('output/d21x_native/.config');
+
+    // 6. `markSessionProgress` keeps `errorRetries` unless `{ resetErrorRetries: true }`; timeout/stream AbortError is transient; onPermanentPause fires
+    const errState = createIdleState();
+    errState.errorRetries.set('R1::driver-port', 2);
+    markSessionProgress(errState);
+    expect(errState.errorRetries.get('R1::driver-port')).toBe(2);
+    markSessionProgress(errState, { resetErrorRetries: true });
+    expect(errState.errorRetries.size).toBe(0);
+
+    expect(classifyAgentError(Object.assign(new Error('Request aborted due to timeout'), { name: 'AbortError' }))).toBe('transient');
+    expect(classifyAgentError(new Error('stream aborted by server'))).toBe('transient');
+    expect(classifyAgentError(Object.assign(new Error('Request aborted'), { name: 'AbortError' }))).toBe('cancelled');
+    expect(classifyAgentError(new Error('user_cancel aborted timeout'))).toBe('cancelled');
+
+    const permPauseDir = mkTmp('dsh-perm-pause-');
+    expect(installDrvportPack(permPauseDir).ok).toBe(true);
+    const permSid = 'sess-perm-cb';
+    expect((await runHm2bRunner(permPauseDir, ['run', '--input', 'd21x https://example.com/v https://example.com/t', '--session-id', permSid, '--json', '--allow-local-gates'])).exitCode).toBe(0);
+    const onPerm = vi.fn(async () => {});
+    const permRes = await handleAgentError({
+      sessionId: permSid,
+      error: Object.assign(new Error('401 Unauthorized'), { status: 401 }),
+      followup: () => {},
+      runtime: defaultRuntime({ projectRoot: permPauseDir }),
+      onPermanentPause: onPerm,
+    });
+    expect(permRes.action).toBe('paused');
+    expect(onPerm).toHaveBeenCalledTimes(1);
+
+    // 7. `resolveDrvportTarget` preserves bound linuxWorkdir on distroOverride alone and honors linuxWorkdirOverride without distroOverride
+    if (process.platform === 'win32') {
+      setActiveConfig({ enableWslBridge: true });
+      const wsBind = mkTmp('dsh-wsl-bind-');
+      saveWslBinding(wsBind, 'Ubuntu-24.04', '/root/work/d21x');
+      const onlyDistro = resolveDrvportTarget(wsBind, { distroOverride: 'Ubuntu-24.04' });
+      expect(onlyDistro.mode).toBe('wsl');
+      expect(onlyDistro.linuxWorkdir).toBe('/root/work/d21x');
+      const onlyWorkdir = resolveDrvportTarget(wsBind, { linuxWorkdirOverride: '/root/other/proj' });
+      expect(onlyWorkdir.mode).toBe('wsl');
+      if (onlyWorkdir.mode === 'wsl') expect(onlyWorkdir.distro).toBe('Ubuntu-24.04');
+      expect(onlyWorkdir.linuxWorkdir).toBe('/root/other/proj');
+      setActiveConfig({});
+    }
+
+    // 8. `WORKER_FORBIDDEN_TOOLS` includes `send_message`, and multi-field `send_message` bypass is blocked
+    expect(WORKER_FORBIDDEN_TOOLS).toContain('send_message');
+    const workersFile = getManagedWorkersFilePath();
+    fs.mkdirSync(path.dirname(workersFile), { recursive: true });
+    fs.writeFileSync(
+      workersFile,
+      JSON.stringify({
+        schema: 'dsh.drvport.managed-workers/v1',
+        updatedAt: new Date().toISOString(),
+        workers: {
+          'uuid-multi-field': {
+            childId: 'uuid-multi-field',
+            parentSessionId: 'old-parent',
+            shardId: 'c1-gpio',
+            stepId: 'driver-port',
+            mode: 'scoped_write',
+            recordedAt: new Date().toISOString(),
+          },
+        },
+      }),
+      'utf8',
+    );
+    const mgr = new DrvportParallelManager();
+    expect(mgr.guardSendMessageBypass('new-parent', 'send_message', { agent: 'helper', recipient: 'uuid-multi-field' }).blocked).toBe(true);
+
+    // 9. Nested SDK descent on BOTH `fetch-probe.json` and fallback `code/` scan (local mode)
+    const nestedFallback = mkTmp('dsh-nested-fb-');
+    fs.mkdirSync(path.join(nestedFallback, 'code', 'luban-lite-d21x', 'luban', 'luban-lite', 'bsp', 'artinchip', 'drv', 'uart'), { recursive: true });
+    fs.writeFileSync(path.join(nestedFallback, 'code', 'luban-lite-d21x', 'luban', 'luban-lite', 'SConstruct'), '# scons\n');
+    const statusSpy = vi.spyOn(await import('../src/drvport/status.js'), 'queryRunStatus').mockResolvedValue({
+      runId: 'R-NFB',
+      sessionId: 'lead-nfb',
+      stepId: 'driver-port',
+      runStatus: 'running',
+      stepStatus: 'active',
+      agent: 'drvport-architect',
+    });
+    const mFb = new DrvportParallelManager();
+    mFb.updateSettings('lead-nfb', { enabled: true }, nestedFallback);
+    const fbRes = await mFb.runWave({
+      ctx: { get: () => undefined } as unknown as Context,
+      parentAgent: { id: 'lead-nfb' } as any,
+      target: { mode: 'local', linuxWorkdir: nestedFallback, hostWorkspaceDir: nestedFallback, source: 'local' },
+      plan: {
+        stepId: 'driver-port',
+        mode: 'scoped_write',
+        shards: [{ shardId: 's1', task: 'port', drivers: ['uart'], writePaths: ['bsp/artinchip/drv/uart'] }],
+      },
+    });
+    expect(fbRes.ok).toBe(false);
+    expect(fbRes.error).toContain('code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/uart');
+
+    fs.mkdirSync(path.join(nestedFallback, '.drvport'), { recursive: true });
+    fs.writeFileSync(path.join(nestedFallback, '.drvport', 'fetch-probe.json'), JSON.stringify({ SDK_ROOT: 'code/luban-lite-d21x' }));
+    const fpRes = await mFb.runWave({
+      ctx: { get: () => undefined } as unknown as Context,
+      parentAgent: { id: 'lead-nfb' } as any,
+      target: { mode: 'local', linuxWorkdir: nestedFallback, hostWorkspaceDir: nestedFallback, source: 'local' },
+      plan: {
+        stepId: 'driver-port',
+        mode: 'scoped_write',
+        shards: [{ shardId: 's1', task: 'port', drivers: ['uart'], writePaths: ['bsp/artinchip/drv/uart'] }],
+      },
+    });
+    statusSpy.mockRestore();
+    expect(fpRes.ok).toBe(false);
+    expect(fpRes.error).toContain('code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/uart');
+
+    // 10. `/hm2b-run` surfaces persisted parallel override AND `/hm2b-pause` handles completed run gracefully
+    const cmdDir = mkTmp('dsh-cmd-notice-');
+    expect(installDrvportPack(cmdDir).ok).toBe(true);
+    const runSid = 'sess-cmd-notice';
+    expect((await runHm2bRunner(cmdDir, ['run', '--input', 'd21x https://example.com/v https://example.com/t', '--session-id', runSid, '--json', '--allow-local-gates'])).exitCode).toBe(0);
+    expect((await runHm2bRunner(cmdDir, ['cancel', '--session-id', runSid])).exitCode).toBe(0);
+    drvportParallelManager.updateSettings(runSid, { enabled: true, maxConcurrency: 6, timeoutSec: 3600 }, cmdDir);
+    setActiveConfig({ enableWslBridge: false, projectDir: cmdDir });
+    const cmdCtx = new Context();
+    const cmds = new Map<string, any>();
+    (cmdCtx as any).provide('workingDirectory');
+    (cmdCtx as any).set('workingDirectory', { get: () => cmdDir });
+    (cmdCtx as any).provide('commands');
+    (cmdCtx as any).set('commands', { register: (def: any) => { cmds.set(def.name, def); return () => {}; } });
+    const disposeCmds = registerDrvportCommands(cmdCtx);
+    try {
+      const followups: string[] = [];
+      const runOut = await cmds.get('hm2b-run').handler({
+        agent: { id: runSid, session: { id: runSid }, status: 'idle', followup: (m: any) => followups.push(m.content[0].text), inject: (m: any) => followups.push(m.content[0].text) },
+        rawInput: 'd21x https://example.com/v https://example.com/t',
+        signal: new AbortController().signal,
+      });
+      expect(runOut.kind).toBe('success');
+      expect(runOut.text).toContain('/hm2b-parallel off');
+      expect(followups.join('\n')).toContain('maxConcurrency=6');
+
+      const pauseCancelled = await cmds.get('hm2b-pause').handler({
+        agent: { id: runSid, session: { id: runSid }, status: 'idle' },
+        rawInput: '',
+        signal: new AbortController().signal,
+      });
+      expect(pauseCancelled.kind).toBe('success');
+      expect(pauseCancelled.text).toContain('cancelled');
+    } finally {
+      disposeCmds();
+      drvportParallelManager.releaseSession(runSid);
       setActiveConfig({});
     }
   }, 30_000);

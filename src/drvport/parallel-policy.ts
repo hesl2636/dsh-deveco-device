@@ -57,6 +57,7 @@ export const WORKER_FORBIDDEN_TOOLS: readonly string[] = Object.freeze([
   'delete_file',
   'subagent',
   'spawn_subagent',
+  'send_message',
   'task',
   'cua_run_code',
   'cua',

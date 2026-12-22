@@ -274,6 +274,10 @@ const WSL_PATH_PREAMBLE = [
 function killWslProcessGroup(distro: string, pgidFile: string): void {
   const killScript = [
     `_P=${shellQuotePosix(pgidFile)}`,
+    'for _i in 1 2 3 4 5; do',
+    '  [ -f "$_P" ] && break',
+    '  sleep 0.15',
+    'done',
     'if [ -f "$_P" ]; then',
     '  _G=$(tr -dc "0-9" < "$_P" 2>/dev/null || true)',
     '  if [ -n "$_G" ] && [ "$_G" -gt 1 ] 2>/dev/null; then',
@@ -578,15 +582,16 @@ export async function isDrvportInstalledInTarget(
     { timeoutMs: 8_000 },
   );
   if (probe.exitCode !== 0) return { installed: false };
-  try {
-    const runtime = JSON.parse(probe.stdout) as { engine?: { version?: string } };
+  const runtime = parseLastJsonObject(probe.stdout) as {
+    engine?: { version?: string };
+  } | null;
+  if (runtime) {
     return {
       installed: true,
       engine: typeof runtime?.engine?.version === 'string' ? runtime.engine.version : undefined,
     };
-  } catch {
-    return { installed: true };
   }
+  return { installed: true };
 }
 
 function sha256Buffer(buf: Buffer): string {

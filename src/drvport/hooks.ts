@@ -38,6 +38,7 @@ import {
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
 import {
+  extractCommandCdDir,
   extractCommandProjectRoot,
   extractCommandText,
   extractHm2bSubmitStep,
@@ -66,7 +67,7 @@ export const MAX_ERROR_RETRIES = 3;
 
 const HM2B_DIR = '.hm2b';
 const DEFAULT_SHIM_RETRY_DELAYS_MS = [400, 1000];
-const DEFAULT_ERROR_RETRY_DELAYS_MS = [2_000, 5_000, 12_000];
+const DEFAULT_ERROR_RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
 const NEGATIVE_INSTALL_CACHE_TTL_MS = 10_000;
 
 /** Targets previously confirmed to have `.hm2b/` installed (enables async fallback after transient UNC glitches). */
@@ -255,10 +256,17 @@ export function createIdleState(): DrvportIdleState {
 /**
  * Record observable forward progress for a session (tool executions, parallel waves,
  * file writes) so healthy multi-batch steps reset their consecutive stall counter.
+ * Does NOT wipe `errorRetries` by default so repeated read/grep + API-error loops
+ * cannot retry indefinitely overnight.
  */
-export function markSessionProgress(state: DrvportIdleState): void {
+export function markSessionProgress(
+  state: DrvportIdleState,
+  options?: { resetErrorRetries?: boolean },
+): void {
   state.progressCount += 1;
-  state.errorRetries.clear();
+  if (options?.resetErrorRetries) {
+    state.errorRetries.clear();
+  }
 }
 
 export function parseStepId(text: unknown): string | null {
@@ -405,7 +413,7 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
     );
   } else if (stepId === 'burn') {
     hints.push(
-      '[DSH 无人值守烧录提示：烧录前先续期 `--ttl`（如 1800s–3600s）的 `bench-lock`，并核查最新 `$SDK/.config`（勿信陈旧 `output/.../.config`）对照 `pinmux.c` 无冲突；`flash-gate` 通过时直接烧录，`d211-flash-auto.sh` 烧完不会自动重拉 `serialhub`（须手动重拉且重定向 `</dev/null >/dev/null 2>&1`），串口停滞先查/重拉 `serialhub`（禁反复断电 `COM5` 或重开 `AiBurn`），0 字节按 `C3→C2→C1→C0` 二分定位。]',
+      '[DSH 无人值守烧录提示：烧录前先续期 `--ttl`（如 1800s–3600s）的 `bench-lock`，并核查最新 `$SDK/.config`（勿信陈旧 `output/.../.config`）对照 `pinmux.c` 无冲突；`flash-gate` 通过时直接烧录，`d211-flash-auto.sh` 烧完不会自动重拉 `serialhub`（若等 BROM 超时先查 `upgcmd -l` 与 AiBurn 日志是否已连接；须手动重拉 `serialhub` 且重定向 `</dev/null >/dev/null 2>&1`），串口停滞先查/重拉 `serialhub`（禁反复断电 `COM5` 或重开 `AiBurn`），0 字节按 `C3→C2→C1→C0` 二分定位。]',
     );
   } else if (stepId === 'cases') {
     hints.push(
@@ -507,7 +515,9 @@ export async function handleTurnStopping(params: {
         pauseArgs,
         { timeoutMs: 12_000, signal },
       );
-      return pauseRes.exitCode === 0;
+      if (pauseRes.exitCode === 0) return true;
+      const combined = `${pauseRes.stdout}\n${pauseRes.stderr}`;
+      return /run is not running:\s*paused/i.test(combined);
     } catch {
       return false;
     } finally {
@@ -798,10 +808,20 @@ export function classifyAgentError(error: unknown): 'cancelled' | 'permanent' | 
         : String(error ?? '');
   const combined = `${name} ${code} ${message}`;
 
-  if (
+  const isAbortWord =
     name === 'AbortError' ||
-    /\b(aborted|cancelled|canceled|user[_ ]?cancel|disposed)\b/i.test(combined)
-  ) {
+    /\b(aborted|cancelled|canceled|user[_ ]?cancel|disposed)\b/i.test(combined);
+  if (isAbortWord) {
+    // Provider/HTTP timeouts and dropped connections often surface as AbortError
+    // ("Request aborted due to timeout", "stream aborted", "connection aborted").
+    // Treat those as retryable transient errors so overnight runs self-heal.
+    const isNetworkOrTimeoutAbort =
+      /\b(timeout|timed[\s_-]?out|deadline|econnaborted|socket|stream|connection|server|upstream|gateway|network|fetch)\b/i.test(
+        combined,
+      ) && !/\buser[_ ]?cancel/i.test(combined);
+    if (isNetworkOrTimeoutAbort) {
+      return 'transient';
+    }
     return 'cancelled';
   }
   if (
@@ -838,6 +858,7 @@ export async function handleAgentError(params: {
   maxRetries?: number;
   retryDelaysMs?: number[];
   signal?: AbortSignal;
+  onPermanentPause?: () => Promise<void> | void;
 }): Promise<AgentErrorRecoveryResult> {
   const {
     sessionId,
@@ -850,6 +871,7 @@ export async function handleAgentError(params: {
     maxRetries = MAX_ERROR_RETRIES,
     retryDelaysMs = DEFAULT_ERROR_RETRY_DELAYS_MS,
     signal,
+    onPermanentPause,
   } = params;
 
   const errMsg = error instanceof Error ? error.message : String(error ?? 'unknown error');
@@ -949,6 +971,11 @@ export async function handleAgentError(params: {
 
     // Permanent error or transient retries exhausted: cleanly pause run so it is never silently wedged
     state.activeRecovery?.abort();
+    try {
+      await onPermanentPause?.();
+    } catch {
+      // best-effort worker cancellation before pausing run
+    }
     const pauseNote =
       kind === 'permanent'
         ? `DSH 模型/接口不可恢复错误，已自动暂停：${shortErr}`
@@ -1267,6 +1294,7 @@ function readLastStepStartSeq(ctx: Context, agent: Agent): number | null {
 export function registerDrvportHooks(ctx: Context): () => void {
   const disposers: Array<() => void> = [];
   const idleStates = new Map<string, DrvportIdleState>();
+  const disposeControllers = new Map<string, AbortController>();
 
   const anyCtx = ctx as unknown as {
     on?: (event: string, listener: (...args: any[]) => any) => (() => void) | undefined;
@@ -1285,24 +1313,25 @@ export function registerDrvportHooks(ctx: Context): () => void {
     return state;
   };
 
-  const markProgressForSession = (sessionId: string): void => {
+  const markProgressForSession = (sessionId: string, resetErrorRetries = false): void => {
     if (!sessionId) return;
     const suffix = `::${sessionId}`;
     for (const [key, st] of idleStates.entries()) {
       if (key.endsWith(suffix)) {
-        markSessionProgress(st);
+        markSessionProgress(st, resetErrorRetries ? { resetErrorRetries: true } : undefined);
       }
     }
   };
 
-  // Track parallel wave progress (wave finish / worker writes) as forward progress for the Lead session
+  // Track parallel wave progress (wave finish / worker writes) as forward progress for the Lead session.
+  // Only `wave-finished:` resets transient error retry budgets.
   disposers.push(
     drvportParallelManager.onChange((sessionId, reason) => {
-      if (
-        sessionId &&
-        (reason.startsWith('wave-finished:') || reason.startsWith('worker-write:') || reason.startsWith('wave-started:'))
-      ) {
-        markProgressForSession(sessionId);
+      if (!sessionId) return;
+      if (reason.startsWith('wave-finished:')) {
+        markProgressForSession(sessionId, true);
+      } else if (reason.startsWith('worker-write:') || reason.startsWith('wave-started:')) {
+        markProgressForSession(sessionId, false);
       }
     }),
   );
@@ -1399,6 +1428,11 @@ export function registerDrvportHooks(ctx: Context): () => void {
       const targetKey = targetCacheKey(target);
       const state = getIdleState(targetKey, sessionId);
       const runtime = defaultRuntime({ target });
+      let disposeAc = disposeControllers.get(sessionId);
+      if (!disposeAc) {
+        disposeAc = new AbortController();
+        disposeControllers.set(sessionId, disposeAc);
+      }
 
       void handleAgentError({
         sessionId,
@@ -1410,6 +1444,10 @@ export function registerDrvportHooks(ctx: Context): () => void {
         getStatus: () => (agent as unknown as { status?: string }).status,
         state,
         runtime,
+        signal: disposeAc.signal,
+        onPermanentPause: async () => {
+          await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId);
+        },
       });
     },
   );
@@ -1508,13 +1546,29 @@ export function registerDrvportHooks(ctx: Context): () => void {
         const argDistro = typeof argObj?.distro === 'string' && argObj.distro.trim() ? argObj.distro.trim() : undefined;
         const argCwd = typeof argObj?.cwd === 'string' && argObj.cwd.trim() ? argObj.cwd.trim() : undefined;
         const cmdProjRoot = extractCommandProjectRoot(cmdText) ?? undefined;
-        const rawDirOverride = cmdProjRoot || argCwd;
+        const cmdCdDir = extractCommandCdDir(cmdText) ?? undefined;
         const submitHostDir = exec?.host?.cwd || resolveSessionDirectory(ctx, exec?.agent);
+        const baseTarget = resolveDrvportTarget(submitHostDir, {
+          ...(argDistro ? { distroOverride: argDistro } : {}),
+        });
+        const resolveOverride = (raw: string | undefined, baseDir: string): string | undefined => {
+          if (!raw) return undefined;
+          if (raw.startsWith('/') || raw.startsWith('~') || /^[a-zA-Z]:[\\/]/.test(raw)) {
+            return raw;
+          }
+          if (baseTarget.mode === 'wsl') {
+            return path.posix.resolve(baseDir, raw);
+          }
+          return path.resolve(baseDir, raw);
+        };
+        const effectiveCwd = resolveOverride(argCwd, baseTarget.linuxWorkdir) ?? baseTarget.linuxWorkdir;
+        const effectiveDir =
+          resolveOverride(cmdProjRoot, effectiveCwd) ??
+          resolveOverride(cmdCdDir, effectiveCwd) ??
+          resolveOverride(argCwd, baseTarget.linuxWorkdir);
         const submitTarget = resolveDrvportTarget(submitHostDir, {
           ...(argDistro ? { distroOverride: argDistro } : {}),
-          ...(rawDirOverride && (rawDirOverride.startsWith('/') || rawDirOverride.startsWith('~'))
-            ? { linuxWorkdirOverride: rawDirOverride }
-            : {}),
+          ...(effectiveDir ? { linuxWorkdirOverride: effectiveDir } : {}),
         });
         const fraudVerdict = await guardHm2bSubmit({
           target: submitTarget,
@@ -1583,6 +1637,8 @@ export function registerDrvportHooks(ctx: Context): () => void {
     if (!disposedId) return;
     drvportParallelManager.releaseSession(disposedId);
     resetPowerCycleGuard(disposedId);
+    disposeControllers.get(disposedId)?.abort();
+    disposeControllers.delete(disposedId);
     const suffix = `::${disposedId}`;
     for (const [key, st] of idleStates.entries()) {
       if (key.endsWith(suffix)) {
@@ -1594,6 +1650,10 @@ export function registerDrvportHooks(ctx: Context): () => void {
   if (typeof disposeAgentCleanup === 'function') disposers.push(disposeAgentCleanup);
 
   return () => {
+    for (const ac of disposeControllers.values()) {
+      ac.abort();
+    }
+    disposeControllers.clear();
     for (const st of idleStates.values()) {
       st.activeRecovery?.abort();
     }

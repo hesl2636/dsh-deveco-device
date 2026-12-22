@@ -26,6 +26,7 @@ import {
   MAX_TIMEOUT_SEC,
   RECOMMENDED_PARALLEL_STEPS,
 } from './parallel.js';
+import { parseJsonLine } from './status.js';
 import {
   installDrvportPackInTarget,
   isDrvportInstalledInTarget,
@@ -151,11 +152,19 @@ export function registerDrvportCommands(
       // Auto-open native Right Sidebar panel when configured
       if (getActiveConfig().autoOpenSidebarPanel !== false && agent?.id) {
         try {
-          options?.onOpenPanel?.(String(agent.id), 'hm2b-run');
+          void Promise.resolve(options?.onOpenPanel?.(String(agent.id), 'hm2b-run')).catch(() => {});
         } catch {
           // non-fatal
         }
       }
+
+      const parallelSettings = drvportParallelManager.getSettings(
+        agent?.id ? String(agent.id) : undefined,
+        target.hostWorkspaceDir,
+      );
+      const parallelOverrideNotice = parallelSettings.enabled
+        ? `（注意：检测到已持久化开启并发加速模式：maxConcurrency=${parallelSettings.maxConcurrency}, timeout=${formatParallelTimeout(parallelSettings.timeoutSec)}；如需恢复默认 OpenCode 单代理逐款验收模式，请执行 \`/hm2b-parallel off\`。）`
+        : '';
 
       return wakeAgent(agent, {
         displayLine: `/hm2b-run ${argsText}`,
@@ -165,6 +174,7 @@ export function registerDrvportCommands(
           '',
           `请加载角色 skill "oh-role-drvport-architect"，按 23 步驱动迁移流水线（analysis → migration → validation）执行本次调用。`,
           installNotice,
+          parallelOverrideNotice,
           '',
           ...formatTargetHint(target),
           '',
@@ -181,7 +191,7 @@ export function registerDrvportCommands(
         ]
           .filter(Boolean)
           .join('\n'),
-        receiptText: `已启动 /hm2b-run（${target.mode === 'wsl' ? `WSL:${target.distro} ${target.linuxWorkdir}` : target.linuxWorkdir}），已交由 drvport-architect 执行。`,
+        receiptText: `已启动 /hm2b-run（${target.mode === 'wsl' ? `WSL:${target.distro} ${target.linuxWorkdir}` : target.linuxWorkdir}），已交由 drvport-architect 执行。${parallelSettings.enabled ? `（当前已持久化开启并发 max=${parallelSettings.maxConcurrency}；用 \`/hm2b-parallel off\` 可切换为默认单代理）` : ''}`,
       });
     },
   });
@@ -346,21 +356,31 @@ export function registerDrvportCommands(
       }
 
       const lines: string[] = [];
+      const terminalNotRunningMatch = /run is not running:\s*(paused|completed|cancelled|canceled)/i.exec(combined);
       if (pauseRes.exitCode === 0) {
         let summary = `${prefix} 已立即暂停当前驱动迁移 run。`;
-        try {
-          const env = JSON.parse(stdout) as { run_id?: string; step?: string | null; data?: { status?: string; current_step_id?: string | null } };
+        const env = parseJsonLine(stdout) as {
+          run_id?: string;
+          step?: string | null;
+          data?: { status?: string; current_step_id?: string | null };
+        } | null;
+        if (env) {
           const statusLabel = env.data?.status ?? 'paused';
           const stepLabel = env.data?.current_step_id ?? env.step ?? undefined;
           summary = `${prefix} 已立即暂停 run${env.run_id ? ` \`${env.run_id}\`` : ''}（状态：\`${statusLabel}\`${stepLabel ? `，当前步骤：\`${stepLabel}\`` : ''}）。`;
-        } catch {
-          if (combined) summary = `${prefix} 已暂停：\n${combined}`;
+        } else if (combined) {
+          summary = `${prefix} 已暂停：\n${combined}`;
         }
         lines.push(summary);
       } else if (/no active run/i.test(combined)) {
         lines.push(`${prefix} 当前会话暂无运行中的驱动迁移 run。`);
-      } else if (/run is not running:\s*paused/i.test(combined)) {
-        lines.push(`${prefix} 当前 run 已处于 \`paused\` 状态。`);
+      } else if (terminalNotRunningMatch) {
+        const stateLabel = terminalNotRunningMatch[1].toLowerCase();
+        lines.push(
+          stateLabel === 'paused'
+            ? `${prefix} 当前 run 已处于 \`paused\` 状态。`
+            : `${prefix} 当前 run 已结束（状态：\`${stateLabel}\`），无需暂停。`,
+        );
       } else {
         lines.push(`${prefix} 执行 \`hm2b pause\` 失败（exit=${pauseRes.exitCode}）：${combined || '无输出'}`);
       }
@@ -375,7 +395,7 @@ export function registerDrvportCommands(
       const isOk =
         pauseRes.exitCode === 0 ||
         /no active run/i.test(combined) ||
-        /run is not running:\s*paused/i.test(combined);
+        Boolean(terminalNotRunningMatch);
       return {
         kind: isOk ? 'success' : 'error',
         text: lines.join('\n'),

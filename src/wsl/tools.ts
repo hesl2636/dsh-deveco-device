@@ -137,7 +137,7 @@ export function buildInlineStepContractHint(command: string, stdout: string): st
     return '[DSH 步骤契约提示 — `cases`] 本步为单板串口独占实测步骤（禁止 `oh_drvport_parallel` scoped_write，且不改源码）：执行前请确认 `bench-lock` TTL 充足并串行执行；务必区分**单边 native FAIL**（代码/注册/测试面差异，应修复重编重测）与**双边均受限/无硬件**（留痕记 `SKIP`），严禁占位 fixture；遇到持续输出不返回的 CLI（如 `cir` / `qep` / 原版 `test_i2s_loopback`）务必限时采集并执行 `reboot` 恢复 shell，切勿卡死串口。';
   }
   if (nextStepId === 'burn') {
-    return '[DSH 无人值守烧录提示 — `burn`] 烧录前请先续期或重新申请较长 `--ttl` 的 `bench-lock`（如 1800s–3600s），并核查 `output/<variant>/.config` 与最新 `$SDK/.config` 对照 `pinmux.c` 无冲突且未盲开 `SPIENC_QSPI0`；无人值守且 `flash-gate` 通过时直接烧录，切勿因等待 `burn_approval` 停摆。注意 `d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会每次重启 AiBurn 且烧完不会自动重拉 `serialhub`（镜像已加载请加 `--skip-reload`，已在 BROM 请加 `--no-serial`，烧完重拉 `serialhub` 须重定向 `</dev/null >/dev/null 2>&1`）；串口停滞先查 `serialhub`（禁反复断电 `COM5` 或反复强杀 AiBurn），0 字节按 `C3→C2→C1→C0` 二分回退定位。';
+    return '[DSH 无人值守烧录提示 — `burn`] 烧录前请先续期或重新申请较长 `--ttl` 的 `bench-lock`（如 1800s–3600s），并核查 `output/<variant>/.config` 与最新 `$SDK/.config` 对照 `pinmux.c` 无冲突且未盲开 `SPIENC_QSPI0`；无人值守且 `flash-gate` 通过时直接烧录，切勿因等待 `burn_approval` 停摆。注意 `d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会每次重启 AiBurn 且烧完不会自动重拉 `serialhub`（镜像已加载请加 `--skip-reload`，已在 BROM 请加 `--no-serial`，若等 BROM 超时先查 `upgcmd -l` 与 AiBurn 日志是否已连接再决定是否重试，勿盲目重启 AiBurn；烧完重拉 `serialhub` 须重定向 `</dev/null >/dev/null 2>&1`）；串口停滞先查 `serialhub`（禁反复断电 `COM5` 或反复强杀 AiBurn），0 字节按 `C3→C2→C1→C0` 二分回退定位。';
   }
   if (nextStepId === 'closeout') {
     return '[DSH 收尾门禁契约 — `closeout`] 若 `.drvport/native-final-state.json` 中存在任何合法 `verdict: "SKIP"` 驱动（如硬件缺失/厂商源码缺陷的 `env_limited_recorded` / `no_cli_face`）：**严禁**在 `.drvport/evidence/closeout.json` 中设置 `facts.final: true`（须省略或设 `false`，并提供非空 `facts.trim_note` 或 `trim_switch`），同时确保 `verification_plan.mode` 在 `build`/`cases`/`closeout` 间一致为 `"batch"`。仅 38 款全 PASS 零 SKIP 时才设 `facts.final: true`。';
@@ -265,7 +265,10 @@ function writeFileAtomic(targetPath, content) {
     fs.writeFileSync(targetPath, content, 'utf8');
     return;
   }
-  const tmpPath = targetPath + '.dsh-tmp-' + process.pid + '-' + Date.now();
+  const tmpPath = path.join(
+    path.dirname(targetPath),
+    '.dsh-tmp-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+  );
   try {
     fs.writeFileSync(tmpPath, content, 'utf8');
     if (existingStat && existingStat.isFile()) {
@@ -495,8 +498,10 @@ export function createWslFsTool(location: string) {
         }
         return toContent({
           title: `WSL glob "${pat}" (${lines.length} 项)`,
-          output: lines.length ? lines.join('\n') : '(无匹配文件)',
-          metadata: { action: 'oh_wsl_fs', op: 'glob', count: lines.length, paths: lines },
+          output: lines.length
+            ? (res.exitCode !== 0 && errText ? `${lines.join('\n')}\n\n[stderr (exit=${res.exitCode})]\n${errText}` : lines.join('\n'))
+            : '(无匹配文件)',
+          metadata: { action: 'oh_wsl_fs', op: 'glob', count: lines.length, paths: lines, exitCode: res.exitCode },
         });
       }
 
@@ -523,7 +528,9 @@ export function createWslFsTool(location: string) {
         }
         return toContent({
           title: `WSL grep "${pat}"`,
-          output: outText || '(无匹配结果)',
+          output: outText
+            ? (res.exitCode > 1 && errText ? `${outText}\n\n[stderr (exit=${res.exitCode})]\n${errText}` : outText)
+            : '(无匹配结果)',
           metadata: { action: 'oh_wsl_fs', op: 'grep', exitCode: res.exitCode },
         });
       }
