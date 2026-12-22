@@ -10,9 +10,12 @@ import {
   extractHm2bSubmitStep,
   guardHm2bSubmit,
   guardPowerCycleCommand,
+  parsePinmuxConflicts,
   resetPowerCycleGuard,
 } from '../src/drvport/anti-fraud.js';
-import { setActiveConfig } from '../src/config.js';
+import { getActiveConfig, setActiveConfig } from '../src/config.js';
+import { drvportParallelManager } from '../src/drvport/parallel.js';
+import { buildInlineParallelTriggerHint } from '../src/wsl/tools.js';
 import { registerDrvportHooks } from '../src/drvport/hooks.js';
 import { buildDriverMatrix } from '../src/panel/driver-matrix.js';
 import type { PipelineStepItem } from '../src/panel/types.js';
@@ -264,5 +267,145 @@ describe('anti-fraud & pinmux safety guardrails on hm2b submit', () => {
     );
     expect(afterCooldown.blocked).toBe(false);
     resetPowerCycleGuard('sess-pwr');
+  });
+
+  it('dynamically parses pinmux.c preprocessor blocks and ignores unconditional fallbacks & comments', () => {
+    const samplePinmux = `
+struct aic_pinmux aic_pinmux_config[] = {
+#ifdef AIC_USING_UART0
+    {5, PIN_PULL_DIS, 3, "PA.0"},
+    {5, PIN_PULL_UP, 3, "PA.1"},
+#endif
+#ifdef AIC_USING_UART3
+    {5, PIN_PULL_UP, 3, "PE.10"},
+#endif
+#ifdef AIC_USING_DVP
+    {3, PIN_PULL_DIS, 3, "PE.6"},
+    {3, PIN_PULL_DIS, 3, "PE.10"},
+#endif
+#ifdef AIC_USING_GMAC0
+    {6, PIN_PULL_DIS, 3, "PE.6"},
+    {6, PIN_PULL_DIS, 3, "PE.7"},
+#endif
+#if (defined(AIC_USING_CAP0) || defined(AIC_USING_CAP1))
+    {8, PIN_PULL_DIS, 3, "PE.6"},
+#endif
+#ifdef AIC_USING_GPAI0
+    // {2, PIN_PULL_DIS, 3, "PA.0"},
+    /* {2, PIN_PULL_DIS, 3, "PA.1"}, */
+    {2, PIN_PULL_DIS, 3, "PA.0"},
+#endif
+#ifndef AIC_USING_SPIENC
+    {3, PIN_PULL_UP, 3, "PB.0"},
+#else
+    {3, PIN_PULL_UP, 3, "PB.0"},
+#endif
+#ifdef AIC_USING_CAP2
+    {8, PIN_PULL_DIS, 3, "PE.8"},
+#endif
+    /* Unconditional board default fallback pins */
+    {1, PIN_PULL_DIS, 3, "PE.7"},
+    {1, PIN_PULL_DIS, 3, "PE.8"},
+};`;
+
+    // Case 1: Only UART0 + UART3 + CAP0 + CAP2 -> zero conflicts (unconditional PE.8 ignored, PB.0 else inactive)
+    const cleanCfg = [
+      'CONFIG_AIC_USING_UART0=y',
+      'CONFIG_AIC_USING_UART3=y',
+      'CONFIG_AIC_USING_CAP0=y',
+      'CONFIG_AIC_USING_CAP2=y',
+    ].join('\n');
+    expect(parsePinmuxConflicts(samplePinmux, cleanCfg)).toEqual([]);
+    expect(detectPinmuxAndKconfigConflicts(cleanCfg, '', samplePinmux, 'target/d21x/board/pinmux.c')).toEqual([]);
+
+    // Case 2: UART0 + GPAI0 + UART3 + DVP + GMAC0 + CAP0 -> catches PA.0, PE.10, PE.6 once each (no duplicate PA.0)
+    const badCfg = [
+      'CONFIG_AIC_USING_UART0=y',
+      'CONFIG_AIC_USING_GPAI0=y',
+      'CONFIG_AIC_USING_UART3=y',
+      'CONFIG_AIC_USING_DVP=y',
+      'CONFIG_AIC_USING_GMAC0=y',
+      'CONFIG_AIC_USING_CAP0=y',
+    ].join('\n');
+    const issues = detectPinmuxAndKconfigConflicts(badCfg, '', samplePinmux, 'target/d21x/board/pinmux.c');
+    expect(issues.filter((s) => s.includes('PA.0'))).toHaveLength(1);
+    expect(issues.some((s) => s.includes('PE.10') && s.includes('AIC_USING_UART3') && s.includes('AIC_USING_DVP'))).toBe(true);
+    expect(issues.some((s) => s.includes('PE.6') && s.includes('AIC_USING_DVP') && s.includes('AIC_USING_GMAC0'))).toBe(true);
+    expect(issues.some((s) => s.includes('PB.0'))).toBe(false);
+    expect(issues.some((s) => s.includes('PA.1'))).toBe(false); // commented out
+  });
+
+  it('prefers newest $SDK/.config over stale output/*native*/.config when auditing board pinmux.c', async () => {
+    const root = mkTmp('dsh-sdk-cfg-');
+    const sdk = path.join(root, 'code', 'luban-lite-d21x', 'luban', 'luban-lite');
+    const outDir = path.join(sdk, 'output', 'd21x_d211db-v3-nand_rt-thread_liteos_native');
+    const boardDir = path.join(sdk, 'target', 'd21x', 'd211db-v3-nand');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(boardDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(boardDir, 'pinmux.c'),
+      `#ifdef AIC_USING_UART3\n  {5, PIN_PULL_UP, 3, "PE.10"},\n#endif\n#ifdef AIC_USING_DVP\n  {3, PIN_PULL_DIS, 3, "PE.10"},\n#endif\n`,
+    );
+
+    const outCfg = path.join(outDir, '.config');
+    const sdkCfg = path.join(sdk, '.config');
+    const header = 'CONFIG_PRJ_CHIP="d21x"\nCONFIG_PRJ_BOARD="d211db-v3-nand"\n';
+    const oldTime = new Date('2026-12-22T07:30:00Z');
+    const newTime = new Date('2026-12-22T09:30:00Z');
+
+    // A: stale output/.config has UART3+DVP conflict, newer $SDK/.config is clean -> allow!
+    fs.writeFileSync(outCfg, `${header}CONFIG_AIC_USING_UART3=y\nCONFIG_AIC_USING_DVP=y\n`);
+    fs.utimesSync(outCfg, oldTime, oldTime);
+    fs.writeFileSync(sdkCfg, `${header}CONFIG_AIC_USING_UART3=y\n`);
+    fs.utimesSync(sdkCfg, newTime, newTime);
+    const cleanVerdict = await guardHm2bSubmit({
+      target: { mode: 'local', linuxWorkdir: root, hostWorkspaceDir: root, source: 'local' },
+      toolName: 'oh_wsl_exec',
+      toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step burn' },
+    });
+    expect(cleanVerdict.blocked).toBe(false);
+
+    // B: stale output/.config is clean, newer $SDK/.config adds DVP collision on PE.10 -> block!
+    fs.writeFileSync(outCfg, `${header}CONFIG_AIC_USING_UART3=y\n`);
+    fs.utimesSync(outCfg, oldTime, oldTime);
+    fs.writeFileSync(sdkCfg, `${header}CONFIG_AIC_USING_UART3=y\nCONFIG_AIC_USING_DVP=y\n`);
+    fs.utimesSync(sdkCfg, newTime, newTime);
+    const badVerdict = await guardHm2bSubmit({
+      target: { mode: 'local', linuxWorkdir: root, hostWorkspaceDir: root, source: 'local' },
+      toolName: 'oh_wsl_exec',
+      toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step burn' },
+    });
+    expect(badVerdict.blocked).toBe(true);
+    expect(badVerdict.code).toBe('DRVPORT_PINMUX_CONFLICT');
+    expect(badVerdict.reason).toContain('PE.10');
+    expect(badVerdict.reason).toContain('pinmux.c');
+  });
+
+  it('defaults to faithful OpenCode single-driver mode (parallel OFF) and requires post-wave verification when opted in', async () => {
+    const ws = mkTmp('dsh-default-ws-');
+    setActiveConfig({});
+    await drvportParallelManager.reset();
+    expect(getActiveConfig().enableParallelSubagents).toBe(false);
+    expect(drvportParallelManager.getSettings('sess-fresh-default', ws).enabled).toBe(false);
+    expect(
+      buildInlineParallelTriggerHint(
+        'node .hm2b/bin/hm2b.js submit --step baseline-build',
+        'run/R1 running step/driver-port\n',
+        'sess-fresh-default',
+        ws,
+      ),
+    ).toBeNull();
+
+    drvportParallelManager.updateSettings('sess-opt-in', { enabled: true, maxConcurrency: 2 }, ws);
+    const hint = buildInlineParallelTriggerHint(
+      'node .hm2b/bin/hm2b.js submit --step baseline-build',
+      'run/R1 running step/driver-port\n',
+      'sess-opt-in',
+      ws,
+    );
+    expect(hint).toContain('可选并发加速');
+    expect(hint).toContain('native-static-check.mjs');
+    expect(hint).toContain('nm -u');
+    drvportParallelManager.releaseSession('sess-opt-in');
   });
 });

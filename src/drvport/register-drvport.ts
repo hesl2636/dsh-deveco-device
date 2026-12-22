@@ -175,7 +175,7 @@ export function registerDrvportCommands(
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',
           '5. 启动成功后，由 DSH drvport 自动续推钩子接管步骤推进：每步严格按 runner 下发的任务书执行，完成后执行 `node .hm2b/bin/hm2b.js submit --step <id>`，直至 validation 阶段收尾。',
-          '6. **批内强制并发调度与 Plan A 全批次无人值守闭环（覆盖旧单代理任务书 `tasks/migrate-driver-port.md` 串行限制）**：批间严格保持 `C0 → C1 → C2 → C3` 阶梯顺序（同一波次不得跨批混派）；进入 `survey` / `osapi-scan` / `osapi-map`（`mode="readonly"`）或 `driver-port` / `consume`（`mode="scoped_write"`，`write_paths` 须带 `.drvport/evidence/fetch.json` 实际 SDK 前缀）且待处理驱动/模块数 ≥ 2、并发未关闭时，**必须优先调用工具 `oh_drvport_parallel`** 并发执行（`cases` 与 `integrate` 保持主控串行）。在 `driver-port` 步内依次完成 C0→C1→C2→C3 全部批次：单个驱动遇硬件缺失或厂商源码固有缺陷硬阻塞时立即隔离回滚该款并留痕记为后续 `SKIP`、保留推进其余正常驱动（勿调用全局 `hm2b pause`），整步全部批次收束后再统一合入共享文件并提交一次 `hm2b submit`。收尾若存在合法 `SKIP` 驱动，切勿提交 `facts.final: true`（设 `false` 或省略并提供非空 `trim_note`/`trim_switch`，对齐 `verification_plan.mode="batch"`）。',
+          '6. **默认忠实原版逐款验收流程（`tasks/migrate-driver-port.md`），并发为可选加速**：默认由主控（带完整 Shell）按 `C0 → C1 → C2 → C3` 批次逐款推进并完成 `nm -u`、`hal-seq` diff、`node .drvport/platforms/<平台>/tools/native-static-check.mjs` 与增量 `.o` 编译验证（**一款 ④ 全过再开下一款**），切勿把几十款未验证驱动直接堆进 `build`。仅当用户显式开启 `/hm2b-parallel on` 时才可调用 `oh_drvport_parallel` 批内拆片加速（`write_paths` 须带 `.drvport/evidence/fetch.json` 实际 SDK 前缀，且每波次返回后主控仍须逐款补跑上述静态与编译验证）。单驱动遇硬件缺失或厂商源码固有缺陷硬阻塞时立即隔离回滚该款并留痕记为后续 `SKIP`、保留推进其余正常驱动（勿调用全局 `hm2b pause`）。收尾若存在合法 `SKIP` 驱动，切勿提交 `facts.final: true`（设 `false` 或省略并提供非空 `trim_note`/`trim_switch`，对齐 `verification_plan.mode="batch"`）。',
         ]
           .filter(Boolean)
           .join('\n'),
@@ -710,7 +710,7 @@ export function registerDrvportCommands(
           .map(([k, m]) => `\`${k}\`(${m})`)
           .join('、');
         const lines = [
-          `drvport 步骤内并发子代理：**${state.enabled ? '已开启' : '已关闭'}**`,
+          `drvport 步骤内并发子代理：**${state.enabled ? '已开启（可选加速模式）' : '已关闭（默认忠实单代理逐款验收模式）'}**`,
           `- 并发上限：\`${state.maxConcurrency}\`（DSH 宿主上限 \`${state.hostMaxConcurrency}\`，实际生效 \`${state.effectiveMaxConcurrency}\`）`,
           `- 单分片超时：\`${formatParallelTimeout(state.timeoutSec)}\` | 局部失败策略：\`collect_all\``,
           `- DSH 子代理运行时：${state.subagentsAvailable ? `就绪（provider: \`${state.providerName}\`）` : '未检测到活跃 provider'}`,

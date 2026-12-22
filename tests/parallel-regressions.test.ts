@@ -56,7 +56,7 @@ describe('parallel review regressions', () => {
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'parallel-review-'));
-    setActiveConfig({ enableWslBridge: false, projectDir: root });
+    setActiveConfig({ enableWslBridge: false, projectDir: root, enableParallelSubagents: true });
     vi.spyOn(status, 'queryRunStatus').mockResolvedValue(active);
   });
   afterEach(async () => {

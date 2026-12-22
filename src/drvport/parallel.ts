@@ -1593,7 +1593,7 @@ export class DrvportParallelManager {
   private defaultSettings(): ParallelSessionSettings {
     const cfg = getActiveConfig();
     return {
-      enabled: cfg.enableParallelSubagents !== false,
+      enabled: cfg.enableParallelSubagents === true,
       maxConcurrency: clampConcurrency(cfg.parallelMaxConcurrency, DEFAULT_CONCURRENCY),
       timeoutSec: clampTimeoutSec(cfg.parallelTimeoutSec, DEFAULT_TIMEOUT_SEC),
     };

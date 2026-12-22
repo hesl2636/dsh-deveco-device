@@ -1451,12 +1451,12 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               h('span', null, '并发子代理监控（步骤内分片）'),
               h(
                 'span',
-                { style: styles.badge(p?.activeWorkers ? 'info' : p?.enabled !== false ? 'ok' : 'muted') },
+                { style: styles.badge(p?.activeWorkers ? 'info' : p?.enabled === true ? 'ok' : 'muted') },
                 p?.activeWorkers
                   ? `运行中 ${p.activeWorkers}/${p.effectiveMaxConcurrency}`
-                  : p?.enabled !== false
-                    ? `就绪 · 上限 ${p?.effectiveMaxConcurrency ?? 4}`
-                    : '已关闭',
+                  : p?.enabled === true
+                    ? `加速已开启 · 上限 ${p?.effectiveMaxConcurrency ?? 4}`
+                    : '默认单代理稳妥模式',
               ),
             ),
             h(
@@ -1466,15 +1466,15 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                 'button',
                 {
                   type: 'button',
-                  style: styles.btn(p?.enabled !== false ? 'primary' : 'secondary'),
+                  style: styles.btn(p?.enabled === true ? 'primary' : 'secondary'),
                   disabled: busy !== null,
                   onClick: () =>
                     void runParallelControl('parallel-toggle', {
                       kind: 'set-config',
-                      enabled: p?.enabled === false,
+                      enabled: p?.enabled !== true,
                     }),
                 },
-                p?.enabled !== false ? '已开启（点击关闭）' : '已关闭（点击开启）',
+                p?.enabled === true ? '并发已开启（点击切回稳妥模式）' : '并发已关闭（点击开启加速）',
               ),
               h(
                 'label',
@@ -1504,7 +1504,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                   'select',
                   {
                     style: { ...styles.input, width: '82px', padding: '3px 6px' },
-                    value: String(p?.timeoutSec ?? 1200),
+                    value: String(p?.timeoutSec ?? 2400),
                     disabled: busy !== null,
                     onChange: (e: any) => {
                       const sec = Number(e.target.value);
@@ -1522,7 +1522,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                       [3600, '3600s'],
                       [7200, '7200s'],
                     ];
-                    const cur = p?.timeoutSec ?? 1200;
+                    const cur = p?.timeoutSec ?? 2400;
                     if (!presets.some(([v]) => v === cur)) {
                       presets.push([cur, `${cur}s`]);
                     }
@@ -1554,7 +1554,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               ? h(
                   'div',
                   { style: styles.muted },
-                  '暂无并发波次记录。进入 survey / osapi-scan / osapi-map / driver-port / consume 等步骤时主控可调用 oh_drvport_parallel 并行加速。',
+                  '默认采用忠实 OpenCode 单代理逐款验收模式（每款独立跑 nm / hal-seq / native-static-check / 增量编译）。如需在 survey / osapi-scan / osapi-map / driver-port / consume 步骤内并行加速，请开启上方开关或执行 /hm2b-parallel on；开启后每波返回仍须主控逐款补跑静态与编译校验。',
                 )
               : h(
                   'div',

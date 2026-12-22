@@ -21,7 +21,7 @@ export interface PluginConfig {
   wslWorkdir?: string;
   /** Automatically open the native DSH Right Sidebar panel when `/hm2b-run` starts (default: true). */
   autoOpenSidebarPanel?: boolean;
-  /** Enable controllable intra-step parallel subagents for drvport heavy steps (default: true). */
+  /** Enable opt-in intra-step parallel subagents for drvport heavy steps (default: false for faithful OpenCode single-driver verification). */
   enableParallelSubagents?: boolean;
   /** Default max concurrent subagents per drvport wave (1-8, default: 4). */
   parallelMaxConcurrency?: number;
@@ -52,8 +52,8 @@ export const Config = Schema.object({
     .default(true)
     .description('Automatically reveal the native DSH Right Sidebar panel when /hm2b-run is invoked.'),
   enableParallelSubagents: Schema.boolean()
-    .default(true)
-    .description('Enable controllable intra-step parallel subagents (oh_drvport_parallel) during drvport heavy steps.'),
+    .default(false)
+    .description('Enable opt-in intra-step parallel subagents (oh_drvport_parallel). Defaults to false to preserve faithful OpenCode single-driver verification (nm -u, hal-seq, native-static-check.mjs, incremental compile).'),
   parallelMaxConcurrency: Schema.number()
     .default(4)
     .description('Default maximum concurrent subagent workers per drvport wave (1-8, clamped to DSH maxActiveSubagents).'),
@@ -70,7 +70,7 @@ let activeConfig: PluginConfig = {
   enableLegacyCommandAliases: true,
   enableWslBridge: true,
   autoOpenSidebarPanel: true,
-  enableParallelSubagents: true,
+  enableParallelSubagents: false,
   parallelMaxConcurrency: 4,
   parallelTimeoutSec: 2400,
 };
@@ -80,7 +80,7 @@ export function setActiveConfig(config?: PluginConfig): void {
     enableLegacyCommandAliases: true,
     enableWslBridge: true,
     autoOpenSidebarPanel: true,
-    enableParallelSubagents: true,
+    enableParallelSubagents: false,
     parallelMaxConcurrency: 4,
     parallelTimeoutSec: 2400,
     ...(config ?? {}),

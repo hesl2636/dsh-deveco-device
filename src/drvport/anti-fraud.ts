@@ -64,6 +64,206 @@ function isConfigEnabled(configText: string, key: string): boolean {
   return re.test(configText);
 }
 
+/**
+ * Strip C block/line comments while preserving newlines (for accurate line numbers)
+ * and leaving string/character literals untouched.
+ */
+function stripCCommentsPreserveNewlines(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < n) {
+        const c = source[i];
+        out += c;
+        i += 1;
+        if (c === '\\' && i < n) {
+          out += source[i];
+          i += 1;
+        } else if (c === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function evalPreprocessorExpr(expr: string, enabled: ReadonlySet<string>): boolean {
+  const tokens: string[] = [];
+  const re = /\s*(defined|\|\||&&|[!()]|[A-Za-z_][A-Za-z0-9_]*|[0-9]+)\s*/gy;
+  let pos = 0;
+  while (pos < expr.length) {
+    re.lastIndex = pos;
+    const m = re.exec(expr);
+    if (!m) break;
+    tokens.push(m[1]);
+    pos = re.lastIndex;
+  }
+  let idx = 0;
+  const peek = () => tokens[idx];
+  const consume = () => tokens[idx++];
+
+  const parseOr = (): boolean => {
+    let val = parseAnd();
+    while (peek() === '||') {
+      consume();
+      const rhs = parseAnd();
+      val = val || rhs;
+    }
+    return val;
+  };
+  const parseAnd = (): boolean => {
+    let val = parseUnary();
+    while (peek() === '&&') {
+      consume();
+      const rhs = parseUnary();
+      val = val && rhs;
+    }
+    return val;
+  };
+  const parseUnary = (): boolean => {
+    if (peek() === '!') {
+      consume();
+      return !parseUnary();
+    }
+    return parsePrimary();
+  };
+  const parsePrimary = (): boolean => {
+    const tok = consume();
+    if (!tok) return false;
+    if (tok === '(') {
+      const val = parseOr();
+      if (peek() === ')') consume();
+      return val;
+    }
+    if (tok === 'defined') {
+      if (peek() === '(') {
+        consume();
+        const name = consume() ?? '';
+        if (peek() === ')') consume();
+        return enabled.has(name);
+      }
+      const name = consume() ?? '';
+      return enabled.has(name);
+    }
+    if (/^[0-9]+$/.test(tok)) {
+      return Number(tok) !== 0;
+    }
+    return enabled.has(tok);
+  };
+
+  return parseOr();
+}
+
+export interface PinmuxConflict {
+  pin: string;
+  claims: Array<{ line: number; func: string; owner: string }>;
+}
+
+/**
+ * Dynamically parse a board `pinmux.c` against an active `.config` to catch EVERY
+ * multi-owner pin collision across enabled `#ifdef` / `#ifndef` / `#if` / `#elif` / `#else`
+ * blocks (e.g. `PA.0` UART0 vs GPAI0, `PE.10` UART3 vs DVP, `PE.6` GMAC0 vs CAP0).
+ *
+ * Unconditional board-default fallback entries (`owner === ''`) are ignored so boards
+ * that list default GPIO fallbacks at the end of `aic_pinmux_config[]` do not false-positive.
+ */
+export function parsePinmuxConflicts(pinmuxText: string, configText: string): PinmuxConflict[] {
+  if (!pinmuxText || !configText) return [];
+  const enabled = new Set<string>();
+  for (const rawLine of configText.split(/\r?\n/)) {
+    const m = /^CONFIG_([A-Z0-9_]+)=y\b/.exec(rawLine.trim());
+    if (m) {
+      enabled.add(m[1]);
+      enabled.add(`CONFIG_${m[1]}`);
+    }
+  }
+
+  const cleaned = stripCCommentsPreserveNewlines(pinmuxText);
+  const lines = cleaned.split(/\r?\n/);
+  const stack: Array<{ parentActive: boolean; taken: boolean; active: boolean; label: string }> = [];
+  const claimsByPin = new Map<string, Array<{ line: number; func: string; owner: string }>>();
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    let m: RegExpExecArray | null;
+    if ((m = /^#\s*ifdef\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(line))) {
+      const parentActive = stack.length === 0 ? true : stack[stack.length - 1].active;
+      const cond = enabled.has(m[1]);
+      stack.push({ parentActive, taken: parentActive && cond, active: parentActive && cond, label: m[1] });
+    } else if ((m = /^#\s*ifndef\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(line))) {
+      const parentActive = stack.length === 0 ? true : stack[stack.length - 1].active;
+      const cond = !enabled.has(m[1]);
+      stack.push({ parentActive, taken: parentActive && cond, active: parentActive && cond, label: `!${m[1]}` });
+    } else if ((m = /^#\s*if\s+(.+)$/.exec(line))) {
+      const parentActive = stack.length === 0 ? true : stack[stack.length - 1].active;
+      const cond = evalPreprocessorExpr(m[1], enabled);
+      stack.push({ parentActive, taken: parentActive && cond, active: parentActive && cond, label: m[1].trim() });
+    } else if ((m = /^#\s*elif\s+(.+)$/.exec(line)) && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const cond = top.parentActive && !top.taken && evalPreprocessorExpr(m[1], enabled);
+      top.active = cond;
+      top.taken = top.taken || cond;
+      top.label = m[1].trim();
+    } else if (/^#\s*else\b/.test(line) && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      top.active = top.parentActive && !top.taken;
+      top.taken = true;
+      top.label = `else(${top.label})`;
+    } else if (/^#\s*endif\b/.test(line) && stack.length > 0) {
+      stack.pop();
+    } else if (stack.every((f) => f.active)) {
+      const pm = /\{\s*(\d+)\s*,\s*[^,]+,\s*[^,]+,\s*"(P[A-Z]\.\d+)"/.exec(line);
+      if (pm) {
+        const func = pm[1];
+        const pin = pm[2];
+        const owner = stack.map((f) => f.label).join(' & ');
+        if (!owner) continue; // ignore unconditional fallback entries
+        const arr = claimsByPin.get(pin) ?? [];
+        if (!arr.some((c) => c.owner === owner && c.func === func)) {
+          arr.push({ line: i + 1, func, owner });
+        }
+        claimsByPin.set(pin, arr);
+      }
+    }
+  }
+
+  const conflicts: PinmuxConflict[] = [];
+  for (const [pin, claims] of claimsByPin.entries()) {
+    const distinctOwners = new Set(claims.map((c) => c.owner));
+    if (distinctOwners.size > 1) {
+      conflicts.push({ pin, claims });
+    }
+  }
+  return conflicts;
+}
+
 const POWER_OFF_FRAME_RE = /\bA0[\s:,-]*01[\s:,-]*00[\s:,-]*A1\b|\bA00100A1\b/i;
 const POWER_CYCLE_COOLDOWN_MS = 10 * 60 * 1000;
 const lastPowerOffBySession = new Map<string, number>();
@@ -126,11 +326,27 @@ export function extractHm2bSubmitStep(toolName: string, toolInput: unknown): str
 export function detectPinmuxAndKconfigConflicts(
   configText: string,
   commandText = '',
+  pinmuxText?: string | null,
+  pinmuxSource?: string | null,
 ): string[] {
   const issues: string[] = [];
   if (!configText || !configText.trim()) return issues;
 
+  const coveredPins = new Set<string>();
+  if (pinmuxText && pinmuxText.trim()) {
+    const label = pinmuxSource || 'pinmux.c';
+    for (const conflict of parsePinmuxConflicts(pinmuxText, configText)) {
+      coveredPins.add(conflict.pin);
+      const summary = conflict.claims
+        .map((c) => `${c.owner} (func=${c.func}, L${c.line})`)
+        .join(' vs ');
+      issues.push(`${conflict.pin} 存在多外设引脚复用冲突（${label}）：${summary}`);
+    }
+  }
+
   for (const rule of PINMUX_CONFLICT_RULES) {
+    const pinId = rule.pin.split(/\s+/)[0];
+    if (coveredPins.has(pinId)) continue;
     if (isConfigEnabled(configText, rule.uartKey) && isConfigEnabled(configText, rule.badKey)) {
       issues.push(`${rule.badKey}=y 与 ${rule.uartKey}=y 冲突（${rule.pin}）：${rule.detail}`);
     }
@@ -169,6 +385,8 @@ interface AntiFraudProbeData {
   finalState: { total: number; passCount: number; envLimitedCount: number; skipCount: number } | null;
   configText: string | null;
   configSource: string | null;
+  pinmuxText: string | null;
+  pinmuxSource: string | null;
 }
 
 const ANTI_FRAUD_PROBE_SCRIPT = String.raw`
@@ -197,6 +415,8 @@ const out = {
   finalState: null,
   configText: null,
   configSource: null,
+  pinmuxText: null,
+  pinmuxSource: null,
 };
 
 try {
@@ -257,6 +477,20 @@ if (step === 'closeout') {
 
 if (step === 'build' || step === 'burn') {
   const cfgCandidates = [];
+  const sdkRoots = [];
+  const seenCfg = new Set();
+  const addCfg = (p, rank) => {
+    const abs = path.resolve(p);
+    if (seenCfg.has(abs)) return;
+    seenCfg.add(abs);
+    try {
+      const st = fs.statSync(abs);
+      if (st.isFile() && st.size <= 1024 * 1024) {
+        cfgCandidates.push({ path: abs, rank, mtimeMs: st.mtimeMs });
+      }
+    } catch {}
+  };
+
   const buildRaw = readTextSafe(path.join(root, '.drvport', 'evidence', 'build.json'));
   if (buildRaw) {
     try {
@@ -264,11 +498,14 @@ if (step === 'build' || step === 'burn') {
       const facts = bj && bj.facts && typeof bj.facts === 'object' ? bj.facts : {};
       for (const k of ['config', 'defconfig']) {
         if (typeof facts[k] === 'string' && facts[k].trim()) {
-          cfgCandidates.push(path.isAbsolute(facts[k]) ? facts[k] : path.resolve(root, facts[k]));
+          const fp = path.isAbsolute(facts[k]) ? facts[k] : path.resolve(root, facts[k]);
+          addCfg(fp, k === 'config' ? 2 : 1);
         }
       }
     } catch {}
   }
+
+  const prune = new Set(['.git', 'images', 'bsp', 'packages', 'kernel', 'application', 'tools', 'doc', 'docs', 'components', 'node_modules']);
   const codeDir = path.join(root, 'code');
   if (fs.existsSync(codeDir)) {
     const stack = [{ dir: codeDir, depth: 0 }];
@@ -277,28 +514,64 @@ if (step === 'build' || step === 'burn') {
       if (depth > 4) continue;
       let entries;
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      const hasTarget = entries.some((e) => e.isDirectory() && e.name === 'target');
+      const hasDotCfg = entries.some((e) => e.isFile() && e.name === '.config');
+      if (hasTarget) sdkRoots.push(dir);
+      if (hasDotCfg && (hasTarget || entries.some((e) => e.isFile() && e.name === 'SConstruct'))) {
+        addCfg(path.join(dir, '.config'), 3);
+      }
       for (const e of entries) {
+        if (!e.isDirectory() || prune.has(e.name)) continue;
         const full = path.join(dir, e.name);
-        if (e.isDirectory() && e.name === 'output') {
+        if (e.name === 'output') {
           try {
             for (const sub of fs.readdirSync(full, { withFileTypes: true })) {
               if (sub.isDirectory() && /native/i.test(sub.name)) {
-                cfgCandidates.push(path.join(full, sub.name, '.config'));
+                addCfg(path.join(full, sub.name, '.config'), 2);
               }
             }
           } catch {}
-        } else if (e.isDirectory() && e.name !== '.git' && e.name !== 'images') {
+        } else {
           stack.push({ dir: full, depth: depth + 1 });
         }
       }
     }
   }
-  for (const cp of cfgCandidates) {
-    const raw = readTextSafe(cp, 1024 * 1024);
+
+  // Prefer the newest .config on disk (e.g. $SDK/.config written by scons --apply-def),
+  // breaking ties in favor of $SDK/.config (rank 3) > output/*native*/.config (2) > defconfig (1).
+  cfgCandidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.rank - a.rank));
+  let chosenPath = null;
+  for (const c of cfgCandidates) {
+    const raw = readTextSafe(c.path, 1024 * 1024);
     if (raw) {
       out.configText = raw;
-      out.configSource = path.relative(root, cp).replace(/\\/g, '/');
+      out.configSource = path.relative(root, c.path).replace(/\\/g, '/');
+      chosenPath = c.path;
       break;
+    }
+  }
+
+  if (out.configText && chosenPath) {
+    const chipMatch = /^CONFIG_PRJ_CHIP="([^"]+)"/m.exec(out.configText);
+    const boardMatch = /^CONFIG_PRJ_BOARD="([^"]+)"/m.exec(out.configText);
+    if (chipMatch && boardMatch) {
+      const relPinmux = path.join('target', chipMatch[1], boardMatch[1], 'pinmux.c');
+      const pmRoots = [
+        path.dirname(chosenPath),
+        path.resolve(path.dirname(chosenPath), '..', '..'),
+        ...sdkRoots,
+        root,
+      ];
+      for (const base of pmRoots) {
+        const pmPath = path.join(base, relPinmux);
+        const pmRaw = readTextSafe(pmPath, 512 * 1024);
+        if (pmRaw) {
+          out.pinmuxText = pmRaw;
+          out.pinmuxSource = path.relative(root, pmPath).replace(/\\/g, '/');
+          break;
+        }
+      }
     }
   }
 }
@@ -316,6 +589,8 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
       finalState: null,
       configText: null,
       configSource: null,
+      pinmuxText: null,
+      pinmuxSource: null,
     };
     const readSafe = (p: string, maxBytes = 512 * 1024): string | null => {
       try {
@@ -378,23 +653,106 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
       }
     }
     if (step === 'build' || step === 'burn') {
+      const cfgCandidates: Array<{ path: string; rank: number; mtimeMs: number }> = [];
+      const sdkRoots: string[] = [];
+      const seenCfg = new Set<string>();
+      const addCfg = (p: string, rank: number): void => {
+        const abs = path.resolve(p);
+        if (seenCfg.has(abs)) return;
+        seenCfg.add(abs);
+        try {
+          const st = fs.statSync(abs);
+          if (st.isFile() && st.size <= 1024 * 1024) {
+            cfgCandidates.push({ path: abs, rank, mtimeMs: st.mtimeMs });
+          }
+        } catch {
+          // ignore
+        }
+      };
+
       const buildRaw = readSafe(path.join(root, '.drvport', 'evidence', 'build.json'));
-      const cands: string[] = [];
       if (buildRaw) {
         const bj = JSON.parse(buildRaw) as Record<string, any>;
         const facts = bj?.facts && typeof bj.facts === 'object' ? bj.facts : {};
         for (const k of ['config', 'defconfig']) {
           if (typeof facts[k] === 'string' && facts[k].trim()) {
-            cands.push(path.isAbsolute(facts[k]) ? facts[k] : path.resolve(root, facts[k]));
+            const fp = path.isAbsolute(facts[k]) ? facts[k] : path.resolve(root, facts[k]);
+            addCfg(fp, k === 'config' ? 2 : 1);
           }
         }
       }
-      for (const cp of cands) {
-        const raw = readSafe(cp, 1024 * 1024);
+
+      const prune = new Set(['.git', 'images', 'bsp', 'packages', 'kernel', 'application', 'tools', 'doc', 'docs', 'components', 'node_modules']);
+      const codeDir = path.join(root, 'code');
+      if (fs.existsSync(codeDir)) {
+        const stack: Array<{ dir: string; depth: number }> = [{ dir: codeDir, depth: 0 }];
+        while (stack.length > 0) {
+          const { dir, depth } = stack.pop()!;
+          if (depth > 4) continue;
+          let entries: fs.Dirent[];
+          try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          const hasTarget = entries.some((e) => e.isDirectory() && e.name === 'target');
+          const hasDotCfg = entries.some((e) => e.isFile() && e.name === '.config');
+          if (hasTarget) sdkRoots.push(dir);
+          if (hasDotCfg && (hasTarget || entries.some((e) => e.isFile() && e.name === 'SConstruct'))) {
+            addCfg(path.join(dir, '.config'), 3);
+          }
+          for (const e of entries) {
+            if (!e.isDirectory() || prune.has(e.name)) continue;
+            const full = path.join(dir, e.name);
+            if (e.name === 'output') {
+              try {
+                for (const sub of fs.readdirSync(full, { withFileTypes: true })) {
+                  if (sub.isDirectory() && /native/i.test(sub.name)) {
+                    addCfg(path.join(full, sub.name, '.config'), 2);
+                  }
+                }
+              } catch {
+                // ignore
+              }
+            } else {
+              stack.push({ dir: full, depth: depth + 1 });
+            }
+          }
+        }
+      }
+
+      cfgCandidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.rank - a.rank));
+      let chosenPath: string | null = null;
+      for (const c of cfgCandidates) {
+        const raw = readSafe(c.path, 1024 * 1024);
         if (raw) {
           out.configText = raw;
-          out.configSource = path.relative(root, cp).replace(/\\/g, '/');
+          out.configSource = path.relative(root, c.path).replace(/\\/g, '/');
+          chosenPath = c.path;
           break;
+        }
+      }
+
+      if (out.configText && chosenPath) {
+        const chipMatch = /^CONFIG_PRJ_CHIP="([^"]+)"/m.exec(out.configText);
+        const boardMatch = /^CONFIG_PRJ_BOARD="([^"]+)"/m.exec(out.configText);
+        if (chipMatch && boardMatch) {
+          const relPinmux = path.join('target', chipMatch[1], boardMatch[1], 'pinmux.c');
+          const pmRoots = [
+            path.dirname(chosenPath),
+            path.resolve(path.dirname(chosenPath), '..', '..'),
+            ...sdkRoots,
+            root,
+          ];
+          for (const base of pmRoots) {
+            const pmPath = path.join(base, relPinmux);
+            const pmRaw = readSafe(pmPath, 512 * 1024);
+            if (pmRaw) {
+              out.pinmuxText = pmRaw;
+              out.pinmuxSource = path.relative(root, pmPath).replace(/\\/g, '/');
+              break;
+            }
+          }
         }
       }
     }
@@ -412,7 +770,12 @@ export function evaluateAntiFraudProbe(
   if (!data) return { blocked: false };
 
   if ((step === 'build' || step === 'burn') && data.configText) {
-    const conflicts = detectPinmuxAndKconfigConflicts(data.configText, commandText);
+    const conflicts = detectPinmuxAndKconfigConflicts(
+      data.configText,
+      commandText,
+      data.pinmuxText,
+      data.pinmuxSource,
+    );
     if (conflicts.length > 0) {
       return {
         blocked: true,

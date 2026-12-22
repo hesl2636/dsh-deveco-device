@@ -5,6 +5,7 @@ import { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { SubagentRuntime } from '@deepseek-ai/dsh-subagent';
 import { expect, it, vi } from 'vitest';
+import { setActiveConfig } from '../src/config.js';
 import { DrvportParallelManager } from '../src/drvport/parallel.js';
 import { installDrvportPack, runHm2bRunner } from '../src/drvport/installer.js';
 
@@ -12,6 +13,7 @@ import { installDrvportPack, runHm2bRunner } from '../src/drvport/installer.js';
 // surrounding host services and model turn are simulated. No network or board access.
 it('dispatches and retries through the installed hm2b runner and real DSH local runtime', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'drvport-runtime-'));
+  setActiveConfig({ enableParallelSubagents: true });
   const ctx = new Context();
   const manager = new DrvportParallelManager();
   const events: { type: string; data: { name: string }; seq: number }[] = [];
@@ -113,6 +115,7 @@ it('dispatches and retries through the installed hm2b runner and real DSH local 
     expect((await run('fetch')).error).toContain('活动步骤');
     expect(depths).toHaveLength(6);
   } finally {
+    setActiveConfig();
     await manager.reset();
     await scope.dispose();
     fs.rmSync(root, { recursive: true, force: true });

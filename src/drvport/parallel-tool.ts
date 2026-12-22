@@ -132,7 +132,7 @@ function formatWaveResult(res: ParallelWaveResult): string {
   } else {
     lines.push(
       '',
-      `下一步：请主控代理复核上述结果与 handoff_notes、按需合入共享构建文件（SConscript/Kconfig）；若本步（如 driver-port）仍有下一批次（C0→C1→C2→C3）请继续派发下一波，待整步全部批次收束并完成单次构建/验证后再调用 \`node .hm2b/bin/hm2b.js submit --step ${res.stepId}\`。`,
+      `下一步（**必做逐款验收**）：分片子代理无 Shell 权限。请主控代理复核上述结果与 handoff_notes、按需合入共享构建文件（SConscript/Kconfig），**立即逐款补跑 \`nm -u\`、\`hal-seq\` 差异、\`node .drvport/platforms/<platform>/tools/native-static-check.mjs\` 与增量 \`.o\` 编译验证**，确认本波全部绿灯后再派发下一批次（C0→C1→C2→C3）或调用 \`node .hm2b/bin/hm2b.js submit --step ${res.stepId}\`。`,
     );
   }
 

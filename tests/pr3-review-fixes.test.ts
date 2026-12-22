@@ -301,6 +301,7 @@ describe('PR #3 review fixes: telemetry', () => {
     };
     const mockCtx = { get: (name: string) => (name === 'subagents' ? mockSubagents : undefined) } as any;
     const controller = new AbortController();
+    setActiveConfig({ enableParallelSubagents: true });
     const wavePromise = manager.runWave({
       ctx: mockCtx,
       parentAgent: { id: sessionId } as any,
@@ -320,6 +321,7 @@ describe('PR #3 review fixes: telemetry', () => {
     await new Promise((r) => setTimeout(r, 1050));
     controller.abort();
     const res = await wavePromise;
+    setActiveConfig();
     const byShard = Object.fromEntries(res.workers.map((w) => [w.shardId, w]));
     expect(byShard.s2.durationSec).toBe(0);
     expect(byShard.s3.durationSec).toBe(0);

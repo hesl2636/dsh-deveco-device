@@ -379,12 +379,16 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
   const recMode = RECOMMENDED_PARALLEL_STEPS[stepId];
   if (parallelSettings.enabled && recMode) {
     hints.push(
-      `[DSH 并发调度指令：当前步骤 \`${stepId}\` 属于重负载多对象步骤，覆盖旧版单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的串行约束。若待处理驱动/模块数 ≥ 2，必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，当前上限 ${parallelSettings.maxConcurrency}）按 C0→C1→C2→C3 批次内拆片并发执行（禁止同波跨批混派；\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）。单驱动遇硬件/厂商源码硬阻塞时仅隔离跳过该款并留痕、勿调用全局 pause，全部批次收束后再统一合入并提交一次 submit。]`,
+      `[DSH 可选并发加速提示：当前会话已显式开启并发模式（上限 ${parallelSettings.maxConcurrency}）。在 \`${stepId}\` 批内如有多款驱动/模块可调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）拆片加速，复杂驱动仍建议主控串行；因分片无 Shell 权限，每波返回后主控**必须**逐款补跑 \`nm -u\`、\`hal-seq\`、\`native-static-check.mjs\` 与增量 \`.o\` 编译验证再开下一批。单驱动遇硬件/厂商源码硬阻塞时仅隔离跳过该款并留痕、勿调用全局 pause。]`,
     );
   }
   if (stepId === 'burn') {
     hints.push(
-      '[DSH 无人值守烧录提示：烧录前请先续期或申请较长 `--ttl`（如 1800s–3600s）的 `bench-lock`；在无人值守模式下且 `flash-gate` 已通过时可直接执行烧录，切勿因等待 `burn_approval` 停摆。]',
+      '[DSH 无人值守烧录提示：烧录前先续期 `--ttl`（如 1800s–3600s）的 `bench-lock`，并核查最新 `$SDK/.config`（勿信陈旧 `output/.../.config`）对照 `pinmux.c` 无冲突；`flash-gate` 通过时直接烧录，串口停滞先查/重拉 `serialhub`（禁反复断电 `COM5` 或重开 `AiBurn`），0 字节按 `C3→C2→C1→C0` 二分定位。]',
+    );
+  } else if (stepId === 'cases') {
+    hints.push(
+      '[DSH 用例验收提示：`cases` 为单板串口独占实测，请严格区分单边 native FAIL（需修复重编重测）与双边均受限/无硬件（留痕记 `SKIP`），严禁占位 fixture。]',
     );
   } else if (stepId === 'closeout') {
     hints.push(

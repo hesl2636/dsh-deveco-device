@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Context } from '@deepseek-ai/cordis';
+import { setActiveConfig } from '../src/config.js';
 import * as status from '../src/drvport/status.js';
 import * as plugin from '../src/index.js';
 import {
@@ -184,22 +185,28 @@ describe('Controllable intra-step parallel subagents (oh_drvport_parallel)', () 
       get: (name: string) => (name === 'subagents' ? mockSubagents : undefined),
     } as any;
     const parentAgent = { id: 'lead-session-1' } as any;
+    setActiveConfig({ enableParallelSubagents: true });
 
-    const waveRes = await manager.runWave({
-      ctx: mockCtx,
-      parentAgent,
-      target: { mode: 'local', linuxWorkdir: tmpWs, hostWorkspaceDir: tmpWs, source: 'local' },
-      plan: {
-        stepId: 'driver-port',
-        mode: 'scoped_write',
-        maxConcurrency: 2,
-        shards: [
-          { shardId: 'drv-uart', task: 'port uart', drivers: ['uart'], writePaths: ['bsp/drv/uart'] },
-          { shardId: 'drv-spi', task: 'port spi', drivers: ['spi'], writePaths: ['bsp/drv/spi'] },
-          { shardId: 'drv-bad', task: 'port bad', drivers: ['bad'], writePaths: ['bsp/drv/bad'] },
-        ],
-      },
-    });
+    let waveRes: Awaited<ReturnType<typeof manager.runWave>>;
+    try {
+      waveRes = await manager.runWave({
+        ctx: mockCtx,
+        parentAgent,
+        target: { mode: 'local', linuxWorkdir: tmpWs, hostWorkspaceDir: tmpWs, source: 'local' },
+        plan: {
+          stepId: 'driver-port',
+          mode: 'scoped_write',
+          maxConcurrency: 2,
+          shards: [
+            { shardId: 'drv-uart', task: 'port uart', drivers: ['uart'], writePaths: ['bsp/drv/uart'] },
+            { shardId: 'drv-spi', task: 'port spi', drivers: ['spi'], writePaths: ['bsp/drv/spi'] },
+            { shardId: 'drv-bad', task: 'port bad', drivers: ['bad'], writePaths: ['bsp/drv/bad'] },
+          ],
+        },
+      });
+    } finally {
+      setActiveConfig();
+    }
 
     // Bounded concurrency respected (max 2 in flight out of 3 shards)
     expect(maxInFlight).toBeLessThanOrEqual(2);

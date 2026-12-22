@@ -54,7 +54,7 @@ function mkTmp(prefix: string): string {
 }
 
 beforeEach(() => {
-  setActiveConfig({ enableWslBridge: false });
+  setActiveConfig({ enableWslBridge: false, enableParallelSubagents: true });
 });
 
 afterEach(async () => {
@@ -301,6 +301,15 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     );
     expect(burnHint).toContain('bench-lock');
     expect(burnHint).toContain('burn_approval');
+    expect(burnHint).toContain('$SDK/.config');
+    expect(burnHint).toContain('serialhub');
+
+    const casesHint = buildInlineStepContractHint(
+      'node .hm2b/bin/hm2b.js submit --step burn',
+      'run/R1 running step/cases\n',
+    );
+    expect(casesHint).toContain('单边 native FAIL');
+    expect(casesHint).toContain('双边均受限');
 
     const closeoutHint = buildInlineStepContractHint(
       'node .hm2b/bin/hm2b.js submit --step handoff',
