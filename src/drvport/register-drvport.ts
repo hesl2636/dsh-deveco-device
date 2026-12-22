@@ -408,7 +408,8 @@ export function registerDrvportCommands(
             ? `2. **会话一致性核对**：当前 DSH 会话 ID 为 \`${currentSid}\`。若 status 返回的 run \`session_id\` 与当前会话 ID 不一致，务必明确向用户告警（跨会话恢复时，DSH 自动续推钩子只追踪创建该 run 的原会话 ID；建议回到原会话恢复，或使用 \`/hm2b-run --reuse-baseline <run-id>\` 在当前会话承接基线）；如确需继续恢复该 run，仍须传入 status 返回的原 \`--session-id <run_session_id>\`。`
             : '',
           '3. 若上次暂停是等待人工操作，先核对用户已完成所记录的动作。',
-          '4. 将目标 run 的 `session_id` 作为单独参数传入 `node .hm2b/bin/hm2b.js resume --session-id <session_id>`（失败步骤重试加 `--retry`），然后按当前步骤继续执行。',
+          '4. **严禁裸续接历史子代理 & 核查磁盘真态**：恢复后如需继续并发迁移，**严禁调用 `send_message` 直接续接重启前或暂停前的 `agent-N` 旧分片**（会绕过写域护栏、触发并发 `scons` 互踩且侧边栏失联），一律重新调用 `oh_drvport_parallel(action="run", ...)` 派发（可在 task 中说明既有落盘文件避免重做）；同时请以源码树中实际存在的 `*_native.*` 文件为准，勿仅凭旧 `logs/halseq/` 无后缀文件或遗留 `driver-port.json` 跳过未落盘的批次（如 C0）。',
+          '5. 将目标 run 的 `session_id` 作为单独参数传入 `node .hm2b/bin/hm2b.js resume --session-id <session_id>`（失败步骤重试加 `--retry`），然后按当前步骤继续执行。',
           extra ? `用户附加参数/说明：${extra}` : '',
         ]
           .filter(Boolean)

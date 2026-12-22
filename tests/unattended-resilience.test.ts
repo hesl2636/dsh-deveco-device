@@ -1158,4 +1158,110 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     expect(waveNull.ok, JSON.stringify(waveNull)).toBe(true);
     expect(waveNull.workers[0].changedFiles).toEqual(['code/luban-lite-d21x/bsp/artinchip/drv/uart/drv_uart_native.c']);
   }, 30_000);
+
+  it('persists managed worker identities across manager restarts, locks revived orphan workers to read-only, and blocks Lead send_message bypass', async () => {
+    const tmpWs = mkTmp('dsh-orphan-guard-');
+    const drvDir = path.join(tmpWs, 'code', 'luban-lite-d21x', 'bsp', 'artinchip', 'drv', 'hrtimer');
+    fs.mkdirSync(drvDir, { recursive: true });
+    vi.spyOn(statusMod, 'queryRunStatus').mockResolvedValue({
+      runId: 'R-ORPHAN-1',
+      sessionId: 'lead-orphan',
+      stepId: 'driver-port',
+      runStatus: 'running',
+      stepStatus: 'active',
+      agent: 'drvport-architect',
+    });
+
+    const m1 = new DrvportParallelManager();
+    let capturedChildId = '';
+    const wave = await m1.runWave({
+      ctx: {
+        get: (k: string) =>
+          k === 'subagents'
+            ? {
+                maxActiveSubagents: 4,
+                resolveMaxDepth: () => 2,
+                getProvider: (name: string) =>
+                  name === 'spawn'
+                    ? { name: 'spawn', continuable: true, capabilities: { depthLimit: true, outputSchema: true } }
+                    : undefined,
+                startActivation: async (spec: SubagentActivationSpec) => {
+                  capturedChildId = String(spec.childId);
+                  return {
+                    childId: spec.childId!,
+                    name: 'agent-7',
+                    result: Promise.resolve({
+                      stopReason: 'completed',
+                      structured: { status: 'completed', shard_id: 'c1-hrtimer', summary: 'done' },
+                    } as unknown as SubagentResult),
+                    dispose: async () => {},
+                  };
+                },
+              }
+            : undefined,
+      } as unknown as Context,
+      parentAgent: { id: 'lead-orphan' } as unknown as Agent,
+      target: { mode: 'local', linuxWorkdir: tmpWs, hostWorkspaceDir: tmpWs, source: 'local' },
+      plan: {
+        stepId: 'driver-port',
+        mode: 'scoped_write',
+        shards: [{ shardId: 'c1-hrtimer', task: 'port', drivers: ['hrtimer'], writePaths: ['code/luban-lite-d21x/bsp/artinchip/drv/hrtimer'] }],
+      },
+    });
+    expect(wave.ok).toBe(true);
+    expect(capturedChildId).toBeTruthy();
+    expect(m1.isManagedWorker(capturedChildId)).toBe(false);
+    expect(m1.isKnownWorker(capturedChildId)).toBe(true);
+
+    // Simulate DSH Desktop restart with a brand-new manager instance
+    const m2 = new DrvportParallelManager();
+    expect(m2.isManagedWorker(capturedChildId)).toBe(false);
+    expect(m2.isKnownWorker(capturedChildId)).toBe(true);
+
+    // Revived orphan worker: blocked from cua_run_code / shell / writes, allowed read-only ops
+    const cuaVerdict = m2.guardWorkerToolCall(capturedChildId, 'cua_run_code', { code: 'scons' });
+    expect(cuaVerdict.blocked).toBe(true);
+    expect(cuaVerdict.code).toBe('PARALLEL_ORPHAN_WORKER');
+    const writeVerdict = m2.guardWorkerToolCall(capturedChildId, 'oh_wsl_fs', { op: 'write', path: 'a.c', content: 'x' });
+    expect(writeVerdict.blocked).toBe(true);
+    expect(writeVerdict.code).toBe('PARALLEL_ORPHAN_WORKER');
+    const execVerdict = m2.guardWorkerToolCall(capturedChildId, 'oh_wsl_exec', { command: 'scons' });
+    expect(execVerdict.blocked).toBe(true);
+    expect(m2.guardWorkerToolCall(capturedChildId, 'oh_wsl_fs', { op: 'read', path: 'a.c' }).blocked).toBe(false);
+
+    // Lead send_message targeting `agent-7` or exact `childId` is blocked; unrelated session untouched
+    const byName = m2.guardSendMessageBypass('lead-orphan', 'send_message', { agent: 'agent-7', message: 'resume' });
+    expect(byName.blocked).toBe(true);
+    expect(byName.code).toBe('PARALLEL_BYPASS_FORBIDDEN');
+    const byId = m2.guardSendMessageBypass('lead-orphan', 'send_message', { agent: capturedChildId, message: 'resume' });
+    expect(byId.blocked).toBe(true);
+    expect(m2.guardSendMessageBypass('other-normal-session', 'send_message', { agent: 'agent-7', message: 'hi' }).blocked).toBe(false);
+
+    // Also verify tools/pre-execute denies send_message bypass end-to-end via singleton hook
+    const hookCtx = new Context();
+    const listeners = new Map<string, any>();
+    const origOn = hookCtx.on.bind(hookCtx);
+    (hookCtx as any).on = (ev: string, fn: any) => {
+      listeners.set(ev, fn);
+      return origOn(ev as never, fn);
+    };
+    const dispose = registerDrvportHooks(hookCtx);
+    try {
+      const preTool = listeners.get('tools/pre-execute');
+      const decision = await preTool(
+        {
+          name: 'send_message',
+          arguments: { agent: 'agent-7', message: 'resume' },
+          agent: { id: 'lead-orphan' },
+          host: { cwd: tmpWs },
+          signal: new AbortController().signal,
+        },
+        async () => ({ kind: 'allow' }),
+      );
+      expect(decision.kind).toBe('deny');
+      expect(decision.info?.code).toBe('PARALLEL_BYPASS_FORBIDDEN');
+    } finally {
+      dispose();
+    }
+  });
 });

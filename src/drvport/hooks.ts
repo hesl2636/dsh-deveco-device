@@ -1157,7 +1157,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
     (payload: { agent?: Agent }) => {
       const agent = payload?.agent;
       const agentId = agent ? String(agent.id ?? '') : '';
-      if (!agent || !agentId || !drvportParallelManager.isManagedWorker(agentId)) return;
+      if (!agent || !agentId || !drvportParallelManager.isKnownWorker(agentId)) return;
       try {
         const agentCtx = (agent as unknown as { ctx?: Context }).ctx;
         const toolsSvc = readService<ToolsService>(agentCtx, 'tools');
@@ -1203,7 +1203,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
       if (!agent || typeof agent.steer !== 'function') return;
       const sessionId = String(agent.id ?? '');
       // Never auto-steer managed parallel worker children — only the Lead agent owns hm2b progression.
-      if (drvportParallelManager.isManagedWorker(sessionId)) return;
+      if (drvportParallelManager.isKnownWorker(sessionId)) return;
       const hostDir = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(hostDir);
       if (!(await isDrvportProjectAsync(target, payload.signal))) return;
@@ -1268,7 +1268,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
     ): Promise<PreToolDecision> => {
       // 1. Enforce strict write-scope & anti-contention guardrails for managed parallel subagent workers
       const workerAgentId = exec?.agent ? String(exec.agent.id ?? '') : '';
-      if (workerAgentId && drvportParallelManager.isManagedWorker(workerAgentId)) {
+      if (workerAgentId && drvportParallelManager.isKnownWorker(workerAgentId)) {
         const workerVerdict = drvportParallelManager.guardWorkerToolCall(
           workerAgentId,
           exec.name,
@@ -1288,6 +1288,28 @@ export function registerDrvportHooks(ctx: Context): () => void {
         }
         // Already validated against worker scope & protected paths; skip redundant WSL hook.mjs spawn!
         return next();
+      }
+
+      // 1b. Block Lead sessions from reviving historical parallel workers via `send_message`,
+      //     which would bypass `oh_drvport_parallel` guardrails, `scons` locking, and sidebar visibility.
+      if (workerAgentId && exec.name.trim().toLowerCase() === 'send_message') {
+        const bypassVerdict = drvportParallelManager.guardSendMessageBypass(
+          workerAgentId,
+          exec.name,
+          exec.arguments,
+        );
+        if (bypassVerdict.blocked) {
+          const reason = bypassVerdict.reason ?? 'denied send_message bypass on drvport worker';
+          return {
+            kind: 'deny',
+            reason,
+            info: {
+              name: 'DrvportParallelGuardError',
+              code: bypassVerdict.code ?? 'PARALLEL_BYPASS_FORBIDDEN',
+              reason,
+            },
+          };
+        }
       }
 
       // Fast-path before `resolveDrvportTarget`: skip synchronous WSL target resolution / cold starts
