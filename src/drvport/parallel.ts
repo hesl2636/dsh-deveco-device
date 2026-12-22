@@ -36,7 +36,7 @@ import { expandHome } from '../core/runtime-paths.js';
 import { readService, resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import { execArgvInTarget } from '../wsl/bridge.js';
 import type { DrvportExecutionTarget } from '../wsl/target.js';
-import { queryRunStatus, isActiveStatus } from './status.js';
+import { queryRunStatus, isActiveStatus, parseJsonLine } from './status.js';
 import {
   WORKER_PATH_GUARD_SCRIPT,
   WORKER_READ_TOOLS,
@@ -675,7 +675,7 @@ function buildWorkerPrompt(params: {
     '  - **严禁在驱动目录内新建未跟踪的 `SConscript` / `Kconfig` 或非 `*_native.{c,h}` 文件**（会直接触发 `untouched_proof` 门禁失败！）。',
     '- **严格区分 `handoff_notes` 与 `hard_blockers`**：',
     '  - 常规主控接续工作（例如：需要在顶层/驱动目录 `SConscript` 追加 `src += Glob(\'..._native.c\')`、调整共享 `Kconfig`/`defconfig`、`aic_native_init.c` 注册、执行 `scons` 编译与 `nm` 纯度扫描）**必须写入 `handoff_notes`**，同时保持 `status: "completed"` 和 `hard_blockers: []`！',
-    '  - **仅当**确认遇到外部不可抗力硬阻塞（如开发板无该外设硬件/原理图未引出，或厂商原始源码缺失底层 HAL 符号/存在固有缺陷）导致本驱动无法完成时，才将 `status` 设为 `"blocked"`，在 `hard_blockers` 写明精确根因（文件/行号/报错或硬件缺失依据），并设置 `blocker_type` 为 `"hardware_missing"` 或 `"vendor_code_defect"`，不要反复空转。',
+    '  - **仅当**确认遇到外部不可抗力硬阻塞（如开发板无该外设硬件/原理图未引出，或厂商原始源码缺失底层 HAL 符号/存在固有缺陷）导致本驱动无法完成时，才将 `status` 设为 `"blocked"`，在 `hard_blockers` 写明精确根因（文件/行号/报错或硬件缺失依据），并设置 `blocker_type` 为 `"hardware_missing"` 或 `"vendor_code_defect"`，不要反复空转。若同分片包含多款驱动，请先完成其余正常驱动并在 `summary`/`handoff_notes` 中明确逐款区分已完/受限项。',
     '',
     '## 分片任务说明',
     shard.task,
@@ -972,6 +972,32 @@ function resolveRelCandidate(v, keyName) {
   }
   return rel && fs.existsSync(path.join(root, rel)) ? rel : null;
 }
+function descendNestedSdkRoot(baseRel) {
+  if (!baseRel) return baseRel;
+  if (fs.existsSync(path.join(root, baseRel, 'bsp'))) return baseRel;
+  const nestedCandidates = ['luban/luban-lite', 'sdk/luban/luban-lite', 'sdk', 'vendor'];
+  for (const sub of nestedCandidates) {
+    const cand = path.posix.join(baseRel, sub);
+    if (fs.existsSync(path.join(root, cand, 'bsp'))) return cand;
+  }
+  const stack = [{ rel: baseRel, depth: 0 }];
+  while (stack.length > 0) {
+    const { rel, depth } = stack.pop();
+    if (depth >= 2) continue;
+    let entries;
+    try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === '.git' || e.name === 'output' || e.name === 'node_modules') continue;
+      const childRel = path.posix.join(rel, e.name);
+      const childAbs = path.join(root, childRel);
+      if (fs.existsSync(path.join(childAbs, 'bsp')) && (fs.existsSync(path.join(childAbs, 'target')) || fs.existsSync(path.join(childAbs, 'SConstruct')))) {
+        return childRel;
+      }
+      stack.push({ rel: childRel, depth: depth + 1 });
+    }
+  }
+  return baseRel;
+}
 const fetchCandidates = [path.join(root, '.drvport', 'evidence', 'fetch.json')];
 if (req.runId) {
   fetchCandidates.push(path.join(root, '.hm2b', 'runs', String(req.runId), 'evidence', 'fetch.json'));
@@ -986,7 +1012,7 @@ for (const fc of fetchCandidates) {
       for (const k of ['repo_dir', 'sdk_root', 'SDK_ROOT', 'vendor_root', 'compile_root', 'bsp_root', 'vendor_dir', 'sdk_dir']) {
         const rel = resolveRelCandidate(facts[k], k);
         if (rel) {
-          sdkPrefix = rel;
+          sdkPrefix = descendNestedSdkRoot(rel);
           break;
         }
       }
@@ -1003,7 +1029,7 @@ if (!sdkPrefix) {
       for (const k of ['SDK_ROOT', 'sdk_root', 'repo_dir']) {
         const rel = resolveRelCandidate(pj && pj[k], k);
         if (rel) {
-          sdkPrefix = rel;
+          sdkPrefix = descendNestedSdkRoot(rel);
           break;
         }
       }
@@ -1109,6 +1135,33 @@ function probeScopedWritePreflightLocal(
     }
     return rel && fs.existsSync(path.join(root, rel)) ? rel : undefined;
   };
+  const descendNestedSdkRoot = (baseRel: string): string => {
+    if (fs.existsSync(path.join(root, baseRel, 'bsp'))) return baseRel;
+    for (const sub of ['luban/luban-lite', 'sdk/luban/luban-lite', 'sdk', 'vendor']) {
+      const cand = path.posix.join(baseRel, sub);
+      if (fs.existsSync(path.join(root, cand, 'bsp'))) return cand;
+    }
+    const stack: Array<{ rel: string; depth: number }> = [{ rel: baseRel, depth: 0 }];
+    while (stack.length > 0) {
+      const { rel, depth } = stack.pop()!;
+      if (depth >= 2) continue;
+      let entries: fs.Dirent[];
+      try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { continue; }
+      for (const e of entries) {
+        if (!e.isDirectory() || e.name === '.git' || e.name === 'output' || e.name === 'node_modules') continue;
+        const childRel = path.posix.join(rel, e.name);
+        const childAbs = path.join(root, childRel);
+        if (
+          fs.existsSync(path.join(childAbs, 'bsp')) &&
+          (fs.existsSync(path.join(childAbs, 'target')) || fs.existsSync(path.join(childAbs, 'SConstruct')))
+        ) {
+          return childRel;
+        }
+        stack.push({ rel: childRel, depth: depth + 1 });
+      }
+    }
+    return baseRel;
+  };
   const fetchCandidates = [path.join(root, '.drvport', 'evidence', 'fetch.json')];
   if (runId) {
     fetchCandidates.push(path.join(root, '.hm2b', 'runs', String(runId), 'evidence', 'fetch.json'));
@@ -1122,7 +1175,7 @@ function probeScopedWritePreflightLocal(
       for (const k of ['repo_dir', 'sdk_root', 'SDK_ROOT', 'vendor_root', 'compile_root', 'bsp_root', 'vendor_dir', 'sdk_dir']) {
         const rel = resolveRelCandidate(facts[k], k);
         if (rel) {
-          sdkPrefix = rel;
+          sdkPrefix = descendNestedSdkRoot(rel);
           break;
         }
       }
@@ -1204,13 +1257,14 @@ async function loadScopedWritePreflightFromTarget(
     signal,
   });
   if (res.exitCode !== 0 || !res.stdout.trim()) return { driverClasses: {} };
+  const parsed = parseJsonLine(res.stdout) as {
+    driverClasses?: Record<string, unknown>;
+    hasFetchEvidence?: boolean;
+    sdkPrefix?: string | null;
+    existingPaths?: unknown[];
+  } | null;
+  if (!parsed) return { driverClasses: {} };
   try {
-    const parsed = JSON.parse(res.stdout.trim()) as {
-      driverClasses?: Record<string, unknown>;
-      hasFetchEvidence?: boolean;
-      sdkPrefix?: string | null;
-      existingPaths?: unknown[];
-    };
     const driverClasses: Record<string, string> = {};
     if (parsed.driverClasses && typeof parsed.driverClasses === 'object') {
       for (const [k, v] of Object.entries(parsed.driverClasses)) {
@@ -1553,16 +1607,16 @@ export class DrvportParallelManager {
         (w.childSessionId === target ||
           w.activation?.name?.toLowerCase() === targetLower),
     );
-    const persistedList = Object.values(this.getPersistedWorkers()).filter(
-      (w) => w.parentSessionId === sid,
-    );
+    const allPersisted = Object.values(this.getPersistedWorkers());
+    const matchedPersistedGlobalId = allPersisted.find((w) => w.childId === target);
+    const persistedList = allPersisted.filter((w) => w.parentSessionId === sid);
     const matchedPersisted = persistedList.find(
       (w) => w.childId === target || w.agentName?.toLowerCase() === targetLower,
     );
     const matchesCatalogAgent =
       (this.wavesByParent.has(sid) || persistedList.length > 0) && /^agent-\d+$/i.test(target);
 
-    if (matchedLive || matchedPersisted || matchesCatalogAgent) {
+    if (matchedLive || matchedPersistedGlobalId || matchedPersisted || matchesCatalogAgent) {
       return {
         blocked: true,
         code: 'PARALLEL_BYPASS_FORBIDDEN',
@@ -1601,19 +1655,21 @@ export class DrvportParallelManager {
 
   getSettings(sessionId?: string, workspaceDir?: string): ParallelSessionSettings {
     const key = sessionId?.trim() || '__global__';
-    const inMemory = this.sessionSettings.get(key) ?? this.sessionSettings.get('__global__');
-    if (inMemory) return { ...inMemory };
+    const inMemorySession = sessionId?.trim() ? this.sessionSettings.get(key) : undefined;
+    if (inMemorySession) return { ...inMemorySession };
 
     const persisted = loadPersistedParallelSettings();
     const sid = sessionId?.trim();
     const wsKey = normalizeWorkspaceSettingKey(workspaceDir ?? getActiveConfig().projectDir);
-    const restored =
+    const restoredScoped =
       (sid ? persisted.sessions[sid] : undefined) ??
-      (wsKey ? persisted.workspaces[wsKey] : undefined) ??
-      persisted.global;
-    if (restored) {
-      return { ...restored };
+      (wsKey ? persisted.workspaces[wsKey] : undefined);
+    if (restoredScoped) {
+      return { ...restoredScoped };
     }
+    const inMemoryGlobal = this.sessionSettings.get('__global__');
+    if (inMemoryGlobal) return { ...inMemoryGlobal };
+    if (persisted.global) return { ...persisted.global };
     return this.defaultSettings();
   }
 
@@ -2153,10 +2209,10 @@ export class DrvportParallelManager {
         timeoutMs: 10_000,
       });
       if (res.exitCode !== 0 || res.timedOut) throw new Error(res.timedOut ? '超时' : `exit=${res.exitCode}`);
-      const parsed = JSON.parse(res.stdout.trim()) as {
+      const parsed = parseJsonLine(res.stdout) as {
         findings: Array<{ file: string; line: number; alias: string; target: string }>;
         incomplete: boolean;
-      };
+      } | null;
       if (!Array.isArray(parsed?.findings) || typeof parsed.incomplete !== 'boolean') throw new Error('扫描结果无效');
       if (parsed.incomplete || paths.length > 80) warnings.push('反作弊扫描未覆盖全部文件，请主控补充核查。');
       for (const f of parsed.findings) {

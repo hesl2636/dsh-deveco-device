@@ -359,6 +359,8 @@ export function registerDrvportCommands(
         lines.push(summary);
       } else if (/no active run/i.test(combined)) {
         lines.push(`${prefix} 当前会话暂无运行中的驱动迁移 run。`);
+      } else if (/run is not running:\s*paused/i.test(combined)) {
+        lines.push(`${prefix} 当前 run 已处于 \`paused\` 状态。`);
       } else {
         lines.push(`${prefix} 执行 \`hm2b pause\` 失败（exit=${pauseRes.exitCode}）：${combined || '无输出'}`);
       }
@@ -370,7 +372,10 @@ export function registerDrvportCommands(
         lines.push('- 已立即中断当前阻塞的主控轮次（状态已落盘，后续可执行 `/hm2b-resume` 恢复）。');
       }
 
-      const isOk = pauseRes.exitCode === 0 || /no active run/i.test(combined);
+      const isOk =
+        pauseRes.exitCode === 0 ||
+        /no active run/i.test(combined) ||
+        /run is not running:\s*paused/i.test(combined);
       return {
         kind: isOk ? 'success' : 'error',
         text: lines.join('\n'),

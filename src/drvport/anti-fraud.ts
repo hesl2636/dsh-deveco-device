@@ -115,7 +115,7 @@ function stripCCommentsPreserveNewlines(source: string): string {
 
 function evalPreprocessorExpr(expr: string, enabled: ReadonlySet<string>): boolean {
   const tokens: string[] = [];
-  const re = /\s*(defined|\|\||&&|[!()]|[A-Za-z_][A-Za-z0-9_]*|[0-9]+)\s*/gy;
+  const re = /\s*(defined|\|\||&&|==|!=|[!()]|[A-Za-z_][A-Za-z0-9_]*|[0-9]+)\s*/gy;
   let pos = 0;
   while (pos < expr.length) {
     re.lastIndex = pos;
@@ -138,11 +138,20 @@ function evalPreprocessorExpr(expr: string, enabled: ReadonlySet<string>): boole
     return val;
   };
   const parseAnd = (): boolean => {
-    let val = parseUnary();
+    let val = parseEquality();
     while (peek() === '&&') {
       consume();
-      const rhs = parseUnary();
+      const rhs = parseEquality();
       val = val && rhs;
+    }
+    return val;
+  };
+  const parseEquality = (): boolean => {
+    let val = parseUnary();
+    while (peek() === '==' || peek() === '!=') {
+      const op = consume();
+      const rhs = parseUnary();
+      val = op === '==' ? val === rhs : val !== rhs;
     }
     return val;
   };
@@ -249,6 +258,11 @@ export function parsePinmuxConflicts(pinmuxText: string, configText: string): Pi
     } else if (/^#\s*endif\b/.test(line) && stack.length > 0) {
       stack.pop();
     } else if (stack.every((f) => f.active)) {
+      const defPin = /^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+"(P[A-Z]\.\d+)"/.exec(line);
+      if (defPin) {
+        macroValues.set(defPin[1], defPin[2]);
+        continue;
+      }
       const pm = /\{\s*(\d+)\s*,\s*[^,]+,\s*[^,]+,\s*(?:"(P[A-Z]\.\d+)"|([A-Za-z_][A-Za-z0-9_]*))/.exec(line);
       if (pm) {
         const func = pm[1];
@@ -276,17 +290,28 @@ export function parsePinmuxConflicts(pinmuxText: string, configText: string): Pi
   return conflicts;
 }
 
-const POWER_OFF_FRAME_RE = /\bA0[\s:,-]*01[\s:,-]*00[\s:,-]*A1\b|\bA00100A1\b/i;
+const POWER_OFF_FRAME_RE =
+  /(?:(?:\b|0x|\\x)A0[\s:,-]*(?:0x|\\x)?01[\s:,-]*(?:0x|\\x)?00[\s:,-]*(?:0x|\\x)?A1\b|\bA00100A1\b)/i;
 const POWER_CYCLE_COOLDOWN_MS = 10 * 60 * 1000;
 const lastPowerOffBySession = new Map<string, number>();
 
+const AIBURN_DIRECT_RESTART_RE =
+  /(?:restart_aiburn\.ps1|Stop-Process\b[^\n;|&]*\bAiBurn\b|taskkill\b[^\n;|&]*\bAiBurn(?:\.exe)?\b)/i;
+const AIBURN_RESTART_COOLDOWN_MS = 5 * 60 * 1000;
+const lastAiBurnRestartBySession = new Map<string, number>();
+
 export function resetPowerCycleGuard(sessionId?: string): void {
-  if (sessionId) lastPowerOffBySession.delete(sessionId);
-  else lastPowerOffBySession.clear();
+  if (sessionId) {
+    lastPowerOffBySession.delete(sessionId);
+    lastAiBurnRestartBySession.delete(sessionId);
+  } else {
+    lastPowerOffBySession.clear();
+    lastAiBurnRestartBySession.clear();
+  }
 }
 
 /**
- * Prevent agents from blindly power-cycling the board relay (e.g. COM5 `A00100A1`)
+ * Prevent agents from blindly power-cycling the board relay (e.g. COM5 `A00100A1` / `0xA0,0x01,0x00,0xA1`)
  * repeatedly without checking whether `serialhub` simply needs restarting.
  */
 export function guardPowerCycleCommand(
@@ -314,6 +339,36 @@ export function guardPowerCycleCommand(
   return { blocked: false };
 }
 
+/**
+ * Prevent agents from repeatedly killing/restarting AiBurn directly in a tight loop.
+ * Never blocks `d211-flash-auto.sh` itself (which handles its own ini reload flow).
+ */
+export function guardAiBurnRestartCommand(
+  sessionId: string | null | undefined,
+  toolName: string,
+  toolInput: unknown,
+  nowMs = Date.now(),
+): AntiFraudVerdict {
+  if (!SHELL_SUBMIT_TOOL_RE.test(toolName.trim())) return { blocked: false };
+  const cmd = extractCommandText(toolInput);
+  if (!cmd || !AIBURN_DIRECT_RESTART_RE.test(cmd)) return { blocked: false };
+  if (/\bd211-flash-auto\.sh\b/i.test(cmd)) return { blocked: false };
+  if (/\bDEVECO_ALLOW_AIBURN_RESTART=1\b/.test(cmd)) return { blocked: false };
+
+  const key = sessionId?.trim() || '__global__';
+  const prev = lastAiBurnRestartBySession.get(key);
+  if (prev !== undefined && nowMs - prev < AIBURN_RESTART_COOLDOWN_MS) {
+    const elapsedSec = Math.round((nowMs - prev) / 1000);
+    return {
+      blocked: true,
+      code: 'DRVPORT_AIBURN_RESTART_SPAM',
+      reason: `拦截重复重启 AiBurn 指令（距上次仅 ${elapsedSec}s，冷却期 300s）：请勿反复强杀/重启 AiBurn。若镜像路径已在 AiBurn 加载请直接用 \`d211-flash-auto.sh <img...> --skip-reload\`，若板子已在 BROM 加 \`--no-serial\`，烧完请重拉 \`serialhub\`；确需再次手动重启请前置 \`DEVECO_ALLOW_AIBURN_RESTART=1\`。`,
+    };
+  }
+  lastAiBurnRestartBySession.set(key, nowMs);
+  return { blocked: false };
+}
+
 export function extractCommandText(toolInput: unknown): string | null {
   if (typeof toolInput === 'string') return toolInput;
   if (!toolInput || typeof toolInput !== 'object') return null;
@@ -325,6 +380,16 @@ export function extractCommandText(toolInput: unknown): string | null {
     }
   }
   return null;
+}
+
+export function extractCommandSessionId(commandText: string): string | null {
+  const m = /--session-id(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"'`]+))/.exec(commandText);
+  return m ? (m[1] || m[2] || m[3] || '').trim() || null : null;
+}
+
+export function extractCommandProjectRoot(commandText: string): string | null {
+  const m = /--project-root(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"'`]+))/.exec(commandText);
+  return m ? (m[1] || m[2] || m[3] || '').trim() || null : null;
 }
 
 export function extractHm2bSubmitStep(toolName: string, toolInput: unknown): string | null {
@@ -391,14 +456,24 @@ export function detectIncompleteConsume(text: string): string | null {
 
 interface AntiFraudProbeData {
   runId: string | null;
+  resolvedStep: string | null;
   evidenceText: string | null;
   burnText: string | null;
   burnSilent: boolean;
-  finalState: { total: number; passCount: number; envLimitedCount: number; skipCount: number } | null;
+  finalState: {
+    total: number;
+    passCount: number;
+    boardPassCount: number;
+    envLimitedCount: number;
+    skipCount: number;
+    nonPlannedSkipCount: number;
+  } | null;
   configText: string | null;
   configSource: string | null;
   secondaryConfigText: string | null;
   secondaryConfigSource: string | null;
+  secondaryPinmuxText: string | null;
+  secondaryPinmuxSource: string | null;
   pinmuxText: string | null;
   pinmuxSource: string | null;
 }
@@ -407,7 +482,7 @@ const ANTI_FRAUD_PROBE_SCRIPT = String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
 const root = process.cwd();
-const step = process.argv[1] || '';
+let step = process.argv[1] || '';
 const sessionId = process.argv[2] || '';
 
 function readTextSafe(p, maxBytes = 512 * 1024) {
@@ -423,6 +498,7 @@ function readTextSafe(p, maxBytes = 512 * 1024) {
 
 const out = {
   runId: null,
+  resolvedStep: null,
   evidenceText: null,
   burnText: null,
   burnSilent: false,
@@ -431,6 +507,8 @@ const out = {
   configSource: null,
   secondaryConfigText: null,
   secondaryConfigSource: null,
+  secondaryPinmuxText: null,
+  secondaryPinmuxSource: null,
   pinmuxText: null,
   pinmuxSource: null,
 };
@@ -441,8 +519,21 @@ try {
   out.runId = (route && (route.active_run_id || route.latest_run_id)) || latest.active_run_id || latest.latest_run_id || null;
 } catch {}
 
-if (step && step !== '__unknown__') {
-  out.evidenceText = readTextSafe(path.join(root, '.drvport', 'evidence', step + '.json'));
+if ((!step || step === '__unknown__') && out.runId) {
+  const stateRaw = readTextSafe(path.join(root, '.hm2b', 'runs', out.runId, 'state.json'), 1024 * 1024);
+  if (stateRaw) {
+    try {
+      const sj = JSON.parse(stateRaw);
+      if (sj && typeof sj.current_step_id === 'string' && sj.current_step_id.trim()) {
+        step = sj.current_step_id.trim().toLowerCase();
+      }
+    } catch {}
+  }
+}
+out.resolvedStep = step && step !== '__unknown__' ? step : null;
+
+if (out.resolvedStep) {
+  out.evidenceText = readTextSafe(path.join(root, '.drvport', 'evidence', out.resolvedStep + '.json'), 2 * 1024 * 1024);
 }
 
 if (step === 'cases' || step === 'green-compare' || step === 'closeout') {
@@ -450,15 +541,16 @@ if (step === 'cases' || step === 'green-compare' || step === 'closeout') {
   if (out.runId) burnCandidates.push(path.join(root, '.hm2b', 'runs', out.runId, 'evidence', 'burn.json'));
   burnCandidates.push(path.join(root, '.drvport', 'evidence', 'burn.json'));
   for (const bp of burnCandidates) {
-    const raw = readTextSafe(bp);
+    const raw = readTextSafe(bp, 1024 * 1024);
     if (!raw) continue;
     out.burnText = raw;
     try {
       const bj = JSON.parse(raw);
       const facts = bj && bj.facts && typeof bj.facts === 'object' ? bj.facts : {};
-      const probeBytes = facts.shell_probe && typeof facts.shell_probe === 'object' ? facts.shell_probe.bytes : undefined;
+      const rawBytes = facts.shell_probe && typeof facts.shell_probe === 'object' ? facts.shell_probe.bytes : undefined;
+      const isZeroBytes = rawBytes !== undefined && rawBytes !== null && String(rawBytes).trim() !== '' && Number(rawBytes) === 0;
       const notes = Array.isArray(facts.notes) ? facts.notes.join(' ') : String(facts.notes || '');
-      if (probeBytes === 0 || /shell probe did not respond|burn exit 4|zero bytes/i.test(notes)) {
+      if (isZeroBytes || /shell probe did not respond|burn exit 4|zero bytes|shell\s+\d+s?\s*未应答|串口探测.*未响应/i.test(notes)) {
         out.burnSilent = true;
       }
     } catch {}
@@ -474,18 +566,27 @@ if (step === 'closeout') {
       const rows = Array.isArray(fj && fj.drivers) ? fj.drivers : Array.isArray(fj) ? fj : [];
       if (rows.length > 0) {
         let passCount = 0;
+        let boardPassCount = 0;
         let skipCount = 0;
+        let nonPlannedSkipCount = 0;
         let envLimitedCount = 0;
         for (const r of rows) {
           const v = String((r && r.verdict) || '').trim().toUpperCase();
           const b = String((r && r.status_basis) || '').trim();
-          if (v === 'PASS') passCount += 1;
+          const reason = String((r && r.reason) || '').trim();
+          const purity = String((r && r.purity) || '').trim().toUpperCase();
+          if (v === 'PASS') {
+            passCount += 1;
+            if (b === 'board_ab_pass') boardPassCount += 1;
+          }
           if (v === 'SKIP') {
             skipCount += 1;
             if (b === 'env_limited_recorded') envLimitedCount += 1;
+            const isPlanned = /^\s*批次未到/.test(reason) || (purity === 'PENDING' && !reason);
+            if (!isPlanned) nonPlannedSkipCount += 1;
           }
         }
-        out.finalState = { total: rows.length, passCount, envLimitedCount, skipCount };
+        out.finalState = { total: rows.length, passCount, boardPassCount, envLimitedCount, skipCount, nonPlannedSkipCount };
       }
     } catch {}
   }
@@ -507,7 +608,7 @@ if (step === 'build' || step === 'burn') {
     } catch {}
   };
 
-  const buildRaw = readTextSafe(path.join(root, '.drvport', 'evidence', 'build.json'));
+  const buildRaw = readTextSafe(path.join(root, '.drvport', 'evidence', 'build.json'), 2 * 1024 * 1024);
   let imageOutCfg = null;
   if (buildRaw) {
     try {
@@ -566,8 +667,27 @@ if (step === 'build' || step === 'burn') {
     }
   }
 
-  // On burn, prefer the config baked into build.json's image (rank 4) and also audit $SDK/.config as secondary;
-  // on build, prefer the newest .config on disk (e.g. $SDK/.config written by scons --apply-def).
+  const findPinmuxForConfig = (cfgText, cfgPath) => {
+    const chipMatch = /^CONFIG_PRJ_CHIP="([^"]+)"/m.exec(cfgText);
+    const boardMatch = /^CONFIG_PRJ_BOARD="([^"]+)"/m.exec(cfgText);
+    if (!chipMatch || !boardMatch) return null;
+    const relPinmux = path.join('target', chipMatch[1], boardMatch[1], 'pinmux.c');
+    const pmRoots = [
+      path.dirname(cfgPath),
+      path.resolve(path.dirname(cfgPath), '..', '..'),
+      ...sdkRoots,
+      root,
+    ];
+    for (const base of pmRoots) {
+      const pmPath = path.join(base, relPinmux);
+      const pmRaw = readTextSafe(pmPath, 512 * 1024);
+      if (pmRaw) {
+        return { text: pmRaw, source: path.relative(root, pmPath).replace(/\\/g, '/') };
+      }
+    }
+    return null;
+  };
+
   if (step === 'burn') {
     cfgCandidates.sort((a, b) => (b.rank - a.rank) || (b.mtimeMs - a.mtimeMs));
   } else {
@@ -583,6 +703,13 @@ if (step === 'build' || step === 'burn') {
       break;
     }
   }
+  if (out.configText && chosenPath) {
+    const pm = findPinmuxForConfig(out.configText, chosenPath);
+    if (pm) {
+      out.pinmuxText = pm.text;
+      out.pinmuxSource = pm.source;
+    }
+  }
   if (step === 'burn' && chosenPath && sdkCfgPaths.length > 0) {
     const secPath = sdkCfgPaths.find((p) => p !== chosenPath);
     if (secPath) {
@@ -590,28 +717,10 @@ if (step === 'build' || step === 'burn') {
       if (secRaw && secRaw !== out.configText) {
         out.secondaryConfigText = secRaw;
         out.secondaryConfigSource = path.relative(root, secPath).replace(/\\/g, '/');
-      }
-    }
-  }
-
-  if (out.configText && chosenPath) {
-    const chipMatch = /^CONFIG_PRJ_CHIP="([^"]+)"/m.exec(out.configText);
-    const boardMatch = /^CONFIG_PRJ_BOARD="([^"]+)"/m.exec(out.configText);
-    if (chipMatch && boardMatch) {
-      const relPinmux = path.join('target', chipMatch[1], boardMatch[1], 'pinmux.c');
-      const pmRoots = [
-        path.dirname(chosenPath),
-        path.resolve(path.dirname(chosenPath), '..', '..'),
-        ...sdkRoots,
-        root,
-      ];
-      for (const base of pmRoots) {
-        const pmPath = path.join(base, relPinmux);
-        const pmRaw = readTextSafe(pmPath, 512 * 1024);
-        if (pmRaw) {
-          out.pinmuxText = pmRaw;
-          out.pinmuxSource = path.relative(root, pmPath).replace(/\\/g, '/');
-          break;
+        const secPm = findPinmuxForConfig(secRaw, secPath);
+        if (secPm) {
+          out.secondaryPinmuxText = secPm.text;
+          out.secondaryPinmuxSource = secPm.source;
         }
       }
     }
@@ -621,10 +730,12 @@ if (step === 'build' || step === 'burn') {
 process.stdout.write(JSON.stringify(out));
 `;
 
-function probeLocal(root: string, step: string, sessionId: string): AntiFraudProbeData | null {
+function probeLocal(root: string, initialStep: string, sessionId: string): AntiFraudProbeData | null {
   try {
+    let step = initialStep;
     const out: AntiFraudProbeData = {
       runId: null,
+      resolvedStep: null,
       evidenceText: null,
       burnText: null,
       burnSilent: false,
@@ -633,6 +744,8 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
       configSource: null,
       secondaryConfigText: null,
       secondaryConfigSource: null,
+      secondaryPinmuxText: null,
+      secondaryPinmuxSource: null,
       pinmuxText: null,
       pinmuxSource: null,
     };
@@ -652,8 +765,18 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
       const route = sessionId && latest.runs && typeof latest.runs === 'object' ? latest.runs[sessionId] : null;
       out.runId = (route && (route.active_run_id || route.latest_run_id)) || latest.active_run_id || latest.latest_run_id || null;
     }
-    if (step && step !== '__unknown__') {
-      out.evidenceText = readSafe(path.join(root, '.drvport', 'evidence', `${step}.json`));
+    if ((!step || step === '__unknown__') && out.runId) {
+      const stateRaw = readSafe(path.join(root, '.hm2b', 'runs', out.runId, 'state.json'), 1024 * 1024);
+      if (stateRaw) {
+        const sj = JSON.parse(stateRaw) as Record<string, any>;
+        if (typeof sj?.current_step_id === 'string' && sj.current_step_id.trim()) {
+          step = sj.current_step_id.trim().toLowerCase();
+        }
+      }
+    }
+    out.resolvedStep = step && step !== '__unknown__' ? step : null;
+    if (out.resolvedStep) {
+      out.evidenceText = readSafe(path.join(root, '.drvport', 'evidence', `${out.resolvedStep}.json`), 2 * 1024 * 1024);
     }
     if (step === 'cases' || step === 'green-compare' || step === 'closeout') {
       const cands = [
@@ -661,14 +784,15 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
         path.join(root, '.drvport', 'evidence', 'burn.json'),
       ];
       for (const bp of cands) {
-        const raw = readSafe(bp);
+        const raw = readSafe(bp, 1024 * 1024);
         if (!raw) continue;
         out.burnText = raw;
         const bj = JSON.parse(raw) as Record<string, any>;
         const facts = bj?.facts && typeof bj.facts === 'object' ? bj.facts : {};
-        const probeBytes = facts.shell_probe?.bytes;
+        const rawBytes = facts.shell_probe?.bytes;
+        const isZeroBytes = rawBytes !== undefined && rawBytes !== null && String(rawBytes).trim() !== '' && Number(rawBytes) === 0;
         const notes = Array.isArray(facts.notes) ? facts.notes.join(' ') : String(facts.notes || '');
-        if (probeBytes === 0 || /shell probe did not respond|burn exit 4|zero bytes/i.test(notes)) {
+        if (isZeroBytes || /shell probe did not respond|burn exit 4|zero bytes|shell\s+\d+s?\s*未应答|串口探测.*未响应/i.test(notes)) {
           out.burnSilent = true;
         }
         break;
@@ -681,18 +805,27 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
         const rows = Array.isArray(fj?.drivers) ? fj.drivers : Array.isArray(fj) ? fj : [];
         if (rows.length > 0) {
           let passCount = 0;
+          let boardPassCount = 0;
           let skipCount = 0;
+          let nonPlannedSkipCount = 0;
           let envLimitedCount = 0;
           for (const r of rows) {
             const v = String(r?.verdict ?? '').trim().toUpperCase();
             const b = String(r?.status_basis ?? '').trim();
-            if (v === 'PASS') passCount += 1;
+            const reason = String(r?.reason ?? '').trim();
+            const purity = String(r?.purity ?? '').trim().toUpperCase();
+            if (v === 'PASS') {
+              passCount += 1;
+              if (b === 'board_ab_pass') boardPassCount += 1;
+            }
             if (v === 'SKIP') {
               skipCount += 1;
               if (b === 'env_limited_recorded') envLimitedCount += 1;
+              const isPlanned = /^\s*批次未到/.test(reason) || (purity === 'PENDING' && !reason);
+              if (!isPlanned) nonPlannedSkipCount += 1;
             }
           }
-          out.finalState = { total: rows.length, passCount, envLimitedCount, skipCount };
+          out.finalState = { total: rows.length, passCount, boardPassCount, envLimitedCount, skipCount, nonPlannedSkipCount };
         }
       }
     }
@@ -714,7 +847,7 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
         }
       };
 
-      const buildRaw = readSafe(path.join(root, '.drvport', 'evidence', 'build.json'));
+      const buildRaw = readSafe(path.join(root, '.drvport', 'evidence', 'build.json'), 2 * 1024 * 1024);
       if (buildRaw) {
         const bj = JSON.parse(buildRaw) as Record<string, any>;
         const facts = bj?.facts && typeof bj.facts === 'object' ? bj.facts : {};
@@ -775,6 +908,27 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
         }
       }
 
+      const findPinmuxForConfig = (cfgText: string, cfgPath: string): { text: string; source: string } | null => {
+        const chipMatch = /^CONFIG_PRJ_CHIP="([^"]+)"/m.exec(cfgText);
+        const boardMatch = /^CONFIG_PRJ_BOARD="([^"]+)"/m.exec(cfgText);
+        if (!chipMatch || !boardMatch) return null;
+        const relPinmux = path.join('target', chipMatch[1], boardMatch[1], 'pinmux.c');
+        const pmRoots = [
+          path.dirname(cfgPath),
+          path.resolve(path.dirname(cfgPath), '..', '..'),
+          ...sdkRoots,
+          root,
+        ];
+        for (const base of pmRoots) {
+          const pmPath = path.join(base, relPinmux);
+          const pmRaw = readSafe(pmPath, 512 * 1024);
+          if (pmRaw) {
+            return { text: pmRaw, source: path.relative(root, pmPath).replace(/\\/g, '/') };
+          }
+        }
+        return null;
+      };
+
       if (step === 'burn') {
         cfgCandidates.sort((a, b) => (b.rank - a.rank) || (b.mtimeMs - a.mtimeMs));
       } else {
@@ -790,6 +944,13 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
           break;
         }
       }
+      if (out.configText && chosenPath) {
+        const pm = findPinmuxForConfig(out.configText, chosenPath);
+        if (pm) {
+          out.pinmuxText = pm.text;
+          out.pinmuxSource = pm.source;
+        }
+      }
       if (step === 'burn' && chosenPath && sdkCfgPaths.length > 0) {
         const secPath = sdkCfgPaths.find((p) => p !== chosenPath);
         if (secPath) {
@@ -797,28 +958,10 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
           if (secRaw && secRaw !== out.configText) {
             out.secondaryConfigText = secRaw;
             out.secondaryConfigSource = path.relative(root, secPath).replace(/\\/g, '/');
-          }
-        }
-      }
-
-      if (out.configText && chosenPath) {
-        const chipMatch = /^CONFIG_PRJ_CHIP="([^"]+)"/m.exec(out.configText);
-        const boardMatch = /^CONFIG_PRJ_BOARD="([^"]+)"/m.exec(out.configText);
-        if (chipMatch && boardMatch) {
-          const relPinmux = path.join('target', chipMatch[1], boardMatch[1], 'pinmux.c');
-          const pmRoots = [
-            path.dirname(chosenPath),
-            path.resolve(path.dirname(chosenPath), '..', '..'),
-            ...sdkRoots,
-            root,
-          ];
-          for (const base of pmRoots) {
-            const pmPath = path.join(base, relPinmux);
-            const pmRaw = readSafe(pmPath, 512 * 1024);
-            if (pmRaw) {
-              out.pinmuxText = pmRaw;
-              out.pinmuxSource = path.relative(root, pmPath).replace(/\\/g, '/');
-              break;
+            const secPm = findPinmuxForConfig(secRaw, secPath);
+            if (secPm) {
+              out.secondaryPinmuxText = secPm.text;
+              out.secondaryPinmuxSource = secPm.source;
             }
           }
         }
@@ -831,11 +974,14 @@ function probeLocal(root: string, step: string, sessionId: string): AntiFraudPro
 }
 
 export function evaluateAntiFraudProbe(
-  step: string,
+  requestedStep: string,
   data: AntiFraudProbeData | null,
   commandText = '',
 ): AntiFraudVerdict {
   if (!data) return { blocked: false };
+  const step = requestedStep === '__unknown__' ? (data.resolvedStep ?? requestedStep) : requestedStep;
+  const guardedSteps = new Set(['build', 'burn', 'integrate', 'consume', 'cases', 'green-compare', 'closeout']);
+  if (!guardedSteps.has(step)) return { blocked: false };
 
   if ((step === 'build' || step === 'burn') && data.configText) {
     const conflicts = detectPinmuxAndKconfigConflicts(
@@ -855,8 +1001,8 @@ export function evaluateAntiFraudProbe(
       const secConflicts = detectPinmuxAndKconfigConflicts(
         data.secondaryConfigText,
         commandText,
-        data.pinmuxText,
-        data.pinmuxSource,
+        data.secondaryPinmuxText ?? data.pinmuxText,
+        data.secondaryPinmuxSource ?? data.pinmuxSource,
       );
       if (secConflicts.length > 0) {
         return {
@@ -899,12 +1045,16 @@ export function evaluateAntiFraudProbe(
   }
 
   if (step === 'closeout' && data.finalState) {
-    const { total, passCount, envLimitedCount, skipCount } = data.finalState;
-    if (total >= 10 && passCount === 0 && skipCount >= Math.ceil(total * 0.5)) {
+    const { total, passCount, boardPassCount, envLimitedCount, nonPlannedSkipCount } = data.finalState;
+    const isMassSkip =
+      total >= 10 &&
+      nonPlannedSkipCount >= Math.ceil(total * 0.5) &&
+      (passCount === 0 || (nonPlannedSkipCount >= Math.ceil(total * 0.8) && boardPassCount === 0));
+    if (isMassSkip) {
       return {
         blocked: true,
         code: 'DRVPORT_MASS_SKIP_BLOCKED',
-        reason: `拦截 \`hm2b submit --step closeout\`：终态表存在 ${skipCount}/${total} 款 SKIP（其中 env_limited_recorded=${envLimitedCount}）且 0 款 PASS，属于全局失败被批量跳过掩盖，严禁伪装为 23/23 completed！请排查启动/构建根因，或执行 \`hm2b pause --wait-for-user --reason-code code_failure\` 如实挂起。`,
+        reason: `拦截 \`hm2b submit --step closeout\`：终态表存在 ${nonPlannedSkipCount}/${total} 款非计划态 SKIP（其中 env_limited_recorded=${envLimitedCount}，总 PASS=${passCount}，上板 PASS=${boardPassCount}），属于全局失败被批量跳过掩盖，严禁伪装为 23/23 completed！请排查启动/构建根因，或执行 \`hm2b pause --wait-for-user --reason-code code_failure\` 如实挂起。`,
       };
     }
   }
@@ -941,11 +1091,11 @@ export async function guardHm2bSubmit(params: {
   const step = extractHm2bSubmitStep(params.toolName, params.toolInput);
   if (!step) return { blocked: false };
 
-  const guardedSteps = new Set(['build', 'burn', 'integrate', 'consume', 'cases', 'green-compare', 'closeout']);
+  const guardedSteps = new Set(['build', 'burn', 'integrate', 'consume', 'cases', 'green-compare', 'closeout', '__unknown__']);
   if (!guardedSteps.has(step)) return { blocked: false };
 
   const commandText = extractCommandText(params.toolInput) ?? '';
-  const sid = params.sessionId?.trim() || '';
+  const sid = extractCommandSessionId(commandText) || params.sessionId?.trim() || '';
 
   let probe: AntiFraudProbeData | null = null;
   let probeStatus = 'ok';
@@ -972,7 +1122,7 @@ export async function guardHm2bSubmit(params: {
   if (verdict.blocked || probeStatus !== 'ok') {
     appendAntiFraudTrace(params.target, {
       session_id: sid || null,
-      step_id: step,
+      step_id: probe?.resolvedStep ?? step,
       delivered: verdict.blocked,
       reason: verdict.blocked ? verdict.code : probeStatus,
     });

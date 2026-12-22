@@ -733,11 +733,7 @@ export async function collectDashboardSnapshot(
       driverProbe?: DriverProbePayload;
     }
     let probe: ProbeData | null = null;
-    try {
-      probe = JSON.parse(probeRes.stdout.trim()) as ProbeData;
-    } catch {
-      // non-fatal
-    }
+    probe = parseJsonLine(probeRes.stdout) as ProbeData | null;
 
     if (probe) {
       if (probe.driverProbe) driverProbe = probe.driverProbe;

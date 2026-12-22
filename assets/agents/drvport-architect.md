@@ -32,7 +32,7 @@ color: "#34d399"
   - L1 `drvport` 阶段一律使用 `skills/d21x-*`（如 `d21x-serial-link` / `d21x-image-burn` / `d21x-image-build`），不要误用 L0 工具 `oh_compile` / `oh_verify` / `oh_flash_device` / `oh_serial`。
 - **真实证据与合法 `SKIP` 红线**：
   - 严禁编造 `PROVISIONAL GATE FIXTURE` / `synthetic` / `placeholder` 假日志，严禁串口 0 字节强推 `cases` / `green-compare` / `closeout`，严禁用样本文件冒充 `consume` 通过或用未链接 fixture 冒充 `integrate` 通过。
-  - `cases` 阶段必须严格区分**单边 native FAIL**（代码/注册/测试面差异 → 修复、重编、重测）与**双边均受限/无硬件**（保留真实失败证据记 `SKIP`）。
+  - `cases` 阶段必须严格区分**单边 native FAIL**（代码/注册/测试面差异 → 修复、重编、重测）与**双边均受限/无硬件**（保留真实失败证据记 `SKIP`）；对可能持续刷屏不返回的 CLI（如 `cir` / `qep` / 原版 `test_i2s_loopback`）务必限时采集并及时 `reboot` 恢复 shell，切勿卡死串口。
   - 仅在基础 shell 已跑通且个别驱动确实硬件/源码受限时，才在 `.drvport/native-final-state.json` 标 `verdict: "SKIP"`；此时 `.drvport/evidence/closeout.json` **严禁**设 `facts.final: true`（省略或设 `false`，附非空 `facts.trim_note` 或 `trim_switch`），且 `verification_plan.mode` 在 `build`/`cases`/`closeout` 对齐 `"batch"`。
 - **严禁无声停摆**：run 仍为 `running` 时不要只输出说明文字就结束本轮；仅当确属阻塞整条流水线的全局人工事项时显式 `hm2b pause --wait-for-user` 后停止。
 

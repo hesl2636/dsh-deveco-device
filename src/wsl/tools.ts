@@ -121,14 +121,23 @@ export function buildInlineParallelTriggerHint(
 export function buildInlineStepContractHint(command: string, stdout: string): string | null {
   const nextStepId = extractNextHm2bStepId(command, stdout);
   if (!nextStepId) return null;
+  if (nextStepId === 'driver-port') {
+    return '[DSH 步骤契约提示 — `driver-port`] 默认按 `C0 → C1 → C2 → C3` 单代理逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；个别驱动确属硬件/厂商源码缺陷硬阻塞时隔离回滚该款并留痕记后续 `SKIP`，勿调用全局 `hm2b pause`。';
+  }
+  if (nextStepId === 'build') {
+    return '[DSH 步骤契约提示 — `build`] 编译前务必核查**最新 `$SDK/.config`** 对照板级 `pinmux.c` 无引脚复用冲突（如 `GPAI0/PSADC0` 覆盖 `PA.0 UART0_TX`、`DVP/GMAC0/UART3/CAP0` 碰撞 `PE.0–PE.10`），并确认未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。';
+  }
   if (nextStepId === 'integrate') {
-    return '[DSH 步骤契约提示 — `integrate`] 本步为串行独占步骤（禁止 `oh_drvport_parallel` scoped_write）：`integrate` 涉及紧密耦合的共享文件与 pm/i2s/display 最小任务集校验，请由主控串行完成并校验。';
+    return '[DSH 步骤契约提示 — `integrate`] 本步为串行独占步骤（禁止 `oh_drvport_parallel` scoped_write）：`integrate` 涉及紧密耦合的共享文件与 pm/i2s/display 最小任务集校验，请由主控串行完成，确保 H-06 `aic_native_dev.c` / `aic_native_init.c` 真实编入镜像并用 `nm` 核验强符号。';
+  }
+  if (nextStepId === 'consume') {
+    return '[DSH 步骤契约提示 — `consume`] 必须完成全部上层消费面迁移并清零 `consumerForbid` 禁用符号；严禁只拿干净样本文件冒充完整消费面通过。';
   }
   if (nextStepId === 'cases') {
-    return '[DSH 步骤契约提示 — `cases`] 本步为单板串口独占实测步骤（禁止 `oh_drvport_parallel` scoped_write，且不改源码）：执行前请确认 `bench-lock` TTL 充足并串行执行；务必区分**单边 native FAIL**（代码/注册/测试面差异，应修复重编重测）与**双边均受限/无硬件**（留痕记 `SKIP`），严禁占位 fixture。';
+    return '[DSH 步骤契约提示 — `cases`] 本步为单板串口独占实测步骤（禁止 `oh_drvport_parallel` scoped_write，且不改源码）：执行前请确认 `bench-lock` TTL 充足并串行执行；务必区分**单边 native FAIL**（代码/注册/测试面差异，应修复重编重测）与**双边均受限/无硬件**（留痕记 `SKIP`），严禁占位 fixture；遇到持续输出不返回的 CLI（如 `cir` / `qep` / 原版 `test_i2s_loopback`）务必限时采集并执行 `reboot` 恢复 shell，切勿卡死串口。';
   }
   if (nextStepId === 'burn') {
-    return '[DSH 无人值守烧录提示 — `burn`] 烧录前请先续期或重新申请较长 `--ttl` 的 `bench-lock`（如 1800s–3600s），并核查 `output/<variant>/.config` 与最新 `$SDK/.config` 对照 `pinmux.c` 无冲突且未盲开 `SPIENC_QSPI0`；无人值守且 `flash-gate` 通过时直接烧录，切勿因等待 `burn_approval` 停摆。注意 `d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会每次重启 AiBurn 且烧完不会自动重拉 `serialhub`（镜像已加载请加 `--skip-reload`，已在 BROM 请加 `--no-serial`，烧完重拉 `serialhub` 须重定向 `</dev/null >/dev/null 2>&1`）；串口停滞先查 `serialhub`（禁反复断电 `COM5`），0 字节按 `C3→C2→C1→C0` 二分回退定位。';
+    return '[DSH 无人值守烧录提示 — `burn`] 烧录前请先续期或重新申请较长 `--ttl` 的 `bench-lock`（如 1800s–3600s），并核查 `output/<variant>/.config` 与最新 `$SDK/.config` 对照 `pinmux.c` 无冲突且未盲开 `SPIENC_QSPI0`；无人值守且 `flash-gate` 通过时直接烧录，切勿因等待 `burn_approval` 停摆。注意 `d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会每次重启 AiBurn 且烧完不会自动重拉 `serialhub`（镜像已加载请加 `--skip-reload`，已在 BROM 请加 `--no-serial`，烧完重拉 `serialhub` 须重定向 `</dev/null >/dev/null 2>&1`）；串口停滞先查 `serialhub`（禁反复断电 `COM5` 或反复强杀 AiBurn），0 字节按 `C3→C2→C1→C0` 二分回退定位。';
   }
   if (nextStepId === 'closeout') {
     return '[DSH 收尾门禁契约 — `closeout`] 若 `.drvport/native-final-state.json` 中存在任何合法 `verdict: "SKIP"` 驱动（如硬件缺失/厂商源码缺陷的 `env_limited_recorded` / `no_cli_face`）：**严禁**在 `.drvport/evidence/closeout.json` 中设置 `facts.final: true`（须省略或设 `false`，并提供非空 `facts.trim_note` 或 `trim_switch`），同时确保 `verification_plan.mode` 在 `build`/`cases`/`closeout` 间一致为 `"batch"`。仅 38 款全 PASS 零 SKIP 时才设 `facts.final: true`。';
@@ -249,6 +258,26 @@ function fail(msg) {
   process.exit(0);
 }
 
+function writeFileAtomic(targetPath, content) {
+  let existingStat = null;
+  try { existingStat = fs.lstatSync(targetPath); } catch {}
+  if (existingStat && existingStat.isSymbolicLink()) {
+    fs.writeFileSync(targetPath, content, 'utf8');
+    return;
+  }
+  const tmpPath = targetPath + '.dsh-tmp-' + process.pid + '-' + Date.now();
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    if (existingStat && existingStat.isFile()) {
+      try { fs.chmodSync(tmpPath, existingStat.mode & 0o777); } catch {}
+    }
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
 try {
   if (req.scopedWrite) checkRelativeFile(rawPath);
   if (req.op === 'read') {
@@ -330,7 +359,7 @@ try {
     }
   } else if (req.op === 'write') {
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    fs.writeFileSync(fullPath, String(req.content ?? ''), 'utf8');
+    writeFileAtomic(fullPath, String(req.content ?? ''));
     process.stdout.write(JSON.stringify({ ok: true, path: fullPath, bytes: Buffer.byteLength(String(req.content ?? ''), 'utf8') }));
   } else if (req.op === 'edit') {
     if (!fs.existsSync(fullPath)) fail('File not found: ' + fullPath);
@@ -349,7 +378,7 @@ try {
     }
     if (count > 1 && !req.replaceAll) fail('old_string matched ' + count + ' times; set replace_all=true or provide more context');
     const next = req.replaceAll ? prev.split(oldStr).join(newStr) : prev.replace(oldStr, () => newStr);
-    fs.writeFileSync(fullPath, next, 'utf8');
+    writeFileAtomic(fullPath, next);
     process.stdout.write(JSON.stringify({ ok: true, path: fullPath, replacements: req.replaceAll ? count : 1 }));
   } else if (req.op === 'list') {
     if (!fs.existsSync(fullPath)) fail('Directory not found: ' + fullPath);
@@ -453,9 +482,17 @@ export function createWslFsTool(location: string) {
       if (args.op === 'glob') {
         const pat = args.pattern?.trim() || '*';
         const base = filePath === '.' ? '.' : filePath;
-        const cmd = `find ${shellQuotePosix(base)} -maxdepth 6 \\( -name .git -o -name output -o -name images -o -name node_modules \\) -prune -o -name ${shellQuotePosix(pat)} -print 2>/dev/null | head -n 200`;
+        const cmd = `find ${shellQuotePosix(base)} -maxdepth 6 \\( -name .git -o -name output -o -name images -o -name node_modules \\) -prune -o -name ${shellQuotePosix(pat)} -print | head -n 200; _rc=\${PIPESTATUS[0]}; [ "$_rc" = 141 ] && _rc=0; exit "$_rc"`;
         const res = await execBashInTarget(target, cmd, { ensureDir: true, timeoutMs: 30_000, signal: context?.signal });
         const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
+        const errText = res.stderr.trim();
+        if (lines.length === 0 && res.exitCode !== 0 && errText) {
+          return toContent({
+            title: `WSL glob "${pat}" 失败`,
+            output: errText,
+            metadata: { action: 'oh_wsl_fs', op: 'glob', ok: false, exitCode: res.exitCode, error: errText },
+          });
+        }
         return toContent({
           title: `WSL glob "${pat}" (${lines.length} 项)`,
           output: lines.length ? lines.join('\n') : '(无匹配文件)',
@@ -473,11 +510,20 @@ export function createWslFsTool(location: string) {
           });
         }
         const base = filePath === '.' ? '.' : filePath;
-        const cmd = `if command -v rg >/dev/null 2>&1; then rg -n --no-heading --max-count 200 --glob '!.git' --glob '!output' --glob '!images' --glob '!node_modules' -- ${shellQuotePosix(pat)} ${shellQuotePosix(base)}; else grep -rnE --exclude-dir=.git --exclude-dir=output --exclude-dir=images --exclude-dir=node_modules -- ${shellQuotePosix(pat)} ${shellQuotePosix(base)} | head -n 200; fi`;
+        const cmd = `if command -v rg >/dev/null 2>&1; then rg -n --no-heading --max-count 200 --glob '!.git' --glob '!output' --glob '!images' --glob '!node_modules' -- ${shellQuotePosix(pat)} ${shellQuotePosix(base)} | head -n 300; _rc=\${PIPESTATUS[0]}; [ "$_rc" = 141 ] && _rc=0; exit "$_rc"; else grep -rnE --exclude-dir=.git --exclude-dir=output --exclude-dir=images --exclude-dir=node_modules -- ${shellQuotePosix(pat)} ${shellQuotePosix(base)} | head -n 300; _rc=\${PIPESTATUS[0]}; [ "$_rc" = 141 ] && _rc=0; exit "$_rc"; fi`;
         const res = await execBashInTarget(target, cmd, { ensureDir: true, timeoutMs: 45_000, signal: context?.signal });
+        const outText = res.stdout.trim();
+        const errText = res.stderr.trim();
+        if (!outText && res.exitCode !== 0 && res.exitCode !== 1 && errText) {
+          return toContent({
+            title: `WSL grep "${pat}" 失败 (exit=${res.exitCode})`,
+            output: errText,
+            metadata: { action: 'oh_wsl_fs', op: 'grep', ok: false, exitCode: res.exitCode, error: errText },
+          });
+        }
         return toContent({
           title: `WSL grep "${pat}"`,
-          output: res.stdout.trim() || '(无匹配结果)',
+          output: outText || '(无匹配结果)',
           metadata: { action: 'oh_wsl_fs', op: 'grep', exitCode: res.exitCode },
         });
       }

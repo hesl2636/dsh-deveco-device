@@ -38,7 +38,10 @@ import {
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
 import {
+  extractCommandProjectRoot,
+  extractCommandText,
   extractHm2bSubmitStep,
+  guardAiBurnRestartCommand,
   guardHm2bSubmit,
   guardPowerCycleCommand,
   resetPowerCycleGuard,
@@ -100,6 +103,7 @@ export interface TurnStoppingResult {
   runId: string | null;
   stepId: string | null;
   text?: string;
+  autoPaused?: boolean;
 }
 
 export interface AgentErrorRecoveryResult {
@@ -382,13 +386,30 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
       `[DSH 可选并发加速提示：当前会话已显式开启并发模式（上限 ${parallelSettings.maxConcurrency}）。在 \`${stepId}\` 批内如有多款驱动/模块可调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）拆片加速，复杂驱动仍建议主控串行；因分片无 Shell 权限，每波返回后主控**必须**逐款补跑 \`nm -u\`、\`hal-seq\`、\`native-static-check.mjs\` 与增量 \`.o\` 编译验证再开下一批。单驱动遇硬件/厂商源码硬阻塞时仅隔离跳过该款并留痕、勿调用全局 pause。]`,
     );
   }
-  if (stepId === 'burn') {
+  if (stepId === 'driver-port' && !parallelSettings.enabled) {
     hints.push(
-      '[DSH 无人值守烧录提示：烧录前先续期 `--ttl`（如 1800s–3600s）的 `bench-lock`，并核查最新 `$SDK/.config`（勿信陈旧 `output/.../.config`）对照 `pinmux.c` 无冲突；`flash-gate` 通过时直接烧录，串口停滞先查/重拉 `serialhub`（禁反复断电 `COM5` 或重开 `AiBurn`），0 字节按 `C3→C2→C1→C0` 二分定位。]',
+      '[DSH 默认单代理逐款验收提示：按 `C0 → C1 → C2 → C3` 逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；遇硬件/厂商缺陷隔离留痕记后续 `SKIP`，切勿全局 pause。]',
+    );
+  }
+  if (stepId === 'build') {
+    hints.push(
+      '[DSH 构建前提示：编译前核查最新 `$SDK/.config` 对照板级 `pinmux.c` 无引脚冲突，且未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。]',
+    );
+  } else if (stepId === 'integrate') {
+    hints.push(
+      '[DSH 集成提示：确保 H-06 `aic_native_dev.c` / `aic_native_init.c` 已实际参与编译链接并由 `nm` 验证强符号，禁止静态空壳。]',
+    );
+  } else if (stepId === 'consume') {
+    hints.push(
+      '[DSH 消费面提示：须完成全部消费面迁移并清零 `consumerForbid` 禁用符号，严禁仅拿干净样本文件冒充完成。]',
+    );
+  } else if (stepId === 'burn') {
+    hints.push(
+      '[DSH 无人值守烧录提示：烧录前先续期 `--ttl`（如 1800s–3600s）的 `bench-lock`，并核查最新 `$SDK/.config`（勿信陈旧 `output/.../.config`）对照 `pinmux.c` 无冲突；`flash-gate` 通过时直接烧录，`d211-flash-auto.sh` 烧完不会自动重拉 `serialhub`（须手动重拉且重定向 `</dev/null >/dev/null 2>&1`），串口停滞先查/重拉 `serialhub`（禁反复断电 `COM5` 或重开 `AiBurn`），0 字节按 `C3→C2→C1→C0` 二分定位。]',
     );
   } else if (stepId === 'cases') {
     hints.push(
-      '[DSH 用例验收提示：`cases` 为单板串口独占实测，请严格区分单边 native FAIL（需修复重编重测）与双边均受限/无硬件（留痕记 `SKIP`），严禁占位 fixture。]',
+      '[DSH 用例验收提示：`cases` 为单板串口独占实测，请严格区分单边 native FAIL（需修复重编重测）与双边均受限/无硬件（留痕记 `SKIP`），严禁占位 fixture；对可能持续刷屏不返回的 CLI（如 `cir` / `qep` / 原版 `test_i2s_loopback`）务必限时采集并及时 `reboot` 恢复，避免卡死串口。]',
     );
   } else if (stepId === 'closeout') {
     hints.push(
@@ -465,6 +486,37 @@ export async function handleTurnStopping(params: {
     return consecutiveStalls.get(key) ?? 0;
   };
 
+  const autoPauseOnCap = async (
+    runId: string,
+    stepId: string,
+    reason: 'step-capped' | 'step-total-capped' | 'capped',
+    detail: string,
+  ): Promise<boolean> => {
+    try {
+      const pauseArgs = [
+        'pause',
+        ...(sessionId?.trim() ? ['--session-id', sessionId.trim()] : []),
+        '--wait-for-user',
+        '--reason-code',
+        'code_failure',
+        '--note',
+        detail,
+      ];
+      const pauseRes = await runHm2bInTarget(
+        runtime.target,
+        pauseArgs,
+        { timeoutMs: 12_000, signal },
+      );
+      return pauseRes.exitCode === 0;
+    } catch {
+      return false;
+    } finally {
+      void runId;
+      void stepId;
+      void reason;
+    }
+  };
+
   try {
     if (signal?.aborted) {
       return { injected: false, reason: 'aborted', runId: null, stepId: null };
@@ -494,6 +546,12 @@ export async function handleTurnStopping(params: {
         return { injected: false, reason: 'duplicate', runId: before.runId, stepId: before.stepId };
       }
       if (effectiveStallCount(key) >= perStepCap) {
+        const autoPaused = await autoPauseOnCap(
+          before.runId,
+          before.stepId,
+          'step-capped',
+          `步骤 ${before.stepId} 连续 ${perStepCap} 次无进展停滞，已自动暂停以避免整夜空转（请检查后 /hm2b-resume）。`,
+        );
         appendTrace(runtime, {
           hook: 'idle',
           session_id: sessionId,
@@ -502,10 +560,17 @@ export async function handleTurnStopping(params: {
           delivered: false,
           reason: 'step-capped',
           per_step_cap: perStepCap,
+          auto_paused: autoPaused,
         });
-        return { injected: false, reason: 'step-capped', runId: before.runId, stepId: before.stepId };
+        return { injected: false, reason: 'step-capped', runId: before.runId, stepId: before.stepId, autoPaused };
       }
       if ((stepInjections.get(key) ?? 0) >= perStepTotalCap) {
+        const autoPaused = await autoPauseOnCap(
+          before.runId,
+          before.stepId,
+          'step-total-capped',
+          `步骤 ${before.stepId} 达到单步续推上限（${perStepTotalCap} 次），已自动暂停（请检查进度后 /hm2b-resume）。`,
+        );
         appendTrace(runtime, {
           hook: 'idle',
           session_id: sessionId,
@@ -514,10 +579,17 @@ export async function handleTurnStopping(params: {
           delivered: false,
           reason: 'step-total-capped',
           per_step_total_cap: perStepTotalCap,
+          auto_paused: autoPaused,
         });
-        return { injected: false, reason: 'step-total-capped', runId: before.runId, stepId: before.stepId };
+        return { injected: false, reason: 'step-total-capped', runId: before.runId, stepId: before.stepId, autoPaused };
       }
       if ((state.injections.get(before.runId) ?? 0) >= cap) {
+        const autoPaused = await autoPauseOnCap(
+          before.runId,
+          before.stepId,
+          'capped',
+          `Run ${before.runId} 达到总续推上限（${cap} 次），已自动暂停（请检查后 /hm2b-resume）。`,
+        );
         appendTrace(runtime, {
           hook: 'idle',
           session_id: sessionId,
@@ -526,8 +598,9 @@ export async function handleTurnStopping(params: {
           delivered: false,
           reason: 'capped',
           cap,
+          auto_paused: autoPaused,
         });
-        return { injected: false, reason: 'capped', runId: before.runId, stepId: before.stepId };
+        return { injected: false, reason: 'capped', runId: before.runId, stepId: before.stepId, autoPaused };
       }
     }
 
@@ -590,6 +663,12 @@ export async function handleTurnStopping(params: {
 
     const stallCount = effectiveStallCount(key);
     if (stallCount >= perStepCap) {
+      const autoPaused = await autoPauseOnCap(
+        runId,
+        stepId,
+        'step-capped',
+        `步骤 ${stepId} 连续 ${perStepCap} 次无进展停滞，已自动暂停以避免整夜空转（请检查后 /hm2b-resume）。`,
+      );
       appendTrace(runtime, {
         hook: 'idle',
         session_id: sessionId,
@@ -598,12 +677,19 @@ export async function handleTurnStopping(params: {
         delivered: false,
         reason: 'step-capped',
         per_step_cap: perStepCap,
+        auto_paused: autoPaused,
       });
-      return { injected: false, reason: 'step-capped', runId, stepId, text };
+      return { injected: false, reason: 'step-capped', runId, stepId, text, autoPaused };
     }
 
     const stepTotal = stepInjections.get(key) ?? 0;
     if (stepTotal >= perStepTotalCap) {
+      const autoPaused = await autoPauseOnCap(
+        runId,
+        stepId,
+        'step-total-capped',
+        `步骤 ${stepId} 达到单步续推上限（${perStepTotalCap} 次），已自动暂停（请检查进度后 /hm2b-resume）。`,
+      );
       appendTrace(runtime, {
         hook: 'idle',
         session_id: sessionId,
@@ -612,12 +698,19 @@ export async function handleTurnStopping(params: {
         delivered: false,
         reason: 'step-total-capped',
         per_step_total_cap: perStepTotalCap,
+        auto_paused: autoPaused,
       });
-      return { injected: false, reason: 'step-total-capped', runId, stepId, text };
+      return { injected: false, reason: 'step-total-capped', runId, stepId, text, autoPaused };
     }
 
     const count = state.injections.get(runId) ?? 0;
     if (count >= cap) {
+      const autoPaused = await autoPauseOnCap(
+        runId,
+        stepId,
+        'capped',
+        `Run ${runId} 达到总续推上限（${cap} 次），已自动暂停（请检查后 /hm2b-resume）。`,
+      );
       appendTrace(runtime, {
         hook: 'idle',
         session_id: sessionId,
@@ -626,8 +719,9 @@ export async function handleTurnStopping(params: {
         delivered: false,
         reason: 'capped',
         cap,
+        auto_paused: autoPaused,
       });
-      return { injected: false, reason: 'capped', runId, stepId, text };
+      return { injected: false, reason: 'capped', runId, stepId, text, autoPaused };
     }
 
     if (signal?.aborted) {
@@ -660,7 +754,7 @@ export async function handleTurnStopping(params: {
     state.injections.set(runId, count + 1);
     stepInjections.set(key, stepTotal + 1);
     consecutiveStalls.set(key, stallCount + 1);
-    errorRetries.delete(key);
+    void errorRetries;
 
     appendTrace(runtime, {
       hook: 'idle',
@@ -714,8 +808,10 @@ export function classifyAgentError(error: unknown): 'cancelled' | 'permanent' | 
     status === 401 ||
     status === 402 ||
     status === 403 ||
-    /\b(401|402|403)\b/.test(combined) ||
-    /invalid[_ ]?api[_ ]?key|authentication|unauthorized|forbidden|insufficient[_ ]?(balance|quota|funds)|billing|account.*suspended|model[_ ]?not[_ ]?found/i.test(
+    /(?:\b(?:http|status|statuscode|code|error)\b[^\d\n]{0,8}(?:401|402|403)\b|\b(?:401|402|403)\s+(?:unauthorized|payment\s+required|forbidden)\b)/i.test(
+      combined,
+    ) ||
+    /invalid[_ ]?api[_ ]?key|authentication|unauthorized|forbidden|insufficient[_ ]?(balance|quota|funds)|billing|account.*suspended|model[_ ]?not[_ ]?found|context[_ ]?length[_ ]?exceeded|maximum context length|prompt is too long/i.test(
       combined,
     )
   ) {
@@ -1372,7 +1468,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
         }
       }
 
-      // 1c. Prevent mindless repeated COM5 relay power-cycling (requires checking serialhub first)
+      // 1c. Prevent mindless repeated COM5 relay power-cycling or direct AiBurn restart loops
       const powerVerdict = guardPowerCycleCommand(workerAgentId || null, exec.name, exec.arguments);
       if (powerVerdict.blocked) {
         const reason = powerVerdict.reason ?? 'denied repeated power-cycle command';
@@ -1386,13 +1482,40 @@ export function registerDrvportHooks(ctx: Context): () => void {
           },
         };
       }
+      const aiBurnVerdict = guardAiBurnRestartCommand(workerAgentId || null, exec.name, exec.arguments);
+      if (aiBurnVerdict.blocked) {
+        const reason = aiBurnVerdict.reason ?? 'denied repeated AiBurn restart command';
+        return {
+          kind: 'deny',
+          reason,
+          info: {
+            name: 'DrvportAntiFraudError',
+            code: aiBurnVerdict.code ?? 'DRVPORT_AIBURN_RESTART_SPAM',
+            reason,
+          },
+        };
+      }
 
       // 1d. Zero-trust anti-fraud & pinmux safety guard on `hm2b submit`
       //     (blocks fake fixture logs, silent-board burn bypass, incomplete consume,
-      //      mass-SKIP closeout, and d21x UART0/SPIENC config conflicts before runner executes).
+      //      mass-SKIP closeout, and d21x UART0/SPIENC/pinmux config conflicts before runner executes).
       if (extractHm2bSubmitStep(exec.name, exec.arguments)) {
+        const argObj =
+          exec.arguments && typeof exec.arguments === 'object'
+            ? (exec.arguments as Record<string, unknown>)
+            : null;
+        const cmdText = extractCommandText(exec.arguments) ?? '';
+        const argDistro = typeof argObj?.distro === 'string' && argObj.distro.trim() ? argObj.distro.trim() : undefined;
+        const argCwd = typeof argObj?.cwd === 'string' && argObj.cwd.trim() ? argObj.cwd.trim() : undefined;
+        const cmdProjRoot = extractCommandProjectRoot(cmdText) ?? undefined;
+        const rawDirOverride = cmdProjRoot || argCwd;
         const submitHostDir = exec?.host?.cwd || resolveSessionDirectory(ctx, exec?.agent);
-        const submitTarget = resolveDrvportTarget(submitHostDir);
+        const submitTarget = resolveDrvportTarget(submitHostDir, {
+          ...(argDistro ? { distroOverride: argDistro } : {}),
+          ...(rawDirOverride && (rawDirOverride.startsWith('/') || rawDirOverride.startsWith('~'))
+            ? { linuxWorkdirOverride: rawDirOverride }
+            : {}),
+        });
         const fraudVerdict = await guardHm2bSubmit({
           target: submitTarget,
           sessionId: workerAgentId || null,

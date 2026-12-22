@@ -6,7 +6,7 @@
  * - Verbatim 611-file SHA-256 verified `drvport/pack` installation directly into WSL ext4
  * - WSL toolchain & `hm2b platform check d21x` environment probing
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,13 +23,14 @@ import {
   type PackManifest,
 } from '../drvport/installer.js';
 import { readTarGzEntries } from '../drvport/tar-extract.js';
-import type { DrvportExecutionTarget } from './target.js';
+import { toWslUncPath, type DrvportExecutionTarget } from './target.js';
 
 export interface TargetExecResult {
   exitCode: number;
   stdout: string;
   stderr: string;
   timedOut?: boolean;
+  aborted?: boolean;
 }
 
 export interface TargetExecOptions {
@@ -126,6 +127,24 @@ export function shellQuotePosix(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+function parseLastJsonObject(stdout: string): Record<string, unknown> | null {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const value = JSON.parse(lines[i]);
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return value as Record<string, unknown>;
+      }
+    } catch {
+      // skip non-JSON lines (e.g. .bashrc login noise)
+    }
+  }
+  return null;
+}
+
 function spawnBuffered(
   command: string,
   args: string[],
@@ -136,6 +155,7 @@ function spawnBuffered(
     timeoutMs?: number;
     signal?: AbortSignal;
     maxOutputBytes?: number;
+    onTerminate?: () => void;
   },
 ): Promise<TargetExecResult> {
   const timeoutMs = options.timeoutMs ?? 60_000;
@@ -152,18 +172,36 @@ function spawnBuffered(
       resolve(value);
     };
 
+    const stdoutCol = createHeadTailCollector(maxBytes);
+    const stderrCol = createHeadTailCollector(maxBytes);
+
     let child: ReturnType<typeof spawn>;
-    const onAbort = () => {
+    const terminate = () => {
+      try {
+        options.onTerminate?.();
+      } catch {
+        // best-effort process group cleanup
+      }
       try {
         child?.kill();
       } catch {
         // ignore
       }
-      finish({ exitCode: 1, stdout: '', stderr: 'aborted' });
+    };
+
+    const onAbort = () => {
+      terminate();
+      const stderrText = stderrCol.toString();
+      finish({
+        exitCode: 1,
+        stdout: stdoutCol.toString(),
+        stderr: stderrText ? `${stderrText}\naborted` : 'aborted',
+        aborted: true,
+      });
     };
 
     if (options.signal?.aborted) {
-      finish({ exitCode: 1, stdout: '', stderr: 'aborted' });
+      finish({ exitCode: 1, stdout: '', stderr: 'aborted', aborted: true });
       return;
     }
 
@@ -186,15 +224,8 @@ function spawnBuffered(
 
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
-    const stdoutCol = createHeadTailCollector(maxBytes);
-    const stderrCol = createHeadTailCollector(maxBytes);
-
     timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
+      terminate();
       finish({
         exitCode: 1,
         stdout: stdoutCol.toString(),
@@ -240,6 +271,38 @@ const WSL_PATH_PREAMBLE = [
   'fi',
 ].join('\n');
 
+function killWslProcessGroup(distro: string, pgidFile: string): void {
+  const killScript = [
+    `_P=${shellQuotePosix(pgidFile)}`,
+    'if [ -f "$_P" ]; then',
+    '  _G=$(tr -dc "0-9" < "$_P" 2>/dev/null || true)',
+    '  if [ -n "$_G" ] && [ "$_G" -gt 1 ] 2>/dev/null; then',
+    '    if command -v pkill >/dev/null 2>&1; then',
+    '      pkill -TERM -s "$_G" 2>/dev/null || kill -TERM -- "-$_G" 2>/dev/null || true',
+    '      sleep 0.4',
+    '      pkill -KILL -s "$_G" 2>/dev/null || kill -KILL -- "-$_G" 2>/dev/null || true',
+    '    else',
+    '      kill -TERM -- "-$_G" 2>/dev/null || kill -TERM "$_G" 2>/dev/null || true',
+    '      sleep 0.4',
+    '      kill -KILL -- "-$_G" 2>/dev/null || kill -KILL "$_G" 2>/dev/null || true',
+    '    fi',
+    '  fi',
+    '  rm -f "$_P" 2>/dev/null || true',
+    'fi',
+  ].join('\n');
+  try {
+    const killer = spawn('wsl.exe', ['-d', distro, '-e', 'bash', '-c', killScript], {
+      windowsHide: true,
+      stdio: 'ignore',
+      detached: true,
+    });
+    killer.on('error', () => {});
+    killer.unref?.();
+  } catch {
+    // best-effort Linux PGID cleanup
+  }
+}
+
 function runWslScript(
   distro: string,
   bashScript: string,
@@ -248,25 +311,58 @@ function runWslScript(
   // Avoid Windows CreateProcess 32KB argv limit (`ENAMETOOLONG`) and quoting bugs:
   // - When stdin is unused (`options?.input === undefined`), stream the UTF-8 script over
   //   stdin into an immediately-unlinked temp file on fd 3, then restore stdin to `/dev/null`.
-  //   Windows argv stays ~200 bytes even for huge scripts like `SNAPSHOT_PROBE_SCRIPT`.
+  //   Windows argv stays ~300 bytes even for huge scripts like `SNAPSHOT_PROBE_SCRIPT`.
   // - When stdin carries binary/JSON payload (`options?.input !== undefined`), pass a SINGLE
-  //   copy of base64 in `_DSH_B64` (never duplicated across `if`/`else`) so fd 0 stays intact.
-  // - Wraps with Linux `timeout --kill-after=5s` so timeouts terminate the entire Linux process
-  //   group (killing orphan `scons` / `gcc` / `flock` children instead of only killing `wsl.exe`).
+  //   copy of base64 in `_DSH_B64` when small (<= 16 KB), or stage a temporary script file
+  //   via WSL UNC path when large so `ENAMETOOLONG` can never occur even with stdin payloads.
+  // - Wraps with `setsid -w` + Linux `timeout --kill-after=5s` and records PGID to a temp file
+  //   cleaned on normal EXIT so BOTH timeouts and host AbortSignal kills (e.g. /hm2b-pause)
+  //   terminate the entire Linux process group instead of leaving orphan `scons`/`git`/flash jobs.
   const timeoutMs = options?.timeoutMs ?? 60_000;
   const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const tag = randomUUID().replace(/-/g, '').slice(0, 16);
+  const pgidFile = `/tmp/.dsh-pgid-${tag}`;
   const fullScript = `${WSL_PATH_PREAMBLE}\n${bashScript}`;
   let bootstrap: string;
   let spawnInput: string | Buffer | undefined = options?.input;
+  let stagedScriptUnc: string | null = null;
+  let usePgidCleanup = true;
+
+  // Record the group leader's PID (which equals PGID under `setsid -w`), then run the payload
+  // inside `timeout --kill-after=5s`. Always remove the PGID file on normal exit without killing
+  // intentionally backgrounded daemons (e.g. `uart_web.py`).
+  const wrapWithTimeoutAndPgid = (innerCmd: string): string =>
+    `echo $$>${pgidFile};trap 'rm -f ${pgidFile}' EXIT;if command -v timeout>/dev/null 2>&1;then timeout --kill-after=5s ${timeoutSec}s ${innerCmd};else ${innerCmd};fi`;
+
+  const wrapSetsid = (body: string): string =>
+    `if command -v setsid>/dev/null 2>&1;then exec setsid -w bash -c ${shellQuotePosix(body)};else ${body};fi`;
 
   if (options?.input === undefined) {
     spawnInput = fullScript;
-    // Zero double quotes or newlines in Windows CreateProcess argv to avoid wsl.exe quoting quirks.
-    bootstrap = `_T=$(mktemp)||exit 1;cat>$_T||{ rm -f $_T;exit 1;};exec 3<$_T||{ rm -f $_T;exit 1;};rm -f $_T;exec </dev/null;if command -v timeout>/dev/null 2>&1;then exec timeout --kill-after=5s ${timeoutSec}s bash -c 'source /dev/fd/3';else source /dev/fd/3;fi`;
+    // Zero double quotes in the outer reader; write script to unlinked fd 3 before closing stdin.
+    const inner = wrapSetsid(wrapWithTimeoutAndPgid("bash -c 'source /dev/fd/3'"));
+    bootstrap = `_T=$(mktemp)||exit 1;cat>$_T||{ rm -f $_T;exit 1;};exec 3<$_T||{ rm -f $_T;exit 1;};rm -f $_T;exec </dev/null;${inner}`;
   } else {
     const b64 = Buffer.from(fullScript, 'utf8').toString('base64');
-    const decodeAndSource = '_D=$_DSH_B64;unset _DSH_B64;source <(printf %s $_D|base64 -d)';
-    bootstrap = `_DSH_B64=${b64};if command -v timeout>/dev/null 2>&1;then export _DSH_B64;exec timeout --kill-after=5s ${timeoutSec}s bash -c ${shellQuotePosix(decodeAndSource)};else ${decodeAndSource};fi`;
+    if (b64.length <= 16_000) {
+      const decodeAndSource = '_D=$_DSH_B64;unset _DSH_B64;source <(printf %s $_D|base64 -d)';
+      const inner = wrapSetsid(wrapWithTimeoutAndPgid(`bash -c ${shellQuotePosix(decodeAndSource)}`));
+      bootstrap = `_DSH_B64=${b64};export _DSH_B64;${inner}`;
+    } else {
+      const linuxScriptPath = `/tmp/.dsh-script-${tag}.sh`;
+      const uncScriptPath = toWslUncPath(distro, linuxScriptPath);
+      try {
+        fs.writeFileSync(uncScriptPath, fullScript, 'utf8');
+        stagedScriptUnc = uncScriptPath;
+        const runStaged = `exec 3<${shellQuotePosix(linuxScriptPath)}||exit 1;rm -f ${shellQuotePosix(linuxScriptPath)};source /dev/fd/3`;
+        bootstrap = wrapSetsid(wrapWithTimeoutAndPgid(`bash -c ${shellQuotePosix(runStaged)}`));
+      } catch {
+        // Fallback if UNC path is unreachable in this host environment
+        usePgidCleanup = false;
+        const decodeAndSource = '_D=$_DSH_B64;unset _DSH_B64;source <(printf %s $_D|base64 -d)';
+        bootstrap = `_DSH_B64=${b64};if command -v timeout>/dev/null 2>&1;then export _DSH_B64;exec timeout --kill-after=5s ${timeoutSec}s bash -c ${shellQuotePosix(decodeAndSource)};else ${decodeAndSource};fi`;
+      }
+    }
   }
 
   const startedAt = Date.now();
@@ -277,9 +373,18 @@ function runWslScript(
     timeoutMs: hostTimeoutMs,
     signal: options?.signal,
     maxOutputBytes: options?.maxOutputBytes,
+    onTerminate: usePgidCleanup ? () => killWslProcessGroup(distro, pgidFile) : undefined,
   }).then((res) => {
+    if (stagedScriptUnc) {
+      try {
+        if (fs.existsSync(stagedScriptUnc)) fs.unlinkSync(stagedScriptUnc);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
     if (
       !res.timedOut &&
+      !res.aborted &&
       (res.exitCode === 124 || res.exitCode === 137) &&
       Date.now() - startedAt >= timeoutMs - 500
     ) {
@@ -677,10 +782,9 @@ process.stdout.write(JSON.stringify({ mirroredSkills, receiptResync }));
   }
 
   let postData: { mirroredSkills?: number; receiptResync?: DrvportInstallResult['receiptResync'] } = {};
-  try {
-    postData = JSON.parse(postRes.stdout.trim());
-  } catch {
-    // non-fatal
+  const parsedPost = parseLastJsonObject(postRes.stdout);
+  if (parsedPost) {
+    postData = parsedPost as typeof postData;
   }
 
   return {
