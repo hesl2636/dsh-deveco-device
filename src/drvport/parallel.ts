@@ -3,8 +3,8 @@
  *
  * Design principles (grounded in real d21x 38-driver porting experience):
  * - Preserves `hm2b` 23-step serial state machine & all 21 machine gates verbatim;
- *   parallelizes ONLY *within* eligible heavy steps (e.g. `survey`, `osapi-scan`,
- *   `osapi-map`, `driver-port`, `consume`, `cases`).
+ *   parallelizes ONLY *within* eligible heavy steps (`survey`, `osapi-scan`,
+ *   `osapi-map`, `driver-port`, `consume`).
  * - Hard dispatch-time validation: disjoint `write_paths`, unique `shard_id` & `drivers`,
  *   and write-parallelism blocked on hardware / global-build exclusive steps.
  * - Hard runtime `tools/pre-execute` enforcement keyed by child `Agent.id` (`SessionId`):
@@ -13,12 +13,15 @@
  *     `.drvport/evidence/**`, `workflows/*.yaml`, `hm2b submit`, concurrent `git fetch`/
  *     `sparse-checkout`/`commit` (`index.lock` protection), and concurrent `scons`/`AiBurn`/flash.
  * - Bounded concurrency pool (`default 4`, tunable `1..8`, clamped to DSH `maxActiveSubagents`),
- *   per-worker timeout (`default 1200s`, `0` = unlimited, no upper cap),
+ *   per-worker timeout (`default 2400s`, `0` = unlimited, no upper cap),
  *   `collect_all` partial failure aggregation,
  *   post-wave anti-cheat audit (`#define ... rt_*` macro alias check), and live per-worker
  *   interruption & Right Sidebar Panel observability.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {
@@ -29,7 +32,8 @@ import type {
   SubagentRuntime,
 } from '@deepseek-ai/dsh-subagent';
 import { getActiveConfig } from '../config.js';
-import { readService } from '../dsh/tool-adapter.js';
+import { expandHome } from '../core/runtime-paths.js';
+import { readService, resolveSessionDirectory } from '../dsh/tool-adapter.js';
 import { execArgvInTarget } from '../wsl/bridge.js';
 import type { DrvportExecutionTarget } from '../wsl/target.js';
 import { queryRunStatus, isActiveStatus } from './status.js';
@@ -63,7 +67,7 @@ export const DEFAULT_CONCURRENCY = 4;
 export const MIN_TIMEOUT_SEC = 60;
 /** Unlimited upper bound (preserved for API compatibility). `0` disables timeout altogether. */
 export const MAX_TIMEOUT_SEC = Number.MAX_SAFE_INTEGER;
-export const DEFAULT_TIMEOUT_SEC = 1200;
+export const DEFAULT_TIMEOUT_SEC = 2400;
 export const MAX_SHARDS_PER_WAVE = 16;
 const MAX_NODE_TIMEOUT_MS = 2_000_000_000;
 
@@ -71,7 +75,10 @@ export function formatParallelTimeout(timeoutSec: number): string {
   return timeoutSec === 0 ? '不限时' : `${timeoutSec}s`;
 }
 
-/** Steps where concurrent writes are strictly forbidden (hardware, git fetch, or global image build). */
+/**
+ * Steps where concurrent writes are strictly forbidden (hardware, git fetch, global image build,
+ * single-board serial-exclusive `cases`, or tightly coupled shared-file `integrate`).
+ */
 export const WRITE_FORBIDDEN_STEPS = new Set([
   'fetch',
   'profile',
@@ -86,8 +93,10 @@ export const WRITE_FORBIDDEN_STEPS = new Set([
   'baseline-green',
   'target-red',
   'build',
+  'integrate',
   'serial',
   'burn',
+  'cases',
   'green-compare',
   'diagnose',
   'handoff',
@@ -101,9 +110,15 @@ export const RECOMMENDED_PARALLEL_STEPS: Readonly<Record<string, ParallelWorkerM
   'osapi-map': 'readonly',
   'driver-port': 'scoped_write',
   consume: 'scoped_write',
-  cases: 'scoped_write',
-  integrate: 'scoped_write',
 });
+
+export type ParallelBlockerType = 'hardware_missing' | 'vendor_code_defect' | 'other';
+
+export interface ParallelWorkspaceLayout {
+  sdkPrefix?: string;
+  hasFetchEvidence?: boolean;
+  existingPaths?: ReadonlySet<string>;
+}
 
 export interface ParallelShardSpec {
   shardId: string;
@@ -151,7 +166,9 @@ export interface ParallelWorkerOutcome {
   lastDenialReason?: string;
   summary: string;
   changedFiles: string[];
+  handoffNotes: string[];
   blockers: string[];
+  blockerType?: ParallelBlockerType;
   evidenceDraft?: string;
   warnings: string[];
   error?: string;
@@ -200,7 +217,9 @@ interface ActiveWorkerRecord {
   lastDenialReason?: string;
   summary?: string;
   changedFiles: string[];
+  handoffNotes: string[];
   blockers: string[];
+  blockerType?: ParallelBlockerType;
   evidenceDraft?: string;
   warnings: string[];
   error?: string;
@@ -332,6 +351,9 @@ const WORKER_OUTPUT_JSON_SCHEMA: NonNullable<SubagentActivationSpec['outputSchem
     drivers: { type: 'array', items: { type: 'string' } },
     changed_files: { type: 'array', items: { type: 'string' } },
     summary: { type: 'string' },
+    handoff_notes: { type: 'array', items: { type: 'string' } },
+    hard_blockers: { type: 'array', items: { type: 'string' } },
+    blocker_type: { type: 'string', enum: ['hardware_missing', 'vendor_code_defect', 'other'] },
     blockers: { type: 'array', items: { type: 'string' } },
     evidence_draft: { type: 'string' },
   },
@@ -368,6 +390,7 @@ export function validateParallelPlan(
   plan: ParallelWavePlan,
   target?: DrvportExecutionTarget,
   driverClasses?: Readonly<Record<string, string>>,
+  workspaceLayout?: ParallelWorkspaceLayout,
 ): ParallelValidationResult {
   const errors: string[] = [];
   const stepId = plan.stepId?.trim() || '';
@@ -504,6 +527,49 @@ export function validateParallelPlan(
     }
   }
 
+  // SDK tree prefix & target parent directory check for `scoped_write`
+  if (mode === 'scoped_write' && workspaceLayout) {
+    const distro = target?.mode === 'wsl' ? target.distro : undefined;
+    const rawPrefix = workspaceLayout.sdkPrefix?.trim();
+    const sdkPrefix = rawPrefix ? normalizeScopePath(rawPrefix, target?.linuxWorkdir, distro) : null;
+    const existing = workspaceLayout.existingPaths;
+    const hasPathInExisting = (rel: string): boolean => {
+      if (!existing) return false;
+      const key = scopeKey(rel, target);
+      for (const item of existing) {
+        if (scopeKey(item, target) === key) return true;
+      }
+      return false;
+    };
+
+    for (const shard of normalizedShards) {
+      for (const wp of shard.writePaths) {
+        const bareSdkTree = /^(?:bsp|target|kernel|packages|application)(?:\/|$)/i.test(wp);
+        if (sdkPrefix && bareSdkTree) {
+          const wpKey = scopeKey(wp, target);
+          const prefixKey = scopeKey(sdkPrefix, target);
+          const hasPrefix = wpKey === prefixKey || wpKey.startsWith(`${prefixKey}/`);
+          if (!hasPrefix && !hasPathInExisting(wp)) {
+            errors.push(
+              `写域基目录不匹配：分片 "${shard.shardId}" 的 write_paths "${wp}" 缺少 SDK 路径前缀 "${sdkPrefix}/"（实际应为 "${sdkPrefix}/${wp}"，请按 .drvport/evidence/fetch.json 填写完整工作区相对路径）。`,
+            );
+            continue;
+          }
+        }
+        if (existing && (workspaceLayout.hasFetchEvidence || Boolean(sdkPrefix))) {
+          const parentDir = path.posix.dirname(wp);
+          const targetExists = hasPathInExisting(wp);
+          const parentExists = parentDir === '.' || hasPathInExisting(parentDir);
+          if (!targetExists && !parentExists) {
+            errors.push(
+              `写域目录不存在：分片 "${shard.shardId}" 的 write_paths "${wp}" 及其父目录 "${parentDir}" 在工作区均不存在${sdkPrefix ? `（当前 fetch.json SDK 前缀为 "${sdkPrefix}"）` : ''}，请核对实际目录后再派发。`,
+            );
+          }
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -533,25 +599,44 @@ function parseWorkerOutput(result: SubagentResult, shardId: string) {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('无效的分片结果。');
   const obj = value as Record<string, unknown>;
-  const { status, summary, evidence_draft: evidenceDraft } = obj;
+  const { status, summary } = obj;
+  const evidenceDraft = obj.evidence_draft === null ? undefined : obj.evidence_draft;
+  const rawBlockerType =
+    obj.blocker_type === null || obj.blocker_type === '' ? undefined : obj.blocker_type;
   if ((status !== 'completed' && status !== 'blocked' && status !== 'failed') ||
       typeof summary !== 'string' || !summary.trim() ||
       (obj.shard_id !== undefined && obj.shard_id !== shardId) ||
-      (evidenceDraft !== undefined && typeof evidenceDraft !== 'string')) {
-    throw new Error('分片结果的状态、摘要、分片 ID 或证据草稿无效。');
+      (evidenceDraft !== undefined && typeof evidenceDraft !== 'string') ||
+      (rawBlockerType !== undefined &&
+        rawBlockerType !== 'hardware_missing' &&
+        rawBlockerType !== 'vendor_code_defect' &&
+        rawBlockerType !== 'other')) {
+    throw new Error('分片结果的状态、摘要、分片 ID、阻塞类型或证据草稿无效。');
   }
   const list = (items: unknown): string[] => {
     if (items === undefined) return [];
     if (!Array.isArray(items) || !items.every(item => typeof item === 'string' && item.trim())) {
-      throw new Error('分片结果中的文件或阻塞项列表无效。');
+      throw new Error('分片结果中的文件、交接或阻塞项列表无效。');
     }
     return items.map(item => item.trim());
   };
-  const blockers = list(obj.blockers);
+  const handoffNotes = list(obj.handoff_notes);
+  const hardBlockers = list(obj.hard_blockers);
+  const legacyBlockers = list(obj.blockers);
+  const blockers = [...new Set([...hardBlockers, ...legacyBlockers])];
   if (status === 'blocked' && !blockers.length) blockers.push(summary.trim());
-  const outcome: ParallelWorkerStatus = status === 'completed' && blockers.length ? 'blocked' : status;
+  // Routine `handoff_notes` (e.g. scons/nm/Kconfig/SConscript wiring) NEVER mark a healthy worker as blocked;
+  // only genuine `hard_blockers` (or legacy `blockers`) / `status: "blocked"` do.
+  const outcome: ParallelWorkerStatus = status === 'completed' && blockers.length > 0 ? 'blocked' : status;
+  const blockerType = rawBlockerType as ParallelBlockerType | undefined;
   return {
-    status: outcome, summary: summary.trim(), blockers, changedFiles: list(obj.changed_files), evidenceDraft,
+    status: outcome,
+    summary: summary.trim(),
+    handoffNotes,
+    blockers,
+    ...(blockerType ? { blockerType } : {}),
+    changedFiles: list(obj.changed_files),
+    evidenceDraft,
   };
 }
 
@@ -580,18 +665,22 @@ function buildWorkerPrompt(params: {
       : []),
     '',
     '## 硬性纪律',
-    '- 文件操作使用 oh_wsl_fs，不覆盖 distro。禁止 Shell、构建、安装、烧录和继续派发，需主控处理的事项列入 blockers。',
+    '- 文件操作使用 oh_wsl_fs，不覆盖 distro。禁止 Shell、构建、安装、烧录和继续派发。',
     '- 严禁写入 `.hm2b/**`、`.drvport/evidence/**`、`workflows/*.yaml`；严禁调用 `hm2b submit`。',
     '- 严禁执行 `git fetch`/`sparse-checkout`/`commit` 或全量 `scons`/硬件烧录（这些统一由主控代理汇总后串行执行）。',
     '- 严禁使用 `#define <native_sym> rt_<sym>` 宏别名假迁移。',
-    '- 若需要修改共享构建文件（如顶层 `Kconfig` / 公共 `SConscript`），不要直接改写，请写入返回 JSON 的 `blockers` 交由主控代理统一合入。',
-    '- 若确认遇到硬件缺失、外设未接线或厂商原始源码固有缺陷导致无法完成，不要反复空转，请立即将 `status` 设为 `"blocked"`，在 `blockers` 中写明精确根因（文件/行号/报错或硬件缺失依据），交由主控隔离留痕。',
+    '- **严格遵守 `d21x.json` `nativePort.allowlist` 命名白名单**：',
+    '  - 仅允许新建/改写符合白名单的文件：`bsp/artinchip/drv/<drv>/<name>_native.{c,h}`、`bsp/artinchip/include/drv/aic_drv_<drv>_native.h`、`bsp/examples/<ex>/test_<drv>_native.c`（以及主控指定的原生核心文件）。',
+    '  - **严禁在驱动目录内新建未跟踪的 `SConscript` / `Kconfig` 或非 `*_native.{c,h}` 文件**（会直接触发 `untouched_proof` 门禁失败！）。',
+    '- **严格区分 `handoff_notes` 与 `hard_blockers`**：',
+    '  - 常规主控接续工作（例如：需要在顶层/驱动目录 `SConscript` 追加 `src += Glob(\'..._native.c\')`、调整共享 `Kconfig`/`defconfig`、`aic_native_init.c` 注册、执行 `scons` 编译与 `nm` 纯度扫描）**必须写入 `handoff_notes`**，同时保持 `status: "completed"` 和 `hard_blockers: []`！',
+    '  - **仅当**确认遇到外部不可抗力硬阻塞（如开发板无该外设硬件/原理图未引出，或厂商原始源码缺失底层 HAL 符号/存在固有缺陷）导致本驱动无法完成时，才将 `status` 设为 `"blocked"`，在 `hard_blockers` 写明精确根因（文件/行号/报错或硬件缺失依据），并设置 `blocker_type` 为 `"hardware_missing"` 或 `"vendor_code_defect"`，不要反复空转。',
     '',
     '## 分片任务说明',
     shard.task,
     '',
     '## 输出要求',
-    'status 取 completed、blocked 或 failed。未完成请如实标记阻塞或失败。',
+    'status 取 completed、blocked 或 failed。常规需主控执行的构建/共享接线写入 handoff_notes（不要误填 hard_blockers）。',
     params.structured ? '必须调用 structured_output 提交结果，参数示例如下：' : '在回复末尾输出一个 JSON 代码块：',
     '```json',
     JSON.stringify(
@@ -601,7 +690,8 @@ function buildWorkerPrompt(params: {
         drivers: shard.drivers,
         changed_files: [],
         summary: '简明总结本分片发现/改写结果',
-        blockers: [],
+        handoff_notes: ['需要主控合入的 SConscript/Kconfig 改动或 scons/nm 验证事项（可选）'],
+        hard_blockers: [],
         evidence_draft: '可供主控合入步骤证据的要点（可选）',
       },
       null,
@@ -828,11 +918,12 @@ async function persistWaveTelemetry(
   }
 }
 
-const DRIVER_CLASSES_PROBE_SCRIPT = `
+const SCOPED_WRITE_PREFLIGHT_SCRIPT = `
 const fs = require('node:fs');
 const path = require('node:path');
+const req = JSON.parse(fs.readFileSync(0, 'utf8'));
 const root = process.cwd();
-const out = {};
+const driverClasses = {};
 try {
   const platDir = path.join(root, '.drvport', 'platforms');
   if (fs.existsSync(platDir)) {
@@ -843,7 +934,7 @@ try {
         const md = pj && pj.evidence && pj.evidence.nativeSurvey && pj.evidence.nativeSurvey.masterData;
         if (md && typeof md === 'object') {
           for (const [k, v] of Object.entries(md)) {
-            if (v && typeof v.class === 'string') out[k.toLowerCase()] = v.class;
+            if (v && typeof v.class === 'string') driverClasses[k.toLowerCase()] = v.class;
           }
         }
       } catch {}
@@ -858,31 +949,410 @@ try {
     for (const r of rows) {
       const name = String((r && (r.driver || r.name || r.id)) || '').trim().toLowerCase();
       const cls = r && (r.class || r.category);
-      if (name && typeof cls === 'string') out[name] = cls;
+      if (name && typeof cls === 'string') driverClasses[name] = cls;
     }
   }
 } catch {}
-process.stdout.write(JSON.stringify(out));
+
+let hasFetchEvidence = false;
+let sdkPrefix = null;
+function resolveRelCandidate(v, keyName) {
+  if (typeof v !== 'string' || !v.trim()) return null;
+  let rel = path.isAbsolute(v) ? path.relative(root, v) : v;
+  if (rel.startsWith('..') && path.isAbsolute(v)) {
+    try {
+      rel = path.relative(fs.realpathSync(root), fs.realpathSync(v));
+    } catch {}
+  }
+  rel = rel.replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/\\/+$/, '');
+  if (!rel || rel === '.' || rel.startsWith('..')) return null;
+  if (keyName === 'bsp_root' && /(?:^|\\/)bsp$/i.test(rel)) {
+    rel = rel.replace(/(?:^|\\/)bsp$/i, '').replace(/\\/+$/, '');
+  }
+  return rel && fs.existsSync(path.join(root, rel)) ? rel : null;
+}
+const fetchCandidates = [path.join(root, '.drvport', 'evidence', 'fetch.json')];
+if (req.runId) {
+  fetchCandidates.push(path.join(root, '.hm2b', 'runs', String(req.runId), 'evidence', 'fetch.json'));
+}
+for (const fc of fetchCandidates) {
+  if (!fs.existsSync(fc)) continue;
+  hasFetchEvidence = true;
+  try {
+    const fj = JSON.parse(fs.readFileSync(fc, 'utf8'));
+    const facts = (fj && fj.facts && typeof fj.facts === 'object') ? fj.facts : fj;
+    if (facts && typeof facts === 'object') {
+      for (const k of ['repo_dir', 'sdk_root', 'SDK_ROOT', 'vendor_root', 'compile_root', 'bsp_root', 'vendor_dir', 'sdk_dir']) {
+        const rel = resolveRelCandidate(facts[k], k);
+        if (rel) {
+          sdkPrefix = rel;
+          break;
+        }
+      }
+    }
+    if (sdkPrefix) break;
+  } catch {}
+}
+if (!sdkPrefix) {
+  const probePath = path.join(root, '.drvport', 'fetch-probe.json');
+  if (fs.existsSync(probePath)) {
+    hasFetchEvidence = true;
+    try {
+      const pj = JSON.parse(fs.readFileSync(probePath, 'utf8'));
+      for (const k of ['SDK_ROOT', 'sdk_root', 'repo_dir']) {
+        const rel = resolveRelCandidate(pj && pj[k], k);
+        if (rel) {
+          sdkPrefix = rel;
+          break;
+        }
+      }
+    } catch {}
+  }
+}
+if (!sdkPrefix && !fs.existsSync(path.join(root, 'bsp'))) {
+  const codeDir = path.join(root, 'code');
+  try {
+    if (fs.existsSync(codeDir)) {
+      for (const e of fs.readdirSync(codeDir, { withFileTypes: true })) {
+        if (e.isDirectory() && fs.existsSync(path.join(codeDir, e.name, 'bsp'))) {
+          sdkPrefix = 'code/' + e.name;
+          break;
+        }
+      }
+    }
+  } catch {}
+  if (!sdkPrefix) {
+    for (const cand of ['code/sdk', 'sdk', 'vendor']) {
+      if (fs.existsSync(path.join(root, cand, 'bsp'))) {
+        sdkPrefix = cand;
+        break;
+      }
+    }
+  }
+}
+
+const existingPaths = [];
+const checkPaths = Array.isArray(req.paths) ? req.paths : [];
+const checked = new Set();
+for (const raw of checkPaths) {
+  if (typeof raw !== 'string' || !raw) continue;
+  const p = raw.replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/\\/+$/, '');
+  const parent = path.posix.dirname(p);
+  for (const item of [p, parent]) {
+    if (!item || item === '.' || checked.has(item)) continue;
+    checked.add(item);
+    try {
+      if (fs.existsSync(path.join(root, item))) existingPaths.push(item);
+    } catch {}
+  }
+}
+
+process.stdout.write(JSON.stringify({ driverClasses, hasFetchEvidence, sdkPrefix, existingPaths }));
 `;
 
-async function loadDriverClassesFromTarget(
+function probeScopedWritePreflightLocal(
+  root: string,
+  runId: string | undefined,
+  writePaths: string[],
+): { driverClasses: Record<string, string>; workspaceLayout?: ParallelWorkspaceLayout } {
+  const driverClasses: Record<string, string> = {};
+  try {
+    const platDir = path.join(root, '.drvport', 'platforms');
+    if (fs.existsSync(platDir)) {
+      for (const f of fs.readdirSync(platDir)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const pj = JSON.parse(fs.readFileSync(path.join(platDir, f), 'utf8')) as {
+            evidence?: { nativeSurvey?: { masterData?: Record<string, { class?: unknown }> } };
+          };
+          const md = pj?.evidence?.nativeSurvey?.masterData;
+          if (md && typeof md === 'object') {
+            for (const [k, v] of Object.entries(md)) {
+              if (v && typeof v.class === 'string') driverClasses[k.toLowerCase()] = v.class;
+            }
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  try {
+    const inv = path.join(root, '.drvport', 'native-inventory.json');
+    if (fs.existsSync(inv)) {
+      const ij = JSON.parse(fs.readFileSync(inv, 'utf8')) as {
+        drivers?: Array<Record<string, unknown>>;
+        units?: Array<Record<string, unknown>>;
+      };
+      const rows = Array.isArray(ij?.drivers) ? ij.drivers : Array.isArray(ij?.units) ? ij.units : [];
+      for (const r of rows) {
+        const name = String(r?.driver ?? r?.name ?? r?.id ?? '').trim().toLowerCase();
+        const cls = r?.class ?? r?.category;
+        if (name && typeof cls === 'string') driverClasses[name] = cls;
+      }
+    }
+  } catch {}
+
+  let hasFetchEvidence = false;
+  let sdkPrefix: string | undefined;
+  const resolveRelCandidate = (v: unknown, keyName: string): string | undefined => {
+    if (typeof v !== 'string' || !v.trim()) return undefined;
+    let rel = path.isAbsolute(v) ? path.relative(root, v) : v;
+    if (rel.startsWith('..') && path.isAbsolute(v)) {
+      try {
+        rel = path.relative(fs.realpathSync(root), fs.realpathSync(v));
+      } catch {}
+    }
+    rel = rel.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!rel || rel === '.' || rel.startsWith('..')) return undefined;
+    if (keyName === 'bsp_root' && /(?:^|\/)bsp$/i.test(rel)) {
+      rel = rel.replace(/(?:^|\/)bsp$/i, '').replace(/\/+$/, '');
+    }
+    return rel && fs.existsSync(path.join(root, rel)) ? rel : undefined;
+  };
+  const fetchCandidates = [path.join(root, '.drvport', 'evidence', 'fetch.json')];
+  if (runId) {
+    fetchCandidates.push(path.join(root, '.hm2b', 'runs', String(runId), 'evidence', 'fetch.json'));
+  }
+  for (const fc of fetchCandidates) {
+    if (!fs.existsSync(fc)) continue;
+    hasFetchEvidence = true;
+    try {
+      const fj = JSON.parse(fs.readFileSync(fc, 'utf8')) as Record<string, unknown>;
+      const facts = fj?.facts && typeof fj.facts === 'object' ? (fj.facts as Record<string, unknown>) : fj;
+      for (const k of ['repo_dir', 'sdk_root', 'SDK_ROOT', 'vendor_root', 'compile_root', 'bsp_root', 'vendor_dir', 'sdk_dir']) {
+        const rel = resolveRelCandidate(facts[k], k);
+        if (rel) {
+          sdkPrefix = rel;
+          break;
+        }
+      }
+      if (sdkPrefix) break;
+    } catch {}
+  }
+  if (!sdkPrefix) {
+    const probePath = path.join(root, '.drvport', 'fetch-probe.json');
+    if (fs.existsSync(probePath)) {
+      hasFetchEvidence = true;
+      try {
+        const pj = JSON.parse(fs.readFileSync(probePath, 'utf8')) as Record<string, unknown>;
+        for (const k of ['SDK_ROOT', 'sdk_root', 'repo_dir']) {
+          const rel = resolveRelCandidate(pj[k], k);
+          if (rel) {
+            sdkPrefix = rel;
+            break;
+          }
+        }
+      } catch {}
+    }
+  }
+  if (!sdkPrefix && !fs.existsSync(path.join(root, 'bsp'))) {
+    const codeDir = path.join(root, 'code');
+    try {
+      if (fs.existsSync(codeDir)) {
+        for (const e of fs.readdirSync(codeDir, { withFileTypes: true })) {
+          if (e.isDirectory() && fs.existsSync(path.join(codeDir, e.name, 'bsp'))) {
+            sdkPrefix = `code/${e.name}`;
+            break;
+          }
+        }
+      }
+    } catch {}
+    if (!sdkPrefix) {
+      for (const cand of ['code/sdk', 'sdk', 'vendor']) {
+        if (fs.existsSync(path.join(root, cand, 'bsp'))) {
+          sdkPrefix = cand;
+          break;
+        }
+      }
+    }
+  }
+
+  const existingPaths = new Set<string>();
+  const checked = new Set<string>();
+  for (const raw of writePaths.slice(0, 128)) {
+    const p = raw.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    const parent = path.posix.dirname(p);
+    for (const item of [p, parent]) {
+      if (!item || item === '.' || checked.has(item)) continue;
+      checked.add(item);
+      try {
+        if (fs.existsSync(path.join(root, item))) existingPaths.add(item);
+      } catch {}
+    }
+  }
+
+  return {
+    driverClasses,
+    ...(hasFetchEvidence || sdkPrefix
+      ? { workspaceLayout: { sdkPrefix, hasFetchEvidence, existingPaths } }
+      : {}),
+  };
+}
+
+async function loadScopedWritePreflightFromTarget(
   target: DrvportExecutionTarget,
+  runId: string | undefined,
+  writePaths: string[],
   signal?: AbortSignal,
-): Promise<Record<string, string>> {
-  const res = await execArgvInTarget(target, ['node', '-e', DRIVER_CLASSES_PROBE_SCRIPT], {
+): Promise<{ driverClasses: Record<string, string>; workspaceLayout?: ParallelWorkspaceLayout }> {
+  if (target.mode === 'local') {
+    return probeScopedWritePreflightLocal(target.linuxWorkdir, runId, writePaths);
+  }
+  const res = await execArgvInTarget(target, ['node', '-e', SCOPED_WRITE_PREFLIGHT_SCRIPT], {
+    input: JSON.stringify({ runId: runId ?? null, paths: writePaths.slice(0, 128) }),
     timeoutMs: 5_000,
     signal,
   });
-  if (res.exitCode !== 0 || !res.stdout.trim()) return {};
+  if (res.exitCode !== 0 || !res.stdout.trim()) return { driverClasses: {} };
   try {
-    const parsed = JSON.parse(res.stdout.trim()) as Record<string, unknown>;
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'string') out[k.toLowerCase()] = v;
+    const parsed = JSON.parse(res.stdout.trim()) as {
+      driverClasses?: Record<string, unknown>;
+      hasFetchEvidence?: boolean;
+      sdkPrefix?: string | null;
+      existingPaths?: unknown[];
+    };
+    const driverClasses: Record<string, string> = {};
+    if (parsed.driverClasses && typeof parsed.driverClasses === 'object') {
+      for (const [k, v] of Object.entries(parsed.driverClasses)) {
+        if (typeof v === 'string') driverClasses[k.toLowerCase()] = v;
+      }
     }
-    return out;
+    const existingPaths = new Set<string>(
+      Array.isArray(parsed.existingPaths)
+        ? parsed.existingPaths.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [],
+    );
+    const hasLayout = Boolean(parsed.hasFetchEvidence || parsed.sdkPrefix);
+    return {
+      driverClasses,
+      ...(hasLayout
+        ? {
+            workspaceLayout: {
+              sdkPrefix: typeof parsed.sdkPrefix === 'string' && parsed.sdkPrefix ? parsed.sdkPrefix : undefined,
+              hasFetchEvidence: parsed.hasFetchEvidence === true,
+              existingPaths,
+            },
+          }
+        : {}),
+    };
   } catch {
-    return {};
+    return { driverClasses: {} };
+  }
+}
+
+interface PersistedParallelSettingsStore {
+  schema: 'dsh.drvport.parallel-settings/v1';
+  updatedAt: string;
+  global?: ParallelSessionSettings;
+  workspaces: Record<string, ParallelSessionSettings>;
+  sessions: Record<string, ParallelSessionSettings>;
+}
+
+const MAX_PERSISTED_SETTING_ENTRIES = 50;
+
+export function getParallelSettingsFilePath(): string {
+  const dshHome = process.env.DSH_HOME?.trim();
+  const base = dshHome
+    ? path.join(path.resolve(expandHome(dshHome)), 'deveco-device')
+    : path.join(os.homedir(), '.dsh', 'deveco-device');
+  return path.join(base, 'parallel-settings.json');
+}
+
+function normalizeWorkspaceSettingKey(workspaceDir?: string): string | null {
+  const raw = workspaceDir?.trim();
+  if (!raw) return null;
+  const resolved = path.resolve(raw);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function sanitizePersistedSettings(raw: unknown): ParallelSessionSettings | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.enabled !== 'boolean') return null;
+  return {
+    enabled: obj.enabled,
+    maxConcurrency: clampConcurrency(obj.maxConcurrency, DEFAULT_CONCURRENCY),
+    timeoutSec: clampTimeoutSec(obj.timeoutSec, DEFAULT_TIMEOUT_SEC),
+  };
+}
+
+export function loadPersistedParallelSettings(): PersistedParallelSettingsStore {
+  const empty: PersistedParallelSettingsStore = {
+    schema: 'dsh.drvport.parallel-settings/v1',
+    updatedAt: '',
+    workspaces: {},
+    sessions: {},
+  };
+  const file = getParallelSettingsFilePath();
+  if (!fs.existsSync(file)) return empty;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+    const workspaces: Record<string, ParallelSessionSettings> = {};
+    if (parsed.workspaces && typeof parsed.workspaces === 'object' && !Array.isArray(parsed.workspaces)) {
+      for (const [k, v] of Object.entries(parsed.workspaces as Record<string, unknown>)) {
+        const clean = sanitizePersistedSettings(v);
+        if (clean) workspaces[k] = clean;
+      }
+    }
+    const sessions: Record<string, ParallelSessionSettings> = {};
+    if (parsed.sessions && typeof parsed.sessions === 'object' && !Array.isArray(parsed.sessions)) {
+      for (const [k, v] of Object.entries(parsed.sessions as Record<string, unknown>)) {
+        const clean = sanitizePersistedSettings(v);
+        if (clean) sessions[k] = clean;
+      }
+    }
+    const global = sanitizePersistedSettings(parsed.global) ?? undefined;
+    return {
+      schema: 'dsh.drvport.parallel-settings/v1',
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+      ...(global ? { global } : {}),
+      workspaces,
+      sessions,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function pruneRecord<T>(rec: Record<string, T>, max: number): Record<string, T> {
+  const keys = Object.keys(rec);
+  if (keys.length <= max) return rec;
+  const trimmed: Record<string, T> = {};
+  for (const k of keys.slice(keys.length - max)) {
+    trimmed[k] = rec[k];
+  }
+  return trimmed;
+}
+
+function savePersistedParallelSettings(
+  sessionId: string | undefined,
+  settings: ParallelSessionSettings,
+  workspaceDir?: string,
+): void {
+  try {
+    const file = getParallelSettingsFilePath();
+    const store = loadPersistedParallelSettings();
+    const sid = sessionId?.trim();
+    const wsKey = normalizeWorkspaceSettingKey(workspaceDir);
+    if (sid) {
+      delete store.sessions[sid];
+      store.sessions[sid] = { ...settings };
+      store.sessions = pruneRecord(store.sessions, MAX_PERSISTED_SETTING_ENTRIES);
+    } else {
+      store.global = { ...settings };
+    }
+    if (wsKey) {
+      delete store.workspaces[wsKey];
+      store.workspaces[wsKey] = { ...settings };
+      store.workspaces = pruneRecord(store.workspaces, MAX_PERSISTED_SETTING_ENTRIES);
+    }
+    store.updatedAt = new Date().toISOString();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmp, file);
+  } catch {
+    // Settings persistence is best-effort and must never fail command execution
   }
 }
 
@@ -953,19 +1423,32 @@ export class DrvportParallelManager {
     };
   }
 
-  getSettings(sessionId?: string): ParallelSessionSettings {
+  getSettings(sessionId?: string, workspaceDir?: string): ParallelSessionSettings {
     const key = sessionId?.trim() || '__global__';
-    const override = this.sessionSettings.get(key) ?? this.sessionSettings.get('__global__');
-    const base = this.defaultSettings();
-    return override ? { ...override } : base;
+    const inMemory = this.sessionSettings.get(key) ?? this.sessionSettings.get('__global__');
+    if (inMemory) return { ...inMemory };
+
+    const persisted = loadPersistedParallelSettings();
+    const sid = sessionId?.trim();
+    const wsKey = normalizeWorkspaceSettingKey(workspaceDir ?? getActiveConfig().projectDir);
+    const restored =
+      (sid ? persisted.sessions[sid] : undefined) ??
+      (wsKey ? persisted.workspaces[wsKey] : undefined) ??
+      persisted.global;
+    if (restored) {
+      return { ...restored };
+    }
+    return this.defaultSettings();
   }
 
   updateSettings(
     sessionId: string | undefined,
     patch: Partial<ParallelSessionSettings>,
+    workspaceDir?: string,
   ): ParallelSessionSettings {
     const key = sessionId?.trim() || '__global__';
-    const cur = this.getSettings(sessionId);
+    const effectiveWs = workspaceDir ?? getActiveConfig().projectDir;
+    const cur = this.getSettings(sessionId, effectiveWs);
     const next: ParallelSessionSettings = {
       enabled: typeof patch.enabled === 'boolean' ? patch.enabled : cur.enabled,
       maxConcurrency:
@@ -974,6 +1457,7 @@ export class DrvportParallelManager {
         patch.timeoutSec !== undefined ? clampTimeoutSec(patch.timeoutSec, cur.timeoutSec) : cur.timeoutSec,
     };
     this.sessionSettings.set(key, next);
+    savePersistedParallelSettings(sessionId, next, effectiveWs);
     this.emitChange(sessionId || '', 'parallel-config-updated');
     return next;
   }
@@ -1125,7 +1609,7 @@ export class DrvportParallelManager {
     if (signal.aborted) return reject('派发已取消。');
     const validation = validateParallelPlan(plan, target);
     if (!validation.ok) return reject(`并发分片方案校验未通过：\n- ${validation.errors.join('\n- ')}`);
-    if (!this.getSettings(parentSessionId).enabled) return reject('当前会话已关闭并发，请串行执行。');
+    if (!this.getSettings(parentSessionId, target.hostWorkspaceDir).enabled) return reject('当前会话已关闭并发，请串行执行。');
 
     const status = await queryRunStatus(target, parentSessionId, signal).catch(() => null);
     if (signal.aborted) return reject('派发已取消。');
@@ -1133,19 +1617,25 @@ export class DrvportParallelManager {
       return reject('当前父会话没有匹配的活动步骤，请用 /hm2b-status 核对会话、运行状态和 step_id。');
     }
     if (plan.mode === 'scoped_write') {
-      const distinctDrivers = new Set(validation.normalizedShards.flatMap((s) => s.drivers.map((d) => d.toLowerCase())));
-      if (distinctDrivers.size >= 2) {
-        const driverClasses = await loadDriverClassesFromTarget(target, signal).catch(() => undefined);
-        if (signal.aborted) return reject('派发已取消。');
-        if (driverClasses && Object.keys(driverClasses).length > 0) {
-          const batchCheck = validateParallelPlan(plan, target, driverClasses);
-          if (!batchCheck.ok) {
-            return reject(`并发分片方案校验未通过：\n- ${batchCheck.errors.join('\n- ')}`);
-          }
+      const allDeclaredPaths = validation.normalizedShards.flatMap((s) => s.writePaths);
+      const preflight = await loadScopedWritePreflightFromTarget(target, status.runId, allDeclaredPaths, signal).catch(
+        () => ({ driverClasses: {} as Record<string, string>, workspaceLayout: undefined }),
+      );
+      if (signal.aborted) return reject('派发已取消。');
+      const hasClasses = Object.keys(preflight.driverClasses).length > 0;
+      if (hasClasses || preflight.workspaceLayout) {
+        const deepCheck = validateParallelPlan(
+          plan,
+          target,
+          hasClasses ? preflight.driverClasses : undefined,
+          preflight.workspaceLayout,
+        );
+        if (!deepCheck.ok) {
+          return reject(`并发分片方案校验未通过：\n- ${deepCheck.errors.join('\n- ')}`);
         }
       }
     }
-    const settings = this.getSettings(parentSessionId);
+    const settings = this.getSettings(parentSessionId, target.hostWorkspaceDir);
     if (!settings.enabled) return reject('当前会话已关闭并发，请串行执行。');
     const subagents = readService<SubagentRuntime>(ctx, 'subagents');
     if (!subagents || typeof subagents.startActivation !== 'function') {
@@ -1188,6 +1678,7 @@ export class DrvportParallelManager {
       lastTelemetryEmitAt: 0,
       guardDenials: 0,
       changedFiles: [],
+      handoffNotes: [],
       blockers: [],
       warnings: [],
       abortController: new AbortController(),
@@ -1284,13 +1775,39 @@ export class DrvportParallelManager {
         Object.assign(worker, parsed);
         const distro = target.mode === 'wsl' ? target.distro : undefined;
         const scopes = worker.writePaths.map(p => scopeKey(p, target));
+        const actualEdited = [...worker.editedFiles];
+        const validatedChanged: string[] = [];
         for (const file of worker.changedFiles) {
           const rel = normalizeScopePath(file, target.linuxWorkdir, distro);
-          if (!rel || isProtectedPath(rel) || !isPathAllowedByScopes(scopeKey(rel, target), scopes)) {
-            worker.warnings.push(`自报改动文件 "${file}" 超出声明写域，请主控复核`);
-            worker.status = 'failed';
+          if (rel && !isProtectedPath(rel) && isPathAllowedByScopes(scopeKey(rel, target), scopes)) {
+            validatedChanged.push(rel);
+            continue;
           }
+          // Reconcile benign self-report formatting quirks (e.g. bare filename, backticks, or leading `./`)
+          // against authoritative disk-written `worker.editedFiles` (already allowlist-verified).
+          const cleaned = file
+            .trim()
+            .replace(/^[`'"]+|[`'"]+$/g, '')
+            .replace(/\\/g, '/')
+            .replace(/^\.\//, '')
+            .replace(/^\/+/, '');
+          const matchedActual =
+            !file.includes('..') && cleaned && actualEdited.length > 0
+              ? actualEdited.filter((e) => {
+                  const ek = scopeKey(e, target);
+                  const ck = scopeKey(cleaned, target);
+                  return ek === ck || ek.endsWith(`/${ck}`);
+                })
+              : [];
+          if (matchedActual.length === 1) {
+            validatedChanged.push(matchedActual[0]);
+            worker.warnings.push(`自报路径 "${file}" 已自动归一为实际写入路径 "${matchedActual[0]}"`);
+            continue;
+          }
+          worker.warnings.push(`自报改动文件 "${file}" 超出声明写域，请主控复核`);
+          worker.status = 'failed';
         }
+        worker.changedFiles = [...new Set([...actualEdited, ...validatedChanged])];
       } catch (err) {
         worker.status = 'failed';
         worker.error = err instanceof Error ? err.message : String(err);
@@ -1338,23 +1855,36 @@ export class DrvportParallelManager {
     }
 
     const finishedAt = Date.now();
-    const outcomes: ParallelWorkerOutcome[] = workers.map((w) => ({
-      shardId: w.shardId,
-      label: w.label,
-      ...(w.childSessionId ? { childSessionId: w.childSessionId } : {}),
-      status: w.status,
-      drivers: w.drivers,
-      writePaths: w.writePaths,
-      durationSec: Math.max(0, Math.round(((w.finishedAt ?? finishedAt) - w.startedAt) / 1000)),
-      guardDenials: w.guardDenials,
-      ...(w.lastDenialReason ? { lastDenialReason: w.lastDenialReason } : {}),
-      summary: w.summary || w.error || '',
-      changedFiles: w.changedFiles,
-      blockers: w.blockers,
-      ...(w.evidenceDraft !== undefined ? { evidenceDraft: w.evidenceDraft } : {}),
-      warnings: w.warnings,
-      ...(w.error ? { error: w.error } : {}),
-    }));
+    const outcomes: ParallelWorkerOutcome[] = workers.map((w) => {
+      // Authoritative merge: always include real disk-written `w.editedFiles` so timed-out,
+      // max-tokens, errored, or malformed-JSON workers never hide dirty files from the Lead agent.
+      const mergedChangedFiles = [...new Set([...w.editedFiles, ...w.changedFiles])];
+      const warnings = [...w.warnings];
+      if (w.status !== 'completed' && w.editedFiles.size > 0) {
+        warnings.push(
+          `该分片在 ${w.status} 前已在磁盘写入 ${w.editedFiles.size} 个文件（${[...w.editedFiles].join(', ')}），主控须回滚清理或接续完成，避免残留未跟踪脏文件破坏 untouched_proof。`,
+        );
+      }
+      return {
+        shardId: w.shardId,
+        label: w.label,
+        ...(w.childSessionId ? { childSessionId: w.childSessionId } : {}),
+        status: w.status,
+        drivers: w.drivers,
+        writePaths: w.writePaths,
+        durationSec: Math.max(0, Math.round(((w.finishedAt ?? finishedAt) - w.startedAt) / 1000)),
+        guardDenials: w.guardDenials,
+        ...(w.lastDenialReason ? { lastDenialReason: w.lastDenialReason } : {}),
+        summary: w.summary || w.error || '',
+        changedFiles: mergedChangedFiles,
+        handoffNotes: w.handoffNotes,
+        blockers: w.blockers,
+        ...(w.blockerType ? { blockerType: w.blockerType } : {}),
+        ...(w.evidenceDraft !== undefined ? { evidenceDraft: w.evidenceDraft } : {}),
+        warnings,
+        ...(w.error ? { error: w.error } : {}),
+      };
+    });
 
     // Persist per-wave and per-driver duration telemetry under `.hm2b/runs/.hooks/telemetry-<runId>.json`
     // BEFORE emitting wave-finished so a refresh triggered by the event already sees the new durations.
@@ -1486,11 +2016,18 @@ export class DrvportParallelManager {
       return { ok: false, message: '无效的会话或并发控制请求。' };
     }
     if (req.kind === 'set-config') {
-      const updated = this.updateSettings(sessionId, {
-        ...(typeof req.enabled === 'boolean' ? { enabled: req.enabled } : {}),
-        ...(req.maxConcurrency !== undefined ? { maxConcurrency: req.maxConcurrency } : {}),
-        ...(req.timeoutSec !== undefined ? { timeoutSec: req.timeoutSec } : {}),
-      });
+      const agents = readService<{ get?: (id: string) => Agent | undefined }>(ctx, 'agents');
+      const agent = sessionId ? agents?.get?.(sessionId) : undefined;
+      const wsDir = resolveSessionDirectory(ctx, agent);
+      const updated = this.updateSettings(
+        sessionId,
+        {
+          ...(typeof req.enabled === 'boolean' ? { enabled: req.enabled } : {}),
+          ...(req.maxConcurrency !== undefined ? { maxConcurrency: req.maxConcurrency } : {}),
+          ...(req.timeoutSec !== undefined ? { timeoutSec: req.timeoutSec } : {}),
+        },
+        wsDir,
+      );
       return {
         ok: true,
         message: `并发设置已更新：${updated.enabled ? '已开启' : '已关闭'}，最大并发 ${updated.maxConcurrency}，超时 ${formatParallelTimeout(updated.timeoutSec)}。`,
@@ -1514,7 +2051,10 @@ export class DrvportParallelManager {
    * Build the serializable `ParallelPanelState` snapshot for the Right Sidebar Panel & `/hm2b-parallel`.
    */
   getPanelState(ctx: Context, sessionId: string): ParallelPanelState {
-    const settings = this.getSettings(sessionId);
+    const agents = readService<{ get?: (id: string) => Agent | undefined }>(ctx, 'agents');
+    const agent = sessionId ? agents?.get?.(sessionId) : undefined;
+    const wsDir = resolveSessionDirectory(ctx, agent);
+    const settings = this.getSettings(sessionId, wsDir);
     const subagents = readService<SubagentRuntime>(ctx, 'subagents');
     const hostMaxConcurrency =
       typeof subagents?.maxActiveSubagents === 'number' && subagents.maxActiveSubagents > 0

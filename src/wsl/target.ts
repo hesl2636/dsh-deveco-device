@@ -9,7 +9,7 @@
  *
  * On Linux / native WSL, always resolves to `{ mode: 'local', linuxWorkdir }`.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -48,6 +48,7 @@ export type DrvportExecutionTarget =
 const IGNORED_WSL_DISTROS = new Set(['docker-desktop', 'docker-desktop-data']);
 const homeDirCache = new Map<string, string>();
 let distroCache: { at: number; items: WslDistroInfo[] } | null = null;
+let distroInFlight: Promise<WslDistroInfo[]> | null = null;
 const DISTRO_CACHE_TTL_MS = 60_000;
 
 /**
@@ -94,8 +95,78 @@ export function decodeWslOutput(buf: Buffer): string {
   return buf.toString('utf8');
 }
 
+function parseWslDistroListOutput(raw: Buffer): WslDistroInfo[] {
+  const text = decodeWslOutput(raw);
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\0/g, '').trimEnd())
+    .filter((l) => l.trim().length > 0);
+
+  const items: WslDistroInfo[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // Skip header line ("NAME STATE VERSION")
+    if (i === 0 && /NAME/i.test(line) && /STATE/i.test(line)) continue;
+    const isDefault = /^\s*\*/.test(line);
+    const cleaned = line.replace(/^\s*\*?\s*/, '');
+    const parts = cleaned.split(/\s{2,}/).filter(Boolean);
+    if (parts.length < 2) continue;
+    const name = parts[0].trim();
+    const state = parts[1].trim();
+    const version = Number.parseInt(parts[2] ?? '2', 10) || 2;
+    if (!name) continue;
+    items.push({ name, state, version, isDefault });
+  }
+  return items;
+}
+
 /**
- * Enumerate installed WSL distributions via `wsl.exe -l -v`.
+ * Enumerate installed WSL distributions asynchronously via `wsl.exe -l -v`
+ * without blocking the Node.js event loop. Deduplicates concurrent in-flight probes.
+ */
+export async function listWslDistrosAsync(options?: { bypassCache?: boolean }): Promise<WslDistroInfo[]> {
+  if (process.platform !== 'win32') return [];
+  if (!options?.bypassCache && distroCache && Date.now() - distroCache.at < DISTRO_CACHE_TTL_MS) {
+    return distroCache.items;
+  }
+  if (!options?.bypassCache && distroInFlight) {
+    return distroInFlight;
+  }
+
+  const probe = new Promise<WslDistroInfo[]>((resolve) => {
+    execFile(
+      'wsl.exe',
+      ['-l', '-v'],
+      {
+        windowsHide: true,
+        timeout: 8_000,
+        encoding: 'buffer',
+      },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve(distroCache?.items ?? []);
+          return;
+        }
+        const items = parseWslDistroListOutput(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+        distroCache = { at: Date.now(), items };
+        resolve(items);
+      },
+    );
+  }).finally(() => {
+    if (distroInFlight === probe) {
+      distroInFlight = null;
+    }
+  });
+
+  if (!options?.bypassCache) {
+    distroInFlight = probe;
+  }
+  return probe;
+}
+
+/**
+ * Enumerate installed WSL distributions synchronously via `wsl.exe -l -v`.
+ * Prefer `listWslDistrosAsync` in async paths (panel snapshot, slash commands, tools).
  */
 export function listWslDistros(options?: { bypassCache?: boolean }): WslDistroInfo[] {
   if (process.platform !== 'win32') return [];
@@ -109,27 +180,7 @@ export function listWslDistros(options?: { bypassCache?: boolean }): WslDistroIn
       timeout: 8_000,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const text = decodeWslOutput(raw);
-    const lines = text
-      .split(/\r?\n/)
-      .map((l) => l.replace(/\0/g, '').trimEnd())
-      .filter((l) => l.trim().length > 0);
-
-    const items: WslDistroInfo[] = [];
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      // Skip header line ("NAME STATE VERSION")
-      if (i === 0 && /NAME/i.test(line) && /STATE/i.test(line)) continue;
-      const isDefault = /^\s*\*/.test(line);
-      const cleaned = line.replace(/^\s*\*?\s*/, '');
-      const parts = cleaned.split(/\s{2,}/).filter(Boolean);
-      if (parts.length < 2) continue;
-      const name = parts[0].trim();
-      const state = parts[1].trim();
-      const version = Number.parseInt(parts[2] ?? '2', 10) || 2;
-      if (!name) continue;
-      items.push({ name, state, version, isDefault });
-    }
+    const items = parseWslDistroListOutput(raw);
     distroCache = { at: Date.now(), items };
     return items;
   } catch {

@@ -195,13 +195,34 @@ function runWslScript(
   // - Zero double quotes or newlines in Windows CreateProcess argv (avoids wsl.exe quoting bugs)
   // - Preserves stdin (fd 0) completely untouched for piping binary tar.gz or JSON payloads
   // - Runs inside `bash -lc` so user login PATH is initialized, with nvm/fnm/volta fallback
+  // - Wraps with Linux `timeout --kill-after=5s` so timeouts terminate the entire Linux process
+  //   group (killing orphan `scons` / `gcc` / `flock` children instead of only killing `wsl.exe`).
+  const timeoutMs = options?.timeoutMs ?? 60_000;
+  const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
   const b64 = Buffer.from(`${WSL_PATH_PREAMBLE}\n${bashScript}`, 'utf8').toString('base64');
-  const bootstrap = `source <(printf %s ${b64} | base64 -d)`;
+  const inner = `source <(printf %s ${b64} | base64 -d)`;
+  const bootstrap = `if command -v timeout >/dev/null 2>&1; then exec timeout --kill-after=5s ${timeoutSec}s bash -c ${shellQuotePosix(inner)}; else ${inner}; fi`;
+  const startedAt = Date.now();
+  // Allow Linux `timeout --kill-after=5s` grace window before host-side `wsl.exe` kill backstop.
+  const hostTimeoutMs = timeoutMs + 8_000;
   return spawnBuffered('wsl.exe', ['-d', distro, '--', 'bash', '-lc', bootstrap], {
     input: options?.input,
-    timeoutMs: options?.timeoutMs,
+    timeoutMs: hostTimeoutMs,
     signal: options?.signal,
     maxOutputBytes: options?.maxOutputBytes,
+  }).then((res) => {
+    if (
+      !res.timedOut &&
+      (res.exitCode === 124 || res.exitCode === 137) &&
+      Date.now() - startedAt >= timeoutMs - 500
+    ) {
+      return {
+        ...res,
+        timedOut: true,
+        stderr: `${res.stderr}\ntimeout after ${timeoutSec}s`.trim(),
+      };
+    }
+    return res;
   });
 }
 

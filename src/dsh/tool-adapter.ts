@@ -30,6 +30,8 @@ export interface AdaptToolOptions {
   nameOverride?: string;
   /** Optional cooperative timeout budget in ms. */
   timeoutMs?: number;
+  /** Pure synchronous classifier allowing DSH to run sibling calls in parallel. */
+  isConcurrencySafe?: (args: unknown) => boolean;
   /** Optional rich DSH UI card presenter for pending calls. */
   presentCall?: (args: unknown) => ToolCallView | undefined;
   /** Optional rich DSH UI card presenter for completed results. */
@@ -165,6 +167,7 @@ export function adaptToolFactory(
     description: probe.description,
     parameters: parameters as unknown as ToolDefinition['parameters'],
     ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options?.isConcurrencySafe ? { isConcurrencySafe: options.isConcurrencySafe } : {}),
     ...(options?.presentCall ? { presentCall: options.presentCall } : {}),
     ...(options?.presentResult ? { presentResult: options.presentResult } : {}),
     output: {

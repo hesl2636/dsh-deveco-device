@@ -276,13 +276,17 @@ function checkVsockExit(
 async function runProcessOnce(
   exe: string,
   args: string[],
-  opts: { cwd: string, stdin?: string, timeoutMs: number, useInterop: boolean },
+  opts: { cwd: string, stdin?: string, timeoutMs: number, useInterop: boolean, signal?: AbortSignal },
 ): Promise<ExecResult> {
   const maxAttempts = opts.useInterop ? VSOCK_RETRY_COUNT : 1;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (opts.signal?.aborted) {
+      return { stdout: '', stderr: 'aborted', exitCode: -1, error: 'aborted' };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const effectiveSignal = opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal;
 
     try {
       const child = spawn([exe, ...args], {
@@ -290,7 +294,7 @@ async function runProcessOnce(
         stdin: opts.stdin,
         stdout: 'pipe',
         stderr: 'pipe',
-        signal: controller.signal,
+        signal: effectiveSignal,
       });
 
       writeStdin(opts.stdin, child);
@@ -315,6 +319,9 @@ async function runProcessOnce(
       return { stdout: stdoutText, stderr: stderrText, exitCode, error: '' };
     } catch (err: unknown) {
       clearTimeout(timer);
+      if (opts.signal?.aborted) {
+        return { stdout: '', stderr: 'aborted', exitCode: -1, error: 'aborted' };
+      }
       const { result, retry } = handleProcessError(err, controller, attempt, maxAttempts);
       if (retry) {
         await sleep(VSOCK_RETRY_DELAY);
@@ -334,8 +341,11 @@ async function runProcessOnce(
 export async function runProcess(
   exe: string,
   args: string[],
-  opts: { cwd: string, stdin?: string, timeoutMs: number, useInterop: boolean },
+  opts: { cwd: string, stdin?: string, timeoutMs: number, useInterop: boolean, signal?: AbortSignal },
 ): Promise<ExecResult> {
+  if (opts.signal?.aborted) {
+    return { stdout: '', stderr: 'aborted', exitCode: -1, error: 'aborted' };
+  }
   if (opts.useInterop) {
     const pre = await ensureInterop();
     if (!pre.ok) {
@@ -344,6 +354,9 @@ export async function runProcess(
   }
   for (let attempt = 0; ; attempt++) {
     const r = await runProcessOnce(exe, args, opts);
+    if (r.error === 'aborted' || opts.signal?.aborted) {
+      return r;
+    }
     if (r.error !== 'vsock_failed' || !opts.useInterop || attempt >= 1) {
       return r;
     }

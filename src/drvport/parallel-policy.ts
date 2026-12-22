@@ -3,11 +3,74 @@ import { parseWslUncPath, type DrvportExecutionTarget } from '../wsl/target.js';
 import type { ParallelWorkerMode } from '../panel/types.js';
 
 const PROTECTED_PATH_PREFIXES = ['.hm2b', '.drvport/evidence', 'workflows', '.git'];
-const READ_TOOLS = new Set([
-  'read', 'read_file', 'readfile', 'view_file', 'list', 'list_dir', 'glob', 'grep',
-  'search', 'skill', 'load_skill', 'structured_output',
+/**
+ * Audited strictly read-only / skill / output tool names permitted for managed parallel workers.
+ * Never includes shell, write/edit/patch, network, subagent, or hardware/build tools.
+ */
+export const WORKER_READ_TOOLS = new Set([
+  'read', 'read_file', 'readfile', 'view_file', 'ls', 'list', 'list_dir', 'glob', 'grep',
+  'grep_search', 'find_files', 'search', 'skill', 'load_skill', 'structured_output',
+]);
+/**
+ * Known disallowed inherited tools to deny when `tools.restrict({ allow })` cannot be
+ * computed from `tools.getAll(agent)` (e.g. PTC `run_code` root or unknown child-own tools).
+ * In `@deepseek-ai/dsh-tools`, `deny` accepts any name without throwing.
+ */
+export const WORKER_FORBIDDEN_TOOLS: readonly string[] = Object.freeze([
+  'oh_wsl_exec',
+  'oh_wsl_env',
+  'oh_drvport_parallel',
+  'oh_drvport_install',
+  'oh_compile',
+  'oh_verify',
+  'oh_set',
+  'oh_flash_device',
+  'oh_jlink_flash',
+  'oh_jlink_debug',
+  'oh_serial',
+  'oh_keil',
+  'oh_source',
+  'oh_env',
+  'oh_l0_logs',
+  'oh_feedback',
+  'scaffold',
+  'conductor_plan',
+  'conductor_dispatch',
+  'conductor_status',
+  'conductor_checkpoint',
+  'bash',
+  'shell',
+  'exec',
+  'command',
+  'run_command',
+  'terminal',
+  'powershell',
+  'pwsh',
+  'write',
+  'write_file',
+  'edit',
+  'edit_file',
+  'multi_edit',
+  'apply_patch',
+  'patch',
+  'notebook_edit',
+  'delete_file',
+  'subagent',
+  'spawn_subagent',
+  'task',
+  'web_search',
+  'fetch',
 ]);
 const READ_OPS = new Set(['read', 'list', 'glob', 'grep']);
+
+/**
+ * Whether a tool name should remain visible to a managed parallel worker LLM
+ * when applying `agent.ctx.tools.restrict(...)` in `agent/created`.
+ */
+export function isWorkerToolVisible(toolName: string): boolean {
+  const name = toolName.trim().toLowerCase();
+  return name === 'oh_wsl_fs' || WORKER_READ_TOOLS.has(name);
+}
 
 export function scopeKey(value: string, target?: DrvportExecutionTarget): string {
   const caseInsensitive = target?.mode === 'wsl'
@@ -92,7 +155,7 @@ export type WorkerToolDecision =
 /** Only the file bridge has a fixed root and a single, verifiable mutation target. */
 export function checkWorkerTool(worker: WorkerFilePolicy, tool: string, input: unknown): WorkerToolDecision {
   const name = tool.trim().toLowerCase();
-  if (READ_TOOLS.has(name)) return { blocked: false };
+  if (WORKER_READ_TOOLS.has(name)) return { blocked: false };
   if (name !== 'oh_wsl_fs') {
     const shell = /bash|shell|exec|terminal|command|^(sh|cmd|pwsh|zsh)$/.test(name);
     return {

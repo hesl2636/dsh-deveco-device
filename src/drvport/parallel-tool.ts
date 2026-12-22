@@ -89,8 +89,12 @@ function formatWaveResult(res: ParallelWaveResult): string {
     if (w.error && w.error !== w.summary) {
       lines.push(`  - 错误：${w.error}`);
     }
+    if (w.handoffNotes.length > 0) {
+      lines.push(`  - 主控交接事项（handoff_notes）：${w.handoffNotes.join('；')}`);
+    }
     if (w.blockers.length > 0) {
-      lines.push(`  - 需主控处理/阻塞项：${w.blockers.join('；')}`);
+      const bType = w.blockerType ? ` [${w.blockerType}]` : '';
+      lines.push(`  - 硬阻塞（hard_blockers${bType}）：${w.blockers.join('；')}`);
     }
     for (const warn of w.warnings) {
       lines.push(`  - ⚠ ${warn}`);
@@ -98,16 +102,37 @@ function formatWaveResult(res: ParallelWaveResult): string {
   }
 
   if (!res.ok) {
-    const retryIds = res.workers
-      .filter((w) => w.status !== 'completed')
-      .map((w) => w.shardId);
-    lines.push('', `本波次未完成。已保留成功分片，请先处理阻塞项并复核或重跑未完成分片（${retryIds.join(', ') || '父任务已取消'}）。`);
+    const hardBlocked = res.workers.filter(
+      (w) =>
+        w.status === 'blocked' &&
+        (w.blockerType === 'hardware_missing' || w.blockerType === 'vendor_code_defect'),
+    );
+    const otherIncomplete = res.workers.filter(
+      (w) =>
+        w.status !== 'completed' &&
+        !(w.status === 'blocked' && (w.blockerType === 'hardware_missing' || w.blockerType === 'vendor_code_defect')),
+    );
+    const completedIds = res.workers.filter((w) => w.status === 'completed').map((w) => w.shardId);
+    if (hardBlocked.length > 0 && otherIncomplete.length === 0) {
+      lines.push(
+        '',
+        `本波次包含硬件/厂商源码受限硬阻塞分片（${hardBlocked.map((w) => w.shardId).join(', ')}），请立即隔离并仅清理上述受限分片的半成品改动、登记为后续 SKIP 证据；**保留并直接推进其余正常完成分片**（${completedIds.join(', ') || '无'}），切勿回滚整波或因单驱动硬件/厂商缺陷调用全局 hm2b pause。`,
+      );
+    } else {
+      const retryIds = res.workers
+        .filter((w) => w.status !== 'completed')
+        .map((w) => w.shardId);
+      lines.push(
+        '',
+        `本波次未全部完成。已保留正常完成分片（${completedIds.join(', ') || '无'}），请先核查阻塞/失败分片（${retryIds.join(', ') || '父任务已取消'}）：属外部硬件或厂商源码硬阻塞的驱动直接隔离留痕记 SKIP，其余异常分片按需清理脏文件后单独重跑。`,
+      );
+    }
   } else if (res.auditWarnings.length > 0) {
     lines.push('', '请先核实审计告警，补齐验证后再推进步骤。');
   } else {
     lines.push(
       '',
-      `下一步：请主控代理复核上述结果与告警、按需合入共享构建文件，并在执行单次构建/验证后调用 \`node .hm2b/bin/hm2b.js submit --step ${res.stepId}\`。`,
+      `下一步：请主控代理复核上述结果与 handoff_notes、按需合入共享构建文件（SConscript/Kconfig）；若本步（如 driver-port）仍有下一批次（C0→C1→C2→C3）请继续派发下一波，待整步全部批次收束并完成单次构建/验证后再调用 \`node .hm2b/bin/hm2b.js submit --step ${res.stepId}\`。`,
     );
   }
 
@@ -125,7 +150,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
       `  - 禁止并发写的步骤：${[...WRITE_FORBIDDEN_STEPS].join(', ')}\n` +
       `- action="status": 查看当前会话并发配置与正在运行/最近完成的并发波次。\n` +
       `- action="cancel": 中止单个分片（传 shard_id）或整波次全部活跃分片。\n` +
-      `- action="configure": 调整开关（enabled）、并发上限（max_concurrency: 1-8）或超时（timeout_sec: 默认 1200，0 表示不限时，>=60 无上限）。\n` +
+      `- action="configure": 调整开关（enabled）、并发上限（max_concurrency: 1-8）或超时（timeout_sec: 默认 2400，0 表示不限时，>=60 无上限）。\n` +
       `- 负载均衡建议：遇到体量特别大的重度驱动（如 display），建议单独划为一个独立分片，避免与大量其他驱动捆绑导致长尾拖慢整波次。`,
     parameters: {
       type: 'object',
@@ -137,7 +162,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
         },
         step_id: {
           type: 'string',
-          description: 'action=run 必填：当前正在执行的 hm2b 步骤 ID（如 survey / osapi-scan / osapi-map / driver-port / consume / cases）',
+          description: 'action=run 必填：当前正在执行的 hm2b 步骤 ID（如 survey / osapi-scan / osapi-map / driver-port / consume；cases 与 integrate 仅允许主控串行）',
         },
         mode: {
           type: 'string',
@@ -174,7 +199,7 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
         },
         timeout_sec: {
           type: 'integer',
-          description: '可选：单分片超时秒数（默认 1200；传 0 表示不限时；>= 60 不设上限）',
+          description: '可选：单分片超时秒数（默认 2400；传 0 表示不限时；>= 60 不设上限）',
         },
         shard_id: {
           type: 'string',
@@ -245,11 +270,16 @@ export function createDrvportParallelToolDefinition(ctx: Context): ToolDefinitio
       }
 
       if (action === 'configure') {
-        const updated = drvportParallelManager.updateSettings(sessionId, {
-          ...(typeof a.enabled === 'boolean' ? { enabled: a.enabled } : {}),
-          ...(a.max_concurrency !== undefined ? { maxConcurrency: a.max_concurrency } : {}),
-          ...(a.timeout_sec !== undefined ? { timeoutSec: a.timeout_sec } : {}),
-        });
+        const wsDir = resolveSessionDirectory(ctx, parentAgent);
+        const updated = drvportParallelManager.updateSettings(
+          sessionId,
+          {
+            ...(typeof a.enabled === 'boolean' ? { enabled: a.enabled } : {}),
+            ...(a.max_concurrency !== undefined ? { maxConcurrency: a.max_concurrency } : {}),
+            ...(a.timeout_sec !== undefined ? { timeoutSec: a.timeout_sec } : {}),
+          },
+          wsDir,
+        );
         return makeTextResult(
           `已更新 drvport 并发配置：${updated.enabled ? '已开启' : '已关闭'}，并发上限=${updated.maxConcurrency}，单分片超时=${formatParallelTimeout(updated.timeoutSec)}。`,
         );

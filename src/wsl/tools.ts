@@ -16,7 +16,7 @@ import {
 } from './bridge.js';
 import {
   clearWslBinding,
-  listWslDistros,
+  listWslDistrosAsync,
   resolveDrvportTarget,
   saveWslBinding,
 } from './target.js';
@@ -28,23 +28,10 @@ interface WslExecArgs {
   timeout_sec?: number;
 }
 
-/**
- * Detect when an `oh_wsl_exec` invocation of `hm2b.js (run|submit|resume)` advances
- * into one of the 7 heavy multi-object steps (`survey`, `osapi-scan`, `osapi-map`,
- * `driver-port`, `consume`, `cases`, `integrate`). When parallel mode is enabled,
- * append an authoritative DSH inline directive right below runner output so the
- * Lead agent immediately dispatches `oh_drvport_parallel` even within the same turn.
- */
-export function buildInlineParallelTriggerHint(
-  command: string,
-  stdout: string,
-  sessionId?: string,
-): string | null {
+function extractNextHm2bStepId(command: string, stdout: string): string | null {
   if (!/\bhm2b\.js\b/.test(command) || !/\b(run|submit|resume)\b/.test(command)) {
     return null;
   }
-  const settings = drvportParallelManager.getSettings(sessionId);
-  if (!settings.enabled) return null;
 
   let nextStepId: string | null = null;
   // 1. Try JSON envelope lines from real hm2b 0.3.0 run / submit / resume (`--json`):
@@ -92,7 +79,26 @@ export function buildInlineParallelTriggerHint(
     if (m) nextStepId = m[1].trim();
   }
 
+  return nextStepId;
+}
+
+/**
+ * Detect when an `oh_wsl_exec` invocation of `hm2b.js (run|submit|resume)` advances
+ * into one of the 5 heavy multi-object parallel steps (`survey`, `osapi-scan`,
+ * `osapi-map`, `driver-port`, `consume`). Note: `cases` and `integrate` are intentionally
+ * serial-only (single-board exclusive / tightly coupled shared files).
+ */
+export function buildInlineParallelTriggerHint(
+  command: string,
+  stdout: string,
+  sessionId?: string,
+  workspaceDir?: string,
+): string | null {
+  const nextStepId = extractNextHm2bStepId(command, stdout);
   if (!nextStepId) return null;
+  const settings = drvportParallelManager.getSettings(sessionId, workspaceDir);
+  if (!settings.enabled) return null;
+
   const recMode = RECOMMENDED_PARALLEL_STEPS[nextStepId];
   if (!recMode) return null;
 
@@ -102,9 +108,28 @@ export function buildInlineParallelTriggerHint(
     `- 此指令覆盖原单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的“逐款串行 / 不并行多款 rewrite”限制：若本步（或当前 C0→C1→C2→C3 批次）待处理驱动/模块数 ≥ 2，**必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${nextStepId}", mode="${recMode}"）按驱动拆片并发执行**，不要单线程逐款串行。`,
     '- 负载均衡建议：体量特别大的重度驱动（如 `display`）建议单独划为独立分片，避免与大量其他驱动捆绑造成长尾拖慢。',
     recMode === 'scoped_write'
-      ? '- 批间严守 C0→C1→C2→C3 顺序（同一波次不得混派不同批次的驱动）；批内为每个分片声明互不相交的 `drivers` 与 `write_paths`；每波次完成后复核告警与阻塞项，整步所有波次收束后再由主控合入共享文件、执行单次构建并只提交一次 `hm2b submit`。'
-      : '- 将 38 款驱动或目标模块均分给多个 `readonly` 分片并发分析，整步收束后再汇总产出并只提交一次 `hm2b submit`。',
+      ? '- **Plan A 全批次闭环与写域规约**：在本步内按 `C0 → C1 → C2 → C3` 顺序逐批并发推进（同波次严禁跨批混派；`write_paths` 必须带 `.drvport/evidence/fetch.json` 中 `facts.repo_dir` / `SDK_ROOT` 记录的实际 SDK 前缀，如 `code/luban-lite-d21x/bsp/artinchip/drv/<drv>`）。某驱动确属硬件缺失/厂商源码固有缺陷硬阻塞时，立即仅隔离回滚该款并留痕记为后续 `SKIP`，同批其余正常驱动继续推进，切勿调用全局 `hm2b pause`；全部批次处理完毕后再合入共享文件并提交一次 `hm2b submit`。'
+      : '- 将目标驱动或模块均分给多个 `readonly` 分片并发分析，整步收束后再汇总产出并只提交一次 `hm2b submit`。',
   ].join('\n');
+}
+
+/**
+ * Emit concise step-specific contract reminders when `hm2b` transitions into `burn`,
+ * `cases`, `integrate`, or `closeout` so unattended overnight runs avoid known gate traps.
+ */
+export function buildInlineStepContractHint(command: string, stdout: string): string | null {
+  const nextStepId = extractNextHm2bStepId(command, stdout);
+  if (!nextStepId) return null;
+  if (nextStepId === 'integrate' || nextStepId === 'cases') {
+    return `[DSH 步骤契约提示 — \`${nextStepId}\`] 本步为串行独占步骤（禁止 \`oh_drvport_parallel\` scoped_write）：${nextStepId === 'integrate' ? '`integrate` 涉及紧密耦合的共享文件与 pm/i2s/display 最小任务集校验，请由主控串行完成并校验。' : '`cases` 为单板串口独占实测步骤且不改源码，请在执行前确认 `bench-lock` TTL 充足并串行执行。'}`;
+  }
+  if (nextStepId === 'burn') {
+    return '[DSH 无人值守烧录提示 — `burn`] 烧录前请先续期或重新申请较长 `--ttl` 的 `bench-lock`（如 1800s–3600s）防止烧录/测试中途锁过期；在无人值守模式下且 `flash-gate` 已通过时，可直接按契约执行烧录，切勿因等待 `burn_approval` 而通宵停摆。';
+  }
+  if (nextStepId === 'closeout') {
+    return '[DSH 收尾门禁契约 — `closeout`] 若 `.drvport/native-final-state.json` 中存在任何合法 `verdict: "SKIP"` 驱动（如硬件缺失/厂商源码缺陷的 `env_limited_recorded` / `no_cli_face`）：**严禁**在 `.drvport/evidence/closeout.json` 中设置 `facts.final: true`（须省略或设 `false`，并提供非空 `facts.trim_note` 或 `trim_switch`），同时确保 `verification_plan.mode` 在 `build`/`cases`/`closeout` 间一致为 `"batch"`。仅 38 款全 PASS 零 SKIP 时才设 `facts.final: true`。';
+  }
+  return null;
 }
 
 export function createWslExecTool(location: string) {
@@ -129,7 +154,7 @@ export function createWslExecTool(location: string) {
         },
         timeout_sec: {
           type: 'integer',
-          description: '超时秒数，默认 120，上限 1800',
+          description: '超时秒数，默认 300，上限 1800',
         },
       },
       required: ['command'],
@@ -139,7 +164,7 @@ export function createWslExecTool(location: string) {
       const target = resolveDrvportTarget(location, {
         distroOverride: args.distro,
       });
-      const timeoutMs = Math.min(Math.max(args.timeout_sec ?? 120, 5), 1800) * 1000;
+      const timeoutMs = Math.min(Math.max(args.timeout_sec ?? 300, 5), 1800) * 1000;
       const rawCwd = args.cwd?.trim();
       const effectiveCwd = rawCwd
         ? rawCwd.startsWith('/') || rawCwd === '~' || rawCwd.startsWith('~/')
@@ -151,6 +176,7 @@ export function createWslExecTool(location: string) {
         cwd: effectiveCwd,
         ensureDir: true,
         timeoutMs,
+        signal: toolCtx?.signal,
       });
 
       const header =
@@ -159,9 +185,13 @@ export function createWslExecTool(location: string) {
           : `[LOCAL ${effectiveCwd}] exit=${res.exitCode}`;
       const parallelHint =
         res.exitCode === 0
-          ? buildInlineParallelTriggerHint(args.command, res.stdout, toolCtx?.sessionID)
+          ? buildInlineParallelTriggerHint(args.command, res.stdout, toolCtx?.sessionID, target.hostWorkspaceDir)
           : null;
-      const body = [res.stdout.trimEnd(), res.stderr.trimEnd(), parallelHint].filter(Boolean).join('\n\n');
+      const stepContractHint =
+        res.exitCode === 0 ? buildInlineStepContractHint(args.command, res.stdout) : null;
+      const body = [res.stdout.trimEnd(), res.stderr.trimEnd(), parallelHint, stepContractHint]
+        .filter(Boolean)
+        .join('\n\n');
 
       return toContent({
         title: header,
@@ -246,7 +276,7 @@ try {
     const count = prev.split(oldStr).length - 1;
     if (count === 0) fail('old_string not found in ' + fullPath);
     if (count > 1 && !req.replaceAll) fail('old_string matched ' + count + ' times; set replace_all=true or provide more context');
-    const next = req.replaceAll ? prev.split(oldStr).join(newStr) : prev.replace(oldStr, newStr);
+    const next = req.replaceAll ? prev.split(oldStr).join(newStr) : prev.replace(oldStr, () => newStr);
     fs.writeFileSync(fullPath, next, 'utf8');
     process.stdout.write(JSON.stringify({ ok: true, path: fullPath, replacements: req.replaceAll ? count : 1 }));
   } else if (req.op === 'list') {
@@ -352,7 +382,7 @@ export function createWslFsTool(location: string) {
         const pat = args.pattern?.trim() || '*';
         const base = filePath === '.' ? '.' : filePath;
         const cmd = `find ${shellQuotePosix(base)} -maxdepth 6 -name ${shellQuotePosix(pat)} 2>/dev/null | head -n 200`;
-        const res = await execBashInTarget(target, cmd, { ensureDir: true, timeoutMs: 20_000 });
+        const res = await execBashInTarget(target, cmd, { ensureDir: true, timeoutMs: 20_000, signal: context?.signal });
         const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
         return toContent({
           title: `WSL glob "${pat}" (${lines.length} 项)`,
@@ -372,7 +402,7 @@ export function createWslFsTool(location: string) {
         }
         const base = filePath === '.' ? '.' : filePath;
         const cmd = `if command -v rg >/dev/null 2>&1; then rg -n --no-heading --max-count 200 ${shellQuotePosix(pat)} ${shellQuotePosix(base)}; else grep -rnE ${shellQuotePosix(pat)} ${shellQuotePosix(base)} | head -n 200; fi`;
-        const res = await execBashInTarget(target, cmd, { ensureDir: true, timeoutMs: 25_000 });
+        const res = await execBashInTarget(target, cmd, { ensureDir: true, timeoutMs: 25_000, signal: context?.signal });
         return toContent({
           title: `WSL grep "${pat}"`,
           output: res.stdout.trim() || '(无匹配结果)',
@@ -513,7 +543,7 @@ export function createWslEnvTool(location: string) {
       const action = args.action ?? 'status';
 
       if (action === 'list_distros') {
-        const distros = listWslDistros({ bypassCache: true });
+        const distros = await listWslDistrosAsync({ bypassCache: true });
         const lines = distros.length
           ? distros.map((d) => `- ${d.isDefault ? '* ' : '  '}${d.name} (${d.state}, WSL${d.version})`)
           : ['当前系统未检测到 WSL 发行版（或在非 Windows 环境运行）。'];
@@ -596,7 +626,7 @@ export function createWslEnvTool(location: string) {
       }
 
       // action === 'status'
-      const distros = listWslDistros();
+      const distros = await listWslDistrosAsync();
       const lines = [
         `当前执行模式：${target.mode === 'wsl' ? 'Windows → WSL 透明桥接' : '本地直接执行'}`,
         ...(target.mode === 'wsl'

@@ -331,7 +331,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         void loadSnapshot({ silent: true });
       }, pollMs);
       const unsub = api.subscribeRefresh(sessionId, () => {
-        void loadSnapshot({ forceRefresh: true, silent: true });
+        void loadSnapshot({ silent: true });
       });
       return () => {
         reqSeqRef.current += 1;
@@ -1536,7 +1536,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               ? h(
                   'div',
                   { style: styles.muted },
-                  '暂无并发波次记录。进入 survey / osapi-scan / osapi-map / driver-port / consume / cases 等步骤时主控可调用 oh_drvport_parallel 并行加速。',
+                  '暂无并发波次记录。进入 survey / osapi-scan / osapi-map / driver-port / consume 等步骤时主控可调用 oh_drvport_parallel 并行加速。',
                 )
               : h(
                   'div',

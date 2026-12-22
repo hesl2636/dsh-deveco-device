@@ -72,7 +72,12 @@ function doneStep(id: string): PipelineStepItem {
 
 describe('PR #3 review fixes: timeout boundaries', () => {
   it('only an explicit numeric 0 is unlimited; fractional/blank values cannot disable the timeout', async () => {
-    expect(DEFAULT_TIMEOUT_SEC).toBe(1200);
+    const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pr3-home-'));
+    tempDirs.push(isolatedHome);
+    const prevDshHome = process.env.DSH_HOME;
+    process.env.DSH_HOME = isolatedHome;
+    try {
+    expect(DEFAULT_TIMEOUT_SEC).toBe(2400);
     expect(MAX_TIMEOUT_SEC).toBe(Number.MAX_SAFE_INTEGER);
     expect(clampTimeoutSec(0)).toBe(0);
     expect(clampTimeoutSec(0.5)).toBe(60);
@@ -82,12 +87,12 @@ describe('PR #3 review fixes: timeout boundaries', () => {
     expect(clampTimeoutSec(86400)).toBe(86400);
     expect(clampTimeoutSec(MAX_TIMEOUT_SEC)).toBe(MAX_TIMEOUT_SEC);
     expect(clampTimeoutSec(MAX_TIMEOUT_SEC + 1)).toBe(MAX_TIMEOUT_SEC);
-    expect(clampTimeoutSec('')).toBe(1200);
-    expect(clampTimeoutSec('   ')).toBe(1200);
-    expect(clampTimeoutSec(null)).toBe(1200);
-    expect(clampTimeoutSec(false)).toBe(1200);
+    expect(clampTimeoutSec('')).toBe(2400);
+    expect(clampTimeoutSec('   ')).toBe(2400);
+    expect(clampTimeoutSec(null)).toBe(2400);
+    expect(clampTimeoutSec(false)).toBe(2400);
     expect(clampTimeoutSec('0')).toBe(0);
-    expect(clampTimeoutSec(-1)).toBe(1200);
+    expect(clampTimeoutSec(-1)).toBe(2400);
 
     setActiveConfig({ parallelTimeoutSec: 0.5 });
     try {
@@ -134,6 +139,10 @@ describe('PR #3 review fixes: timeout boundaries', () => {
       drvportParallelManager.releaseSession(sess);
     } finally {
       await fork.dispose();
+    }
+    } finally {
+      if (prevDshHome === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prevDshHome;
     }
   });
 });

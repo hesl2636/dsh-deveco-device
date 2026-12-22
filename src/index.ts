@@ -83,16 +83,26 @@ export {
 } from './drvport/installer.js';
 export {
   handleTurnStopping,
+  handleAgentError,
+  classifyAgentError,
   guardToolCall,
+  hasPotentialWriteTarget,
   isDrvportProject,
+  isDrvportProjectAsync,
   defaultRuntime,
   createIdleState,
+  markSessionProgress,
   INJECTION_CAP,
+  PER_STEP_STALL_CAP,
+  PER_STEP_INJECTION_CAP,
+  PER_STEP_TOTAL_CAP,
+  MAX_ERROR_RETRIES,
 } from './drvport/hooks.js';
 export {
   parseWslUncPath,
   toWslUncPath,
   listWslDistros,
+  listWslDistrosAsync,
   pickDefaultWslDistro,
   resolveDrvportTarget,
   saveWslBinding,

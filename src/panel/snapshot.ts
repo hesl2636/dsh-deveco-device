@@ -21,7 +21,7 @@ import {
   type WslEnvironmentReport,
 } from '../wsl/bridge.js';
 import {
-  listWslDistros,
+  listWslDistrosAsync,
   resolveDrvportTarget,
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
@@ -154,16 +154,20 @@ if (runId) {
   } catch {}
 }
 
-// Read recent hook traces (dsh.jsonl or opencode.jsonl)
-for (const name of ['dsh.jsonl', 'opencode.jsonl']) {
-  const tp = path.join(root, '.hm2b', 'runs', '.hooks', 'trace', name);
+// Read recent hook traces (merge dsh.jsonl + dsh-host.jsonl, fallback to opencode.jsonl)
+const traceDir = path.join(root, '.hm2b', 'runs', '.hooks', 'trace');
+const dshTraceFiles = ['dsh.jsonl', 'dsh-host.jsonl'].filter((n) => fs.existsSync(path.join(traceDir, n)));
+const traceFiles = dshTraceFiles.length > 0 ? dshTraceFiles : ['opencode.jsonl'];
+const collectedTraces = [];
+for (const name of traceFiles) {
+  const tp = path.join(traceDir, name);
   if (!fs.existsSync(tp)) continue;
   try {
     const lines = fs.readFileSync(tp, 'utf8').split(/\\r?\\n/).filter(Boolean).slice(-30);
     for (const line of lines) {
       try {
         const j = JSON.parse(line);
-        out.traces.push({
+        collectedTraces.push({
           time: j.time || '',
           hook: j.hook || '',
           runId: j.run_id ?? null,
@@ -174,9 +178,10 @@ for (const name of ['dsh.jsonl', 'opencode.jsonl']) {
         });
       } catch {}
     }
-    if (out.traces.length > 0) break;
   } catch {}
 }
+collectedTraces.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+out.traces = collectedTraces.slice(-30);
 
 // Evidence & artifact scan (shallow, fast)
 function scanFiles(relDir, maxItems, extFilter) {
@@ -609,8 +614,8 @@ export async function collectDashboardSnapshot(
 ): Promise<DashboardSnapshot> {
   const { workspaceDir } = resolveAgentWorkspace(ctx, sessionId);
   const target: DrvportExecutionTarget = resolveDrvportTarget(workspaceDir);
-  const wslDistros = listWslDistros({ bypassCache: options?.forceRefresh === true });
-  const [installedState, serialResult] = await Promise.all([
+  const [wslDistros, installedState, serialResult] = await Promise.all([
+    listWslDistrosAsync({ bypassCache: options?.forceRefresh === true }),
     isDrvportInstalledInTarget(target),
     listHostSerialPorts(workspaceDir, { forceRefresh: options?.forceRefresh === true }),
   ]);
