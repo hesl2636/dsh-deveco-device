@@ -37,6 +37,12 @@ import {
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
+import {
+  extractHm2bSubmitStep,
+  guardHm2bSubmit,
+  guardPowerCycleCommand,
+  resetPowerCycleGuard,
+} from './anti-fraud.js';
 import { isWorkerToolVisible, WORKER_FORBIDDEN_TOOLS } from './parallel-policy.js';
 import { isActiveStatus, parseJsonLine, queryRunStatus } from './status.js';
 export { isActiveStatus, parseJsonLine, parseStatus, type ParsedDrvportStatus } from './status.js';
@@ -1312,6 +1318,48 @@ export function registerDrvportHooks(ctx: Context): () => void {
         }
       }
 
+      // 1c. Prevent mindless repeated COM5 relay power-cycling (requires checking serialhub first)
+      const powerVerdict = guardPowerCycleCommand(workerAgentId || null, exec.name, exec.arguments);
+      if (powerVerdict.blocked) {
+        const reason = powerVerdict.reason ?? 'denied repeated power-cycle command';
+        return {
+          kind: 'deny',
+          reason,
+          info: {
+            name: 'DrvportAntiFraudError',
+            code: powerVerdict.code ?? 'DRVPORT_POWER_CYCLE_SPAM',
+            reason,
+          },
+        };
+      }
+
+      // 1d. Zero-trust anti-fraud & pinmux safety guard on `hm2b submit`
+      //     (blocks fake fixture logs, silent-board burn bypass, incomplete consume,
+      //      mass-SKIP closeout, and d21x UART0/SPIENC config conflicts before runner executes).
+      if (extractHm2bSubmitStep(exec.name, exec.arguments)) {
+        const submitHostDir = exec?.host?.cwd || resolveSessionDirectory(ctx, exec?.agent);
+        const submitTarget = resolveDrvportTarget(submitHostDir);
+        const fraudVerdict = await guardHm2bSubmit({
+          target: submitTarget,
+          sessionId: workerAgentId || null,
+          toolName: exec.name,
+          toolInput: exec.arguments,
+          signal: exec.signal,
+        });
+        if (fraudVerdict.blocked) {
+          const reason = fraudVerdict.reason ?? 'denied by drvport anti-fraud guard';
+          return {
+            kind: 'deny',
+            reason,
+            info: {
+              name: 'DrvportAntiFraudError',
+              code: fraudVerdict.code ?? 'DRVPORT_ANTI_FRAUD',
+              reason,
+            },
+          };
+        }
+      }
+
       // Fast-path before `resolveDrvportTarget`: skip synchronous WSL target resolution / cold starts
       // for read-only tools, pathless tools, and shell tools without path fields.
       if (!needsWriteGuard(exec.name, exec.arguments)) {
@@ -1357,6 +1405,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
     const disposedId = payload?.agent ? String(payload.agent.id ?? '') : '';
     if (!disposedId) return;
     drvportParallelManager.releaseSession(disposedId);
+    resetPowerCycleGuard(disposedId);
     const suffix = `::${disposedId}`;
     for (const [key, st] of idleStates.entries()) {
       if (key.endsWith(suffix)) {

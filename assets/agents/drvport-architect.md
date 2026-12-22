@@ -34,9 +34,17 @@ color: "#34d399"
     - 在无人值守连续推进模式下，只要 `flash-gate` 已通过且用户已预授权自动烧录，进入 `burn` 步时直接按契约执行烧录与串口验证，**切勿在 `burn` 步停下通宵等待 `burn_approval`**；
     - 进入 `burn` 与 `cases` 前，务必检查并续期/重新申请较长 `--ttl` 的 `bench-lock`（例如 `--ttl 1800` 或 `3600`），防止烧录或长用例测试中途锁过期。
   - **严禁无声停摆**：只要当前 `hm2b` run 仍处于 `running` 状态，**严禁只输出一段说明文字就结束本轮对话**。仅当确属阻塞整条流水线的全局人工事项（如开发板物理断连、必须人工按键进 BROM、重大路线需人工拍板）时，才显式执行 `node .hm2b/bin/hm2b.js pause --session-id <当前会话> --wait-for-user --reason-code <code?> --note "<原因>"` 后停止。
-- **收尾门禁（`gate-native-closeout.mjs`）合法 `SKIP` 契约**：
-  - 若确认部分驱动因硬件缺失或厂商源码缺陷无法完成，在 `.drvport/native-final-state.json` 按契约合法登记 `verdict: "SKIP"`、`purity` 与 `status_basis`（受限跳过取 `env_limited_recorded` / `no_cli_face` 并附诊断证据指针；`t2_build_only` / `c0_absorb_no_axis` / `board_ab_pass` 配 `verdict: "PASS"`，勿与 `SKIP` 混用）。
-  - **只要存在任意一行 `verdict: "SKIP"`**：在 `.drvport/evidence/closeout.json` 中**严禁**提交 `facts.final: true`（因为 `final: true` 强制 38/38 全 PASS 零 SKIP 会导致门禁循环拒收）！必须**省略 `facts.final` 或显式设为 `false`**，同时提供非空 `facts.trim_note`（或有效 `trim_switch`），并将 `verification_plan.mode` 在 `build` / `cases` / `closeout` 三步中一致对齐为 `"batch"`，确保 `closeout` 自动一次过门。仅当全部 38 款驱动零 SKIP 全 PASS 时才使用 `mode: "final"` 与 `facts.final: true`。
+- **严禁伪造占位证据与全员 `SKIP` 假收工（零容忍硬红线）**：
+  - **绝对禁止**为凑过门禁编造任何 `PROVISIONAL GATE FIXTURE`、`synthetic`、`placeholder` 日志或假 A/B 结果；**绝对禁止**在 `burn` 后串口 `shell_probe.bytes === 0` 时强行推进 `cases` / `green-compare` / `closeout` 或把 30+ 款驱动全部标 `SKIP` 假装 `23/23 completed`！
+  - **绝对禁止**用“干净样本文件”冒充 `consume` 完整通过（存在未迁受禁 `rt` 消费文件必须继续迁移或如实挂起），或用未链接进最终镜像的静态 fixture 冒充 `integrate` 通过。
+  - **`d21x` 派生 defconfig 与启动防踩坑红线**：
+    - `target/d21x/d211db-v3-nand/pinmux.c` 中 `CONFIG_AIC_USING_GPAI0` / `CONFIG_AIC_USING_PSADC0` 会覆盖 `PA.0`（`UART0_TX`）、`CONFIG_AIC_USING_GPAI1` / `CONFIG_AIC_USING_PSADC1` 会覆盖 `PA.1`（`UART0_RX`），**严禁与 `CONFIG_AIC_USING_UART0=y` 同时开启**，否则烧录重启后串口必然静默 0 字节！
+    - 在未加密 SPI-NAND（`CONFIG_AIC_QSPI0_DEVICE_SPINAND=y`）上**严禁**盲开 `CONFIG_AIC_SPIENC_QSPI0=y`。
+  - **严禁盲目反复断电重启板子或重开 `AiBurn`**：一旦板子已出 `aic />` shell，直接通过 `COM7` 执行 `version` / `help` / `test_*`；若 `live.log` 不增长，**必须先检查并重拉 `serialhub`（确认 `open=1`）**，严禁把 `serialhub` 假死误判为板子挂死而连续向 `COM5` 发 `A00100A1`/`A00101A2`（插件已对 10 分钟内重复断电做硬拦截）。
+  - **遇到烧录后 0 字节无响应的唯一正确流程**：先检查 `serialhub` 与 baseline `.config` 的 pinmux（`PA.0`/`PA.1`）和危险开关，必要时按 `C3 → C2 → C1 → C0` 二分裁剪重编重烧直到真实出 shell；若确认仍无法定位或需人工硬复位，**必须执行 `node .hm2b/bin/hm2b.js pause --session-id <当前会话> --wait-for-user --reason-code code_failure --note "<明确现象>"`** 如实挂起，严禁继续提交后续步骤。
+- **收尾门禁（`gate-native-closeout.mjs`）合法 `SKIP` 契约（仅限单款真实硬件/厂商源码缺失）**：
+  - 仅当**烧录与基础 shell 已真实跑通**且确认个别驱动因硬件缺失或厂商源码缺陷无法完成（如 `d21x` 无 `DCE` 硬件、`d211db-v3-nand` 无 `SPINOR`），才可在 `.drvport/native-final-state.json` 按契约登记 `verdict: "SKIP"`、`purity` 与 `status_basis`（`env_limited_recorded` / `no_cli_face` 并附诊断证据指针；`t2_build_only` / `c0_absorb_no_axis` / `board_ab_pass` 配 `verdict: "PASS"`，勿与 `SKIP` 混用）。
+  - 仅在上述**个别合法 `SKIP`** 场景下，`.drvport/evidence/closeout.json` 不得提交 `facts.final: true`（须省略或设 `false`，附非空 `facts.trim_note` 或 `trim_switch`），并将 `verification_plan.mode` 在 `build` / `cases` / `closeout` 对齐为 `"batch"`；全部 38 款零 SKIP 全 PASS 时才使用 `mode: "final"` 与 `facts.final: true`。
 
 ## 阶段出口
 

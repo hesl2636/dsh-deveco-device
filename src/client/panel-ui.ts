@@ -1029,6 +1029,24 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               `上板PASS ${dm.verified}${dm.terminalPass ? ` · 终态PASS ${dm.terminalPass}` : ''} · 进行中 ${dm.inProgress}${dm.skipped ? ` · 受限跳过 ${dm.skipped}` : ''} · 阻塞 ${dm.blocked} · 待开始 ${dm.pending}`,
             ),
           ),
+          dm.verified === 0 && (dm.terminalPass ?? 0) === 0 && (dm.skipped ?? 0) >= Math.max(10, Math.ceil(dm.total * 0.5))
+            ? h(
+                'div',
+                {
+                  style: {
+                    padding: '8px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid rgba(239,68,68,0.35)',
+                    backgroundColor: 'rgba(239,68,68,0.14)',
+                    color: '#ef4444',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    marginBottom: '8px',
+                  },
+                },
+                `本轮未验收通过（0/${dm.total} PASS，${dm.skipped} 款跳过）— 严禁视为成功交付，请先排查启动 0 字节 / pinmux 冲突或未完成门禁。`,
+              )
+            : null,
           h(
             'div',
             { style: styles.progressTrack },

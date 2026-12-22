@@ -478,8 +478,11 @@ export function buildDriverMatrix(
 
       const rec = driverMap.get(drv)!;
       if (verdict === 'SKIP') {
-        // Planned "batch not reached" rows must stay pending instead of becoming limited skips.
-        if (purity === 'PENDING' || /^\s*批次未到/.test(reason)) {
+        // Only treat "批次未到…" (or a blank-reason pending row) as a planned unreached item;
+        // real hardware/source-limited rows (e.g. dce `no_cli_face` with purity="pending" and a
+        // concrete reason) MUST render as `skipped` (`受限跳过`).
+        const isPlannedUnreached = /^\s*批次未到/.test(reason) || (purity === 'PENDING' && !reason);
+        if (isPlannedUnreached) {
           const plannedNote = `终态表：${reason || '批次未到（计划态）'}`;
           rec.note = rec.note ? `${rec.note} · ${plannedNote}` : plannedNote;
           continue;
