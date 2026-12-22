@@ -165,6 +165,9 @@ function spawnBuffered(
     child.on('close', (code) => {
       finish({ exitCode: code ?? 1, stdout, stderr });
     });
+    child.stdin?.on('error', () => {
+      // ignore EPIPE / write EOF if child exits before consuming stdin
+    });
     try {
       if (options.input !== undefined) {
         child.stdin?.end(options.input);
@@ -191,22 +194,35 @@ function runWslScript(
   bashScript: string,
   options?: TargetExecOptions,
 ): Promise<TargetExecResult> {
-  // Encode script as base64 and execute via `source <(printf %s <b64> | base64 -d)`:
-  // - Zero double quotes or newlines in Windows CreateProcess argv (avoids wsl.exe quoting bugs)
-  // - Preserves stdin (fd 0) completely untouched for piping binary tar.gz or JSON payloads
-  // - Runs inside `bash -lc` so user login PATH is initialized, with nvm/fnm/volta fallback
+  // Avoid Windows CreateProcess 32KB argv limit (`ENAMETOOLONG`) and quoting bugs:
+  // - When stdin is unused (`options?.input === undefined`), stream the UTF-8 script over
+  //   stdin into an immediately-unlinked temp file on fd 3, then restore stdin to `/dev/null`.
+  //   Windows argv stays ~200 bytes even for huge scripts like `SNAPSHOT_PROBE_SCRIPT`.
+  // - When stdin carries binary/JSON payload (`options?.input !== undefined`), pass a SINGLE
+  //   copy of base64 in `_DSH_B64` (never duplicated across `if`/`else`) so fd 0 stays intact.
   // - Wraps with Linux `timeout --kill-after=5s` so timeouts terminate the entire Linux process
   //   group (killing orphan `scons` / `gcc` / `flock` children instead of only killing `wsl.exe`).
   const timeoutMs = options?.timeoutMs ?? 60_000;
   const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
-  const b64 = Buffer.from(`${WSL_PATH_PREAMBLE}\n${bashScript}`, 'utf8').toString('base64');
-  const inner = `source <(printf %s ${b64} | base64 -d)`;
-  const bootstrap = `if command -v timeout >/dev/null 2>&1; then exec timeout --kill-after=5s ${timeoutSec}s bash -c ${shellQuotePosix(inner)}; else ${inner}; fi`;
+  const fullScript = `${WSL_PATH_PREAMBLE}\n${bashScript}`;
+  let bootstrap: string;
+  let spawnInput: string | Buffer | undefined = options?.input;
+
+  if (options?.input === undefined) {
+    spawnInput = fullScript;
+    // Zero double quotes or newlines in Windows CreateProcess argv to avoid wsl.exe quoting quirks.
+    bootstrap = `_T=$(mktemp)||exit 1;cat>$_T||{ rm -f $_T;exit 1;};exec 3<$_T||{ rm -f $_T;exit 1;};rm -f $_T;exec </dev/null;if command -v timeout>/dev/null 2>&1;then exec timeout --kill-after=5s ${timeoutSec}s bash -c 'source /dev/fd/3';else source /dev/fd/3;fi`;
+  } else {
+    const b64 = Buffer.from(fullScript, 'utf8').toString('base64');
+    const decodeAndSource = '_D=$_DSH_B64;unset _DSH_B64;source <(printf %s $_D|base64 -d)';
+    bootstrap = `_DSH_B64=${b64};if command -v timeout>/dev/null 2>&1;then export _DSH_B64;exec timeout --kill-after=5s ${timeoutSec}s bash -c ${shellQuotePosix(decodeAndSource)};else ${decodeAndSource};fi`;
+  }
+
   const startedAt = Date.now();
   // Allow Linux `timeout --kill-after=5s` grace window before host-side `wsl.exe` kill backstop.
   const hostTimeoutMs = timeoutMs + 8_000;
-  return spawnBuffered('wsl.exe', ['-d', distro, '--', 'bash', '-lc', bootstrap], {
-    input: options?.input,
+  return spawnBuffered('wsl.exe', ['-d', distro, '-e', 'bash', '-lc', bootstrap], {
+    input: spawnInput,
     timeoutMs: hostTimeoutMs,
     signal: options?.signal,
     maxOutputBytes: options?.maxOutputBytes,

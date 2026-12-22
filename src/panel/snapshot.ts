@@ -428,7 +428,7 @@ try {
   const targetedRoots = [];
   const fetchFacts = out.driverProbe.stepFacts.fetch;
   if (fetchFacts && typeof fetchFacts === 'object') {
-    for (const key of ['sdk_root', 'vendor_root', 'target_root', 'compile_root', 'bsp_root', 'drv_dir']) {
+    for (const key of ['repo_dir', 'sdk_root', 'vendor_root', 'target_root', 'compile_root', 'bsp_root', 'drv_dir']) {
       const val = fetchFacts[key];
       if (typeof val === 'string' && val.trim()) {
         const resolved = path.isAbsolute(val) ? val : path.resolve(root, val);
@@ -652,7 +652,10 @@ export async function collectDashboardSnapshot(
       : ['status', '--json'];
     const [statusJsonRes, probeRes] = await Promise.all([
       runHm2bInTarget(target, statusArgs, { timeoutMs: 12_000 }),
-      execArgvInTarget(target, ['node', '-e', SNAPSHOT_PROBE_SCRIPT, sessionId || ''], { timeoutMs: 12_000 }),
+      execArgvInTarget(target, ['node', '-e', SNAPSHOT_PROBE_SCRIPT, sessionId || ''], {
+        timeoutMs: 12_000,
+        maxOutputBytes: 4 * 1024 * 1024,
+      }),
     ]);
 
     const statusEnv = parseJsonLine(statusJsonRes.stdout) as {

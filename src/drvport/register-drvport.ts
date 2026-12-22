@@ -273,37 +273,106 @@ export function registerDrvportCommands(
     },
   });
 
-  // 3. /hm2b-pause — Pause current run
+  // 3. /hm2b-pause — Instant zero-LLM pause (aborts active parallel workers + runs `hm2b pause` + stops active turn)
   safeRegister({
     name: 'hm2b-pause',
-    description: '暂停当前驱动迁移 run，不推进步骤（支持 --wait-for-user / --reason-code / --note）',
+    description: '立即暂停当前驱动迁移 run（零模型等待：即时中止活跃并发分片、调用 hm2b pause 并停止当前轮）',
     input: { hint: '[--wait-for-user --reason-code <code?> --note "<待办动作>"]' },
-    async handler({ agent, rawInput }) {
+    async handler({ agent, rawInput, signal }) {
       const cwd = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(cwd);
-      if (!(await isDrvportInstalledInTarget(target)).installed) {
+      const sessionId = agent?.id ? String(agent.id).trim() : '';
+      const raw = rawInput.trim();
+      const parsed = raw ? tokenizeCommandLine(raw) : { ok: true as const, tokens: [] as string[] };
+      if (!parsed.ok) {
+        return { kind: 'error', text: `参数解析失败：${parsed.error}` };
+      }
+
+      const installed = await isDrvportInstalledInTarget(target);
+      if (!installed.installed) {
+        const waveAbort = sessionId ? await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId) : null;
+        const cancelNote = waveAbort && waveAbort.cancelled.length > 0 ? `\n${waveAbort.message}` : '';
         return {
           kind: 'success',
-          text: `当前目标目录（${target.mode === 'wsl' ? `WSL:${target.distro} ${target.linuxWorkdir}` : target.linuxWorkdir}）尚未安装驱动迁移能力包。请先执行 \`/hm2b-run\` 或调用工具 \`oh_drvport_install\`。`,
+          text: `当前目标目录（${target.mode === 'wsl' ? `WSL:${target.distro} ${target.linuxWorkdir}` : target.linuxWorkdir}）尚未安装驱动迁移能力包。请先执行 \`/hm2b-run\` 或调用工具 \`oh_drvport_install\`。${cancelNote}`,
         };
       }
-      const extra = rawInput.trim();
-      const execHint = target.mode === 'wsl' ? '（通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
-      const sidArg = agent?.id ? ` --session-id ${JSON.stringify(String(agent.id))}` : '';
-      return wakeAgent(agent, {
-        displayLine: extra ? `/hm2b-pause ${extra}` : '/hm2b-pause',
-        contextSummary: '/hm2b-pause 暂停执行指令',
-        instructions: [
-          '# /hm2b-pause 命令',
-          '',
-          `请执行 \`node .hm2b/bin/hm2b.js pause${sidArg}\`${execHint}暂停当前 run，并向用户转述 runner 输出。`,
-          extra ? `用户附加参数/说明：${extra}` : '',
-          '需要等待人工操作时使用 `--wait-for-user --note "<待办动作>"`（可选 `--reason-code`：`burn_approval`、`brom_required`、`hardware_missing`、`code_failure`、`bench_contention`、`user_decision`）。',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        receiptText: '已下发 /hm2b-pause 暂停指令。',
-      });
+
+      const userTokens = parsed.tokens;
+      const hasSessionArg = userTokens.some((t) => t === '--session-id' || t.startsWith('--session-id='));
+      const wantsJson = userTokens.includes('--json');
+      const pauseArgs = ['pause', ...userTokens];
+      if (!hasSessionArg && sessionId) {
+        pauseArgs.push('--session-id', sessionId);
+      }
+      if (!wantsJson) {
+        pauseArgs.push('--json');
+      }
+
+      // Immediately abort queued/running parallel workers AND pause the hm2b runner in parallel,
+      // without waiting for the Lead agent's current tool call (e.g. a long `oh_drvport_parallel` wave).
+      const [waveAbort, pauseRes] = await Promise.all([
+        sessionId
+          ? drvportParallelManager.cancelWaveOrWorker(ctx, sessionId)
+          : Promise.resolve({ ok: true, cancelled: [] as string[], message: '' }),
+        runHm2bInTarget(target, pauseArgs, { timeoutMs: 12_000, signal }),
+      ]);
+
+      // Once runner state is paused (or active workers were cancelled), stop the blocked Lead turn immediately
+      // so the UI stops spinning right away; because state is now `paused`, auto-continuation will not re-wake it.
+      const anyAgent = agent as unknown as { status?: string; cancel?: (cause: { kind: 'user' }) => void } | undefined;
+      let stoppedTurn = false;
+      if (anyAgent && typeof anyAgent.cancel === 'function' && anyAgent.status !== 'idle') {
+        try {
+          anyAgent.cancel({ kind: 'user' });
+          stoppedTurn = true;
+        } catch {
+          // ignore
+        }
+      }
+
+      const stdout = pauseRes.stdout.trim();
+      const stderr = pauseRes.stderr.trim();
+      const combined = [stdout, stderr].filter(Boolean).join('\n');
+      const prefix = target.mode === 'wsl' ? `[WSL:${target.distro} ${target.linuxWorkdir}]` : `[LOCAL ${target.linuxWorkdir}]`;
+
+      if (wantsJson) {
+        return {
+          kind: pauseRes.exitCode === 0 ? 'success' : 'error',
+          text: combined || `{"ok":false,"exit_code":${pauseRes.exitCode}}`,
+        };
+      }
+
+      const lines: string[] = [];
+      if (pauseRes.exitCode === 0) {
+        let summary = `${prefix} 已立即暂停当前驱动迁移 run。`;
+        try {
+          const env = JSON.parse(stdout) as { run_id?: string; step?: string | null; data?: { status?: string; current_step_id?: string | null } };
+          const statusLabel = env.data?.status ?? 'paused';
+          const stepLabel = env.data?.current_step_id ?? env.step ?? undefined;
+          summary = `${prefix} 已立即暂停 run${env.run_id ? ` \`${env.run_id}\`` : ''}（状态：\`${statusLabel}\`${stepLabel ? `，当前步骤：\`${stepLabel}\`` : ''}）。`;
+        } catch {
+          if (combined) summary = `${prefix} 已暂停：\n${combined}`;
+        }
+        lines.push(summary);
+      } else if (/no active run/i.test(combined)) {
+        lines.push(`${prefix} 当前会话暂无运行中的驱动迁移 run。`);
+      } else {
+        lines.push(`${prefix} 执行 \`hm2b pause\` 失败（exit=${pauseRes.exitCode}）：${combined || '无输出'}`);
+      }
+
+      if (waveAbort.cancelled.length > 0) {
+        lines.push(`- ${waveAbort.message}`);
+      }
+      if (stoppedTurn) {
+        lines.push('- 已立即中断当前阻塞的主控轮次（状态已落盘，后续可执行 `/hm2b-resume` 恢复）。');
+      }
+
+      const isOk = pauseRes.exitCode === 0 || /no active run/i.test(combined);
+      return {
+        kind: isOk ? 'success' : 'error',
+        text: lines.join('\n'),
+      };
     },
   });
 
@@ -365,6 +434,12 @@ export function registerDrvportCommands(
       const extra = rawInput.trim();
       const execHint = target.mode === 'wsl' ? '（通过 `oh_wsl_exec` 在 WSL 中执行）' : '';
       const sidArg = agent?.id ? ` --session-id ${JSON.stringify(String(agent.id))}` : '';
+      const hasActiveWave = Boolean(
+        agent?.id && drvportParallelManager.getPanelState(ctx, String(agent.id)).activeWave,
+      );
+      const waveHint = hasActiveWave
+        ? '（检测到当前有活跃并发波次，如需立即中止可先执行 `/hm2b-pause`）'
+        : '';
       return wakeAgent(agent, {
         displayLine: extra ? `/hm2b-cancel ${extra}` : '/hm2b-cancel',
         contextSummary: '/hm2b-cancel 取消确认指令',
@@ -377,7 +452,7 @@ export function registerDrvportCommands(
         ]
           .filter(Boolean)
           .join('\n'),
-        receiptText: '已下发 /hm2b-cancel（等待确认）。',
+        receiptText: `已下发 /hm2b-cancel（等待确认）。${waveHint}`,
       });
     },
   });

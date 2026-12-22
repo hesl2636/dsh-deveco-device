@@ -31,6 +31,7 @@ import {
   validateParallelPlan,
   WRITE_FORBIDDEN_STEPS,
 } from '../src/drvport/parallel.js';
+import { checkWorkerTool } from '../src/drvport/parallel-policy.js';
 import { createDrvportParallelToolDefinition } from '../src/drvport/parallel-tool.js';
 import * as statusMod from '../src/drvport/status.js';
 import { registerAllTools } from '../src/dsh/register-tools.js';
@@ -844,7 +845,8 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
       vi.useRealTimers();
     }
 
-    // /hm2b-pause, /hm2b-cancel pass --session-id; /hm2b-resume includes session mismatch check
+    // /hm2b-pause executes immediately (zero-LLM, aborts active wave, calls hm2b pause with --session-id, stops busy turn);
+    // /hm2b-cancel passes --session-id; /hm2b-resume includes session mismatch check
     const ctx = new Context();
     const cmds = new Map<string, any>();
     (ctx as any).provide('workingDirectory');
@@ -864,20 +866,94 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     await new Promise((r) => setImmediate(r));
 
     const injected: string[] = [];
+    const cancelCauses: any[] = [];
     const agent = {
       id: 'sess-cmd-hygiene',
-      status: 'idle',
+      status: 'running',
+      cancel: (cause: any) => cancelCauses.push(cause),
       inject: (m: any) => injected.push(m.content[0].text),
       followup: () => {},
     };
-    await cmds.get('hm2b-pause').handler({ agent, rawInput: '--wait-for-user --note "test"', signal: new AbortController().signal });
+
+    const hm2bSpy = vi.spyOn(bridge, 'runHm2bInTarget').mockResolvedValue({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        ok: true,
+        command: 'pause',
+        run_id: 'R20261222T022816Z-test01',
+        data: { status: 'paused', current_step_id: 'driver-port' },
+      }),
+      stderr: '',
+    });
+    const waveSpy = vi.spyOn(drvportParallelManager, 'cancelWaveOrWorker').mockResolvedValue({
+      ok: true,
+      cancelled: ['c1-gpio', 'c1-cap'],
+      message: '已发送中止指令给当前波次全部 2 个活跃分片（c1-gpio, c1-cap）。',
+    });
+
+    const pauseRes = await cmds.get('hm2b-pause').handler({
+      agent,
+      rawInput: '--wait-for-user --note "test"',
+      signal: new AbortController().signal,
+    });
+    expect(pauseRes.kind).toBe('success');
+    expect(pauseRes.text).toContain('R20261222T022816Z-test01');
+    expect(pauseRes.text).toContain('c1-gpio');
+    expect(waveSpy).toHaveBeenCalledWith(expect.anything(), 'sess-cmd-hygiene');
+    expect(hm2bSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      ['pause', '--wait-for-user', '--note', 'test', '--session-id', 'sess-cmd-hygiene', '--json'],
+      expect.anything(),
+    );
+    expect(cancelCauses).toEqual([{ kind: 'user' }]);
+    expect(injected).toHaveLength(0);
+
+    hm2bSpy.mockRestore();
+    waveSpy.mockRestore();
+    agent.status = 'idle';
+
     await cmds.get('hm2b-cancel').handler({ agent, rawInput: '', signal: new AbortController().signal });
     await cmds.get('hm2b-resume').handler({ agent, rawInput: '', signal: new AbortController().signal });
 
     expect(injected[0]).toContain('--session-id "sess-cmd-hygiene"');
-    expect(injected[1]).toContain('--session-id "sess-cmd-hygiene"');
-    expect(injected[2]).toContain('会话一致性核对');
-    expect(injected[2]).toContain('sess-cmd-hygiene');
+    expect(injected[1]).toContain('会话一致性核对');
+    expect(injected[1]).toContain('sess-cmd-hygiene');
+
+    // checkWorkerTool: allows exact bound distro, rejects mismatched distro, reports valid ops on malformed op, blocks cua_run_code
+    const wslPolicy = {
+      mode: 'readonly' as const,
+      writePaths: [],
+      target: {
+        mode: 'wsl' as const,
+        distro: 'Ubuntu-24.04',
+        linuxWorkdir: '/root/work/d21x',
+        uncPath: '\\\\wsl.localhost\\Ubuntu-24.04\\root\\work\\d21x',
+        hostWorkspaceDir: tmpDir,
+        source: 'binding' as const,
+      },
+    };
+    expect(checkWorkerTool(wslPolicy, 'oh_wsl_fs', { distro: 'Ubuntu-24.04', op: 'read', path: 'a.c' }).blocked).toBe(false);
+    expect(checkWorkerTool(wslPolicy, 'oh_wsl_fs', { distro: 'Debian', op: 'read', path: 'a.c' }).blocked).toBe(true);
+    const badOp = checkWorkerTool(wslPolicy, 'oh_wsl_fs', { op: 'grep">bad', pattern: 'foo' });
+    expect(badOp.blocked).toBe(true);
+    if (badOp.blocked) {
+      expect(badOp.code).toBe('PARALLEL_INVALID_FS_OP');
+      expect(badOp.reason).toContain('read/list/glob/grep/write/edit');
+    }
+    expect(checkWorkerTool(wslPolicy, 'cua_run_code', { code: 'ls' }).blocked).toBe(true);
+
+    // oh_wsl_fs(op="read") streams large files (>4 MB) without loading full file into RAM
+    const bigFile = path.join(tmpDir, 'big-scan.txt');
+    const lineContent = 'entry-' + 'a'.repeat(120) + '\n';
+    fs.writeFileSync(bigFile, lineContent.repeat(75_000)); // ~9.5 MB (> 8 MB seek cap)
+    const fsTool = createWslFsTool(tmpDir);
+    const headRes = await fsTool.execute({ op: 'read', path: 'big-scan.txt', offset: 1, limit: 3 });
+    expect(headRes.content).toContain('1 | entry-');
+    expect(headRes.content).toContain('3 | entry-');
+    const farRes = await fsTool.execute({ op: 'read', path: 'big-scan.txt', offset: 100_000, limit: 5 });
+    expect(farRes.content).toContain('File is');
+    expect(farRes.content).toContain('op="grep"');
+
     await fork.dispose();
   }, 30_000);
 
@@ -898,6 +974,25 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     const res = await bridge.execBashInTarget(target, 'sleep 30', { timeoutMs: 1_500 });
     expect(res.timedOut).toBe(true);
     expect(res.exitCode).not.toBe(0);
+
+    // Huge scripts (>16 KB, e.g. SNAPSHOT_PROBE_SCRIPT) must not hit Windows CreateProcess ENAMETOOLONG.
+    const bigPad = 'x'.repeat(24_000);
+    const bigRes = await bridge.execArgvInTarget(
+      target,
+      ['node', '-e', `const s = ${JSON.stringify(bigPad)}; process.stdout.write(String(s.length));`],
+      { timeoutMs: 10_000 },
+    );
+    expect(bigRes.exitCode, bigRes.stderr).toBe(0);
+    expect(bigRes.stdout).toBe('24000');
+
+    // Stdin payload (`options.input`) must stay intact on fd 0 without duplicating base64 in argv.
+    const stdinRes = await bridge.execArgvInTarget(
+      target,
+      ['node', '-e', 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write("echo:"+d));'],
+      { input: 'hello-wsl-stdin', timeoutMs: 10_000 },
+    );
+    expect(stdinRes.exitCode, stdinRes.stderr).toBe(0);
+    expect(stdinRes.stdout).toBe('echo:hello-wsl-stdin');
 
     // Real WSL preflight test with absolute Linux path in `.drvport/evidence/fetch.json` `facts.repo_dir`
     const wslDir = `/tmp/dsh-wsl-preflight-${Date.now()}`;
