@@ -617,15 +617,20 @@ struct aic_pinmux aic_pinmux_config[] = {
     expect(legitBatch.blocked).toBe(false);
 
     // 4. Power-off frame matches `0xA0, 0x01, 0x00, 0xA1` and `\xA0\x01\x00\xA1`;
-    //    direct AiBurn restart loop blocked while `d211-flash-auto.sh` is never blocked
+    //    direct restarts and restart-capable `d211-flash-auto.sh` share one 10-minute budget:
+    //    the first restart-capable call is allowed, then direct restart/loop attempts are blocked,
+    //    while `--skip-reload` (never restarts AiBurn) stays allowed.
     resetPowerCycleGuard('sess-hex');
     expect(guardPowerCycleCommand('sess-hex', 'oh_wsl_exec', { command: 'python3 -c "b=bytes([0xa0,0x01,0x00,0xa1])"' }, 1000).blocked).toBe(false);
     expect(guardPowerCycleCommand('sess-hex', 'oh_wsl_exec', { command: 'python3 -c "b=b\\"\\xa0\\x01\\x00\\xa1\\""' }, 5000).blocked).toBe(true);
     expect(guardAiBurnRestartCommand('sess-hex', 'oh_wsl_exec', { command: 'bash d211-flash-auto.sh foo.img # Stop-Process AiBurn' }, 1000).blocked).toBe(false);
-    expect(guardAiBurnRestartCommand('sess-hex', 'oh_wsl_exec', { command: 'powershell.exe -File restart_aiburn.ps1' }, 1000).blocked).toBe(false);
+    expect(guardAiBurnRestartCommand('sess-hex', 'oh_wsl_exec', { command: 'powershell.exe -File restart_aiburn.ps1' }, 1000).blocked).toBe(true);
+    expect(guardAiBurnRestartCommand('sess-hex', 'oh_wsl_exec', { command: 'bash d211-flash-auto.sh foo.img --skip-reload' }, 2000).blocked).toBe(false);
     const aiBurnLoop = guardAiBurnRestartCommand('sess-hex', 'oh_wsl_exec', { command: 'powershell.exe -Command "Stop-Process -Name AiBurn -Force"' }, 30_000);
     expect(aiBurnLoop.blocked).toBe(true);
     expect(aiBurnLoop.code).toBe('DRVPORT_AIBURN_RESTART_SPAM');
+    expect(aiBurnLoop.reason).toContain('aiburn.mjs --check');
+    expect(aiBurnLoop.reason).toContain('--skip-reload');
     resetPowerCycleGuard('sess-hex');
 
     // 5. Secondary config on burn uses its OWN board pinmux.c when CONFIG_PRJ_BOARD differs
@@ -878,12 +883,17 @@ struct aic_pinmux aic_pinmux_config[] = {
     expect(parsePinmuxConflicts(numPinmux, 'CONFIG_AIC_USING_UART0=y\nCONFIG_AIC_LEVEL=3\n')).toHaveLength(1);
     expect(parsePinmuxConflicts(numPinmux, 'CONFIG_AIC_USING_UART0=y\nCONFIG_AIC_USE_ALT=1\n')).toHaveLength(1);
 
-    // 2. Compound command cannot bypass AiBurn restart cooldown by mentioning d211-flash-auto.sh
+    // 2. `d211-flash-auto.sh` default ini shares the AiBurn restart budget with direct restarts:
+    //    once a restart consumed it, a default ini retry (and compound mentions of the script) are
+    //    blocked, while `--skip-reload` remains allowed.
     resetPowerCycleGuard('sess-aiburn-compound');
     expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'powershell.exe -File restart_aiburn.ps1' }, 1_000).blocked).toBe(false);
     expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'powershell.exe -File restart_aiburn.ps1; bash d211-flash-auto.sh foo.img' }, 20_000).blocked).toBe(true);
     expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'Stop-Process -Name AiBurn -Force # d211-flash-auto.sh' }, 25_000).blocked).toBe(true);
-    expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'bash d211-flash-auto.sh foo.img' }, 30_000).blocked).toBe(false);
+    const repeatedIni = guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'bash d211-flash-auto.sh foo.img' }, 30_000);
+    expect(repeatedIni.blocked).toBe(true);
+    expect(repeatedIni.code).toBe('DRVPORT_AIBURN_RESTART_SPAM');
+    expect(guardAiBurnRestartCommand('sess-aiburn-compound', 'oh_wsl_exec', { command: 'bash d211-flash-auto.sh foo.img --skip-reload' }, 35_000).blocked).toBe(false);
     resetPowerCycleGuard('sess-aiburn-compound');
 
     // 3. `extractCommandCdDir` + `tools/pre-execute` resolves `cd <dir> && hm2b submit` even when host cwd differs

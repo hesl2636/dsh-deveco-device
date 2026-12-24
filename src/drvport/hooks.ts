@@ -39,6 +39,7 @@ import {
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
 import { formatLedgerSummary, readDriverBatchLedger, runDriverBatch } from './driver-batch.js';
 import {
+  AIBURN_BURN_SAFE_PROTOCOL,
   extractCommandCdDir,
   extractCommandProjectRoot,
   extractCommandText,
@@ -415,7 +416,7 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
     );
   } else if (stepId === 'burn') {
     hints.push(
-      '[DSH 无人值守烧录提示：烧录前先续期 `--ttl`（如 1800s–3600s）的 `bench-lock`，并核查 `output/<variant>/.config` 与最新 `$SDK/.config` 对照 `pinmux.c` 无冲突；`flash-gate` 通过时直接烧录，`d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会重启 AiBurn 且烧完不会自动重拉 `serialhub`（镜像已加载加 `--skip-reload`，已在 BROM 加 `--no-serial`，等 BROM 超时先查 `upgcmd -l` 与 AiBurn 日志是否已连接，烧完须手动重拉 `serialhub` 且重定向 `</dev/null >/dev/null 2>&1`）；串口停滞先查/重拉 `serialhub`（禁反复断电 `COM5` 或重开 `AiBurn`），0 字节按 `C3→C2→C1→C0` 二分定位。]',
+      `[DSH 无人值守烧录提示：烧录前先续期 \`--ttl\`（如 1800s–3600s）的 \`bench-lock\`，并核查 \`output/<variant>/.config\` 与最新 \`$SDK/.config\` 对照 \`pinmux.c\` 无冲突；\`flash-gate\` 通过时直接烧录，勿停等 \`burn_approval\`。${AIBURN_BURN_SAFE_PROTOCOL}]`,
     );
   } else if (stepId === 'cases') {
     hints.push(
