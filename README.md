@@ -372,12 +372,37 @@ verified/incomplete/skipped 统计，也不把在途显示当作验收。
 
 ---
 
+## 环境体检、AiBurn 防重启与完整测试流程（2026-12-24）
+
+真实板测遇到的两类环境问题已经有专门脚本与流程（详见
+[`docs/DSH-FULL-TEST-RUNBOOK.md`](./docs/DSH-FULL-TEST-RUNBOOK.md) 与
+[`docs/AIBURN-RECOVERY.md`](./docs/AIBURN-RECOVERY.md)）：
+
+- **DSH 环境体检**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dsh-env-preflight.ps1`
+  （只读核对 lib/DSH 进程是否加载最新构建、WSL 绑定、旧 run 是否可复用、COM7/serialhub/AiBurn 状态）。
+  构建后完全重启 DSH 才会加载新插件；可用 `scripts/dsh-restart.ps1` 在外部 PowerShell 一键重启。
+- **AiBurn 频繁重启/掉设备**：根因是 `d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 每次强杀重开 AiBurn，
+  且重启后连接日志可能早于脚本基线，导致误报「未等到设备」并触发重试循环。现在：
+  1. 随 run 安装的 `logs/hm2b/<run>/driver-batch/aiburn.mjs` 提供 `--check`（只读诊断）、
+     `--recover --start`（不重启 AiBurn 的恢复续烧）、`--start-burn`（复用已连接实例 UIA 开始）、
+     `--reenter-brom`；**永不调用 `restart_aiburn.ps1` / 杀 AiBurn**。
+  2. `guardAiBurnRestartCommand` 增加 10 分钟重启预算：同一 agent 首次可控制性 reload 一次，之后
+     默认 ini / `--reload-mode uia` 兜底 / 直接 `Stop-Process AiBurn` 全被拦截并给出安全替代；
+     `--skip-reload` 始终允许，强制重启用 `DEVECO_ALLOW_AIBURN_RESTART=1`。
+  3. `oh_wsl_exec` 在 `d211-flash-auto.sh` 退出 2 /「未等到设备」后追加恢复指令，不再让 Agent
+     盲目重跑默认 ini。
+  4. 烧完自动恢复 serialhub（`--start-burn`/`--recover`）并提示核对 `serialhub open=1`、
+     `deviceConnected` 与 `boot_version`。
+
+> 首次换镜像允许一次控制性 reload；失败/重试阶段只走 `--skip-reload` 或 `aiburn.mjs`。
+> 仍无法枚举 USB 时才人工短按 K1；再不行才按住 K2(iBOOT) 短按 K1(RESET)。**无论如何都不要再重启 AiBurn**。
+
 ## 常见问题
 
 <details>
 <summary><strong>Q1：为什么本地修改或升级插件后，右侧栏没有立刻生效？</strong></summary>
 
-DSH Desktop 会在启动时加载插件的 `lib/index.js`（Host）与 `lib/client.js`（右侧栏 UI）。更新源码或重编后，**完全退出并重启一次 DSH Desktop** 即可加载最新版本。
+DSH Desktop 会在启动时加载插件的 `lib/index.js`（Host）与 `lib/client.js`（右侧栏 UI）。更新源码或重编后，**完全退出并重启一次 DSH Desktop** 即可加载最新版本。可用 `scripts/dsh-restart.ps1`（外部 PowerShell 运行）并随后执行 `scripts/dsh-env-preflight.ps1` 确认 `loaded build OK`；在重启前，旧进程仍运行旧构建。
 
 </details>
 

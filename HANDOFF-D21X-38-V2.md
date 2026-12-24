@@ -5,6 +5,14 @@
 > （另有 3 条结构化硬件限制、12 款待探针）；T3 已有独立 mini-native 变体真实构建级证据。未烧录、未向旧固件发命令、
 > 未改 `/root/work/d21x-clean-test`；真板 38 款验收仍需新 run 与烧录授权。**
 
+> **2026-12-24 环境/AiBurn 补丁**：DSH 端到端操作步骤已整理为
+> [`docs/DSH-FULL-TEST-RUNBOOK.md`](./docs/DSH-FULL-TEST-RUNBOOK.md)，AiBurn 频繁重启/掉设备的根因与
+> 安全恢复助手（`aiburn.mjs`）见 [`docs/AIBURN-RECOVERY.md`](./docs/AIBURN-RECOVERY.md)。
+> 新增只读体检 `scripts/dsh-env-preflight.ps1`、重启加载新插件 `scripts/dsh-restart.ps1`；
+> 本轮已补 WSL 绑定（插件仓库/父目录/`*` → `/root/work/d21x-clean-test`）并预置 5 款 legacy 登记与
+> blocked-driver 草稿。**烧录只允许首次一次控制性 reload，之后走 `--skip-reload` / `aiburn.mjs`，
+> 不得反复重启 AiBurn。**
+
 ## 1. 交接时的问题 → 本轮结果
 
 | 交接遗留（`HANDOFF-D21X-38.md` §4） | 本轮完成情况 |
@@ -61,11 +69,12 @@
 
 ## 5. 开启新真实 run（推荐操作）
 
-1. **加载新插件**：本轮 `pnpm run check` 已重建 `lib/`；DSH 桌面进程（旧会话）未重启，需重启/重载 DSH 桌面端后才加载新钩子与面板。未重启前不要用旧进程声称新行为生效。
-2. **准备 pilot 产物（只读原项目评估后）**：
-   - 复制 `docs/real-migration/native-ab-registrations.json` → 原项目 `.drvport/native-ab-registrations.json`（5 款 T1 legacy）。
-   - 新 run 的 `driver-port` 证据草稿里写入 `docs/real-migration/blocked-drivers.json` 的 `blocked_drivers`（3 条）；
+1. **加载新插件**：本轮 `pnpm run check` 构建 `lib/` 后，**必须完全重启 DSH Desktop** 才会加载新钩子与面板；可在外部 PowerShell 运行 `scripts/dsh-restart.ps1`，再用 `scripts/dsh-env-preflight.ps1` 确认 `lib build OK` 与 `loaded build OK`。未重启前不要用旧进程声称新行为生效。完整步骤见 [`docs/DSH-FULL-TEST-RUNBOOK.md`](./docs/DSH-FULL-TEST-RUNBOOK.md)。
+2. **准备 pilot 产物（2026-12-24 已为当前机器预置）**：
+   - `docs/real-migration/native-ab-registrations.json` 已复制到原项目 `.drvport/native-ab-registrations.json`（5 款 T1 legacy：dma/psadc/tsen/i2c/rtc）。
+   - 新 run 的 `driver-port` 证据草稿里写入 `logs/real-migration/blocked-drivers.json` 的 `blocked_drivers`（3 条）；
      **不要复用旧 run 的 `driver-port.json`**（run_id 不符，且旧 blocked 含软件项）。
+   - WSL 绑定已补（插件仓库、父目录、`*` → `/root/work/d21x-clean-test`，原文件备份 `wsl-bindings.json.bak-20261224`）。
    - 如需保留旧镜像/旧成果，先备份 `.drvport/`、`logs/`、SDK 改动；本插件不自动迁移旧 run 证据。
 3. **新建 run**：在 DSH 用 `/hm2b-run --reuse-baseline R20261222T121645Z-4092ef`（旧基线前 12 步可复用；新 run 从
    driver-port 开始），或 `/hm2b-run --new`。不要直接改 `.hm2b` 状态/事件；不要向旧固件发命令。
@@ -76,6 +85,9 @@
    - `--prepare` 会在 submit driver-port 前自动补 purity/hal_seq；未完成会拒绝并给工作单；`build` 的 `--prepare`
      核对 ELF 命令与 map/purity；写 `build.json` 时确保含 `elf/elf_sha256/map/map_sha256`（T3 还要求）。
    - cases：先核对 version/镜像/启动；A/B 结果同轮预判，失败对自动重测；green-compare/closeout 按证据门禁。
+   - burn：按 `docs/DSH-FULL-TEST-RUNBOOK.md` Step 4 / `docs/AIBURN-RECOVERY.md` 的 AiBurn 安全流程；
+     `d211-flash-auto.sh` 退出 2「未等到设备」时**禁止重跑默认 ini**，先 `aiburn.mjs --check` 再 `--start-burn` / `--recover --start`。
+     10 分钟重启预算由 `guardAiBurnRestartCommand` 强制（`--skip-reload` 不受限；强制重启用 `DEVECO_ALLOW_AIBURN_RESTART=1`）。
    - T3：按 `docs/T3-MINI-NATIVE.md` 构建独立 `_mini_native` 变体（`docs/t3-producer/` 脚本/补丁可参考），烧录变体后
      按 `--mini-native <artifactDir>` 记录真实启动/捕获；没有真板日志不要伪造（模拟记录会被 closeout 拒绝）。
 5. **先修真实 SDK P0 再谈全量**：见 `docs/D21X-38-REAL-AUDIT.md` §10（H-06 入链、去 compat 转发、重做 integrate、

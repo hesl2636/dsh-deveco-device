@@ -10,7 +10,12 @@ import { WORKER_PATH_GUARD_SCRIPT } from '../drvport/parallel-policy.js';
 import { parseJsonLine } from '../drvport/status.js';
 import { COVERAGE_HINTS } from '../drvport/coverage.js';
 import { runDriverBatch } from '../drvport/driver-batch.js';
-import { detectDriverBatchCommand, extractCommandCdDir } from '../drvport/anti-fraud.js';
+import {
+  AIBURN_BURN_SAFE_PROTOCOL,
+  analyzeFlashAutoCommands,
+  detectDriverBatchCommand,
+  extractCommandCdDir,
+} from '../drvport/anti-fraud.js';
 import { toContent, type V2ToolContext } from '../tools/shared/result.js';
 import {
   execArgvInTarget,
@@ -130,6 +135,45 @@ export function buildInlineStepContractHint(command: string, stdout: string): st
   return [stepReminder(nextStepId), COVERAGE_HINTS[nextStepId]].filter(Boolean).join('\n') || null;
 }
 
+export interface AiBurnRecoveryHintInput {
+  /** The exact shell command passed to `oh_wsl_exec` (parsed with the shared flash trigger analyzer). */
+  command: string;
+  exitCode: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+/**
+ * Build a deterministic recovery hint after a REAL `d211-flash-auto.sh` burn attempt
+ * failed with exit 2 / `未等到设备` / `No device available`.
+ *
+ * Purely advisory: never runs recovery, never restarts anything. Echo/grep/heredoc
+ * examples and `--check`/`--set`/`--help`/`FLASH_DRYRUN=1` runs produce no hint.
+ */
+export function buildAiBurnRecoveryHint(input: AiBurnRecoveryHintInput): string | null {
+  const invocations = analyzeFlashAutoCommands(input.command ?? '');
+  if (invocations.length === 0) return null;
+  // Only actual burn attempts (ini/uia/skip-reload) can hit the post-reload "未等到设备" path.
+  const isBurnAttempt = invocations.some(
+    (inv) => inv.mode === 'ini' || inv.mode === 'uia' || inv.mode === 'skip-reload',
+  );
+  if (!isBurnAttempt) return null;
+  const output = `${input.stdout ?? ''}\n${input.stderr ?? ''}`;
+  const failed = input.exitCode === 2 || /未等到设备|No device available/i.test(output);
+  if (!failed) return null;
+  return [
+    '[DSH AiBurn 恢复提示 — d211-flash-auto.sh 未等到设备]',
+    '本次真实烧录以 exit 2 /「未等到设备」结束：这通常是 AiBurn 重启后的日志基线竞态，设备可能其实已连接。严禁重跑默认 `--reload-mode ini` 的 `d211-flash-auto.sh` 重试（每次都会强杀并重启 AiBurn，把已连接设备打断，最终只能人工 iBOOT+RESET）；也严禁 `Stop-Process` / `taskkill` / `restart_aiburn.ps1` 强杀 AiBurn。',
+    '请按安全恢复协议处理（不会自动重跑烧录）：',
+    '1) 只读诊断（WSL/bash，在项目根目录执行）：',
+    '   AIB=$(ls -t logs/hm2b/*/driver-batch/aiburn.mjs | head -1); node "$AIB" --check',
+    '   Windows PowerShell 等价：$AIB = (Get-ChildItem logs/hm2b/*/driver-batch/aiburn.mjs | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName; node $AIB --check',
+    '2) 按 `--check` 输出恢复：设备已连接/镜像已解析时用 `node "$AIB" --recover --start`（或 UIA 点「开始」/ `node "$AIB" --start-burn`）；需重新进 BROM 用 `node "$AIB" --recover` 或 `node "$AIB" --reenter-brom`；仍无法连接时按提示人工 iBOOT+RESET，不要反复重启 AiBurn。',
+    '3) 镜像已加载时改用 `d211-flash-auto.sh <img...> --skip-reload`（已在 BROM 加 `--no-serial`），绝不重跑默认 ini；`--reload-mode uia` 仅当 AiBurn 历史列表已有同名条目时可用（失败仍会回退 ini 重启）。',
+    '4) 烧录成功后必须重启 `serialhub`（`</dev/null >/dev/null 2>&1`）并用 `node "$AIB" --check` 确认串口/设备已恢复；确需再次重启 AiBurn 须经用户确认并前置 `DEVECO_ALLOW_AIBURN_RESTART=1`。',
+  ].join('\n');
+}
+
 function stepReminder(nextStepId: string): string | null {
   if (nextStepId === 'driver-port') {
     return '[DSH 步骤契约提示 — `driver-port`] 默认按 `C0 → C1 → C2 → C3` 单代理逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；个别驱动确属硬件/厂商源码缺陷硬阻塞时隔离回滚该款并留痕记后续 `SKIP`，勿调用全局 `hm2b pause`。';
@@ -147,7 +191,7 @@ function stepReminder(nextStepId: string): string | null {
     return '[DSH 步骤契约提示 — `cases`] 本步为单板串口独占实测步骤（禁止 `oh_drvport_parallel` scoped_write，且不改源码）：执行前请确认 `bench-lock` TTL 充足并串行执行；务必区分**单边 native FAIL**（代码/注册/测试面差异，应修复重编重测）与**双边均受限/无硬件**（留痕记 `SKIP`），严禁占位 fixture；遇到持续输出不返回的 CLI（如 `cir` / `qep` / 原版 `test_i2s_loopback`）务必限时采集并执行 `reboot` 恢复 shell，切勿卡死串口。';
   }
   if (nextStepId === 'burn') {
-    return '[DSH 无人值守烧录提示 — `burn`] 烧录前请先续期或重新申请较长 `--ttl` 的 `bench-lock`（如 1800s–3600s），并核查 `output/<variant>/.config` 与最新 `$SDK/.config` 对照 `pinmux.c` 无冲突且未盲开 `SPIENC_QSPI0`；无人值守且 `flash-gate` 通过时直接烧录，切勿因等待 `burn_approval` 停摆。注意 `d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会每次重启 AiBurn 且烧完不会自动重拉 `serialhub`（镜像已加载请加 `--skip-reload`，已在 BROM 请加 `--no-serial`，若等 BROM 超时先查 `upgcmd -l` 与 AiBurn 日志是否已连接再决定是否重试，勿盲目重启 AiBurn；烧完重拉 `serialhub` 须重定向 `</dev/null >/dev/null 2>&1`）；串口停滞先查 `serialhub`（禁反复断电 `COM5` 或反复强杀 AiBurn），0 字节按 `C3→C2→C1→C0` 二分回退定位。';
+    return `[DSH 无人值守烧录提示 — \`burn\`] 烧录前请先续期或重新申请较长 \`--ttl\` 的 \`bench-lock\`（如 1800s–3600s），并核查 \`output/<variant>/.config\` 与最新 \`$SDK/.config\` 对照 \`pinmux.c\` 无冲突且未盲开 \`SPIENC_QSPI0\`；无人值守且 \`flash-gate\` 通过时直接烧录，切勿因等待 \`burn_approval\` 停摆。${AIBURN_BURN_SAFE_PROTOCOL}`;
   }
   if (nextStepId === 'closeout') {
     return '[DSH 收尾门禁契约 — `closeout`] 若 `.drvport/native-final-state.json` 中存在任何合法 `verdict: "SKIP"` 驱动（如硬件缺失/厂商源码缺陷的 `env_limited_recorded` / `no_cli_face`）：**严禁**在 `.drvport/evidence/closeout.json` 中设置 `facts.final: true`（须省略或设 `false`，并提供非空 `facts.trim_note` 或 `trim_switch`），同时确保 `verification_plan.mode` 在 `build`/`cases`/`closeout` 间一致为 `"batch"`。仅 38 款全 PASS 零 SKIP 时才设 `facts.final: true`。';
@@ -212,6 +256,14 @@ export function createWslExecTool(location: string) {
           : null;
       const stepContractHint =
         res.exitCode === 0 ? buildInlineStepContractHint(args.command, res.stdout) : null;
+      // Advisory only: append a deterministic AiBurn recovery hint after a REAL flash run
+      // that ended in exit 2 / 未等到设备 / No device available. Never auto-runs recovery.
+      const recoveryHint = buildAiBurnRecoveryHint({
+        command: args.command,
+        exitCode: res.exitCode,
+        stdout: res.stdout,
+        stderr: res.stderr,
+      });
       // Only a real runner execution may start board work. `echo`/`grep`/heredoc
       // examples, `cd &&`/env/`bash -lc`/npx wrappers, and quoted or absolute paths
       // are resolved by the shared trigger parser. An explicit
@@ -239,7 +291,7 @@ export function createWslExecTool(location: string) {
           : { ...target, linuxWorkdir: batchCwd };
         batch = await runDriverBatch(batchTarget, toolCtx?.sessionID, toolCtx?.signal);
       }
-      const body = [res.stdout.trimEnd(), res.stderr.trimEnd(), parallelHint, stepContractHint, batch]
+      const body = [res.stdout.trimEnd(), res.stderr.trimEnd(), parallelHint, stepContractHint, recoveryHint, batch]
         .filter(Boolean)
         .join('\n\n');
 

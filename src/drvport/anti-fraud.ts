@@ -356,8 +356,18 @@ const lastPowerOffBySession = new Map<string, number>();
 
 const AIBURN_DIRECT_RESTART_RE =
   /(?:restart_aiburn\.ps1|Stop-Process\b[^\n;|&]*\bAiBurn\b|taskkill\b[^\n;|&]*\bAiBurn(?:\.exe)?\b)/i;
-const AIBURN_RESTART_COOLDOWN_MS = 5 * 60 * 1000;
+/** AiBurn may be (re)started at most once per 10 minutes, shared by direct restarts and restart-capable flash runs. */
+const AIBURN_RESTART_COOLDOWN_MS = 10 * 60 * 1000;
 const lastAiBurnRestartBySession = new Map<string, number>();
+
+/**
+ * Shared burn-phase guidance used by `hooks.ts`, `wsl/tools.ts` and mirrored in
+ * `assets/agents/drvport-architect.md`: a first controlled reload is allowed, but
+ * any failure/retry must use the no-restart `aiburn.mjs` operator helper instead of
+ * rerunning the default `--reload-mode ini` flow (which kills and relaunches AiBurn).
+ */
+export const AIBURN_BURN_SAFE_PROTOCOL =
+  '烧录安全协议：`d211-flash-auto.sh` 默认 `--reload-mode ini` 会强杀并重启 AiBurn——首次加载最多允许一次受控重启；此后任何失败/重试严禁再跑默认 ini 或再次重启 AiBurn（每次重试都重启 AiBurn 会把已连接设备打断成「未发现设备」，只能人工 iBOOT+RESET）。exit 2 /「未等到设备」多为重启后日志基线竞态（设备可能已连接）：不要重跑默认 ini；先 `AIB=$(ls -t logs/hm2b/*/driver-batch/aiburn.mjs | head -1); node "$AIB" --check`，再 `node "$AIB" --recover --start`（已连接可 UIA 点「开始」或 `--start-burn`，仅重进 BROM 用 `--reenter-brom`）；镜像已加载用 `--skip-reload`（已在 BROM 加 `--no-serial`）；仅当历史列表已有同名条目才用 `--reload-mode uia`（失败仍会回退 ini 重启）；严禁 `Stop-Process`/`taskkill`/`restart_aiburn.ps1` 强杀 AiBurn；烧完必须重拉 `serialhub`（`</dev/null >/dev/null 2>&1`）并用 `--check` 确认；确需再次重启须经用户确认并前置 `DEVECO_ALLOW_AIBURN_RESTART=1`；串口停滞先查/重拉 `serialhub`，0 字节按 `C3→C2→C1→C0` 二分回退定位。';
 
 export function resetPowerCycleGuard(sessionId?: string): void {
   if (sessionId) {
@@ -398,35 +408,37 @@ export function guardPowerCycleCommand(
   return { blocked: false };
 }
 
-function stripShellComments(line: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '\\' && inDouble && i + 1 < line.length) {
-      i += 1;
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
-      return line.slice(0, i);
-    }
-  }
-  return line;
+function buildAiBurnRestartBlockReason(
+  elapsedSec: number | null,
+  analysis: AiBurnRestartAnalysis,
+): string {
+  const head =
+    elapsedSec !== null
+      ? `拦截重复重启 AiBurn 指令（距上次重启仅 ${elapsedSec}s，10 分钟重启预算 600s 内仅允许 1 次重启）`
+      : `拦截单条命令中的多次 AiBurn 重启（共 ${analysis.restartCount} 次重启，10 分钟重启预算 600s 内仅允许 1 次）`;
+  return (
+    `${head}：\`d211-flash-auto.sh\` 默认 \`--reload-mode ini\` 每次调用都会 \`Stop-Process\` 强杀并重启 AiBurn；` +
+    'exit 2「未等到设备」多为重启后的日志基线竞态（设备其实已连接），严禁再跑默认 ini 重试，否则会把设备打断成「未发现设备」，只能人工 iBOOT+RESET。请改用安全恢复协议：\n' +
+    '1) 镜像已在 AiBurn 加载：改用 `d211-flash-auto.sh <img...> --skip-reload`（不重启 AiBurn；已在 BROM 加 `--no-serial`）；\n' +
+    '2) 只读诊断：`node logs/hm2b/<run>/driver-batch/aiburn.mjs --check`（或 `AIB=$(ls -t logs/hm2b/*/driver-batch/aiburn.mjs | head -1); node "$AIB" --check`），再按提示执行 `--recover --start`（仅重进 BROM 用 `--recover` / `--reenter-brom`，已连接后 UIA 点「开始」或 `--start-burn`）；\n' +
+    '3) `--reload-mode uia` 仅在 AiBurn 历史列表已有同名条目时可用（失败仍会回退 ini 重启，同样消耗重启预算）；\n' +
+    '4) 烧录成功后必须重启 `serialhub` 并用 `--check` 确认；严禁 `Stop-Process` / `taskkill` / `restart_aiburn.ps1` 强杀 AiBurn；\n' +
+    '5) 确需再次重启 AiBurn，必须向用户说明并前置 `DEVECO_ALLOW_AIBURN_RESTART=1`。'
+  );
 }
 
 /**
- * Prevent agents from repeatedly killing/restarting AiBurn directly in a tight loop.
- * Never blocks `d211-flash-auto.sh` itself (which handles its own ini reload flow),
- * while still catching compound commands that combine `d211-flash-auto.sh` with a
- * separate direct `restart_aiburn.ps1` / `Stop-Process AiBurn` / `taskkill AiBurn`.
+ * Prevent agents from repeatedly killing/restarting AiBurn in a tight loop.
+ *
+ * A 10-minute restart budget is shared by BOTH:
+ * - direct restarts (`restart_aiburn.ps1`, `Stop-Process AiBurn`, `taskkill AiBurn`); and
+ * - restart-capable `d211-flash-auto.sh` runs: default / `--reload-mode ini` (always
+ *   restarts AiBurn) and `--reload-mode uia` (falls back to ini reload on failure).
+ *
+ * `--skip-reload` never restarts AiBurn and is always allowed; `--check`, `--set`,
+ * `--help` and `FLASH_DRYRUN=1` decision runs have no restart side effect and are
+ * ignored (they neither block nor consume the budget). Echo/grep/cat examples,
+ * heredoc bodies and shell comments are never treated as executable invocations.
  */
 export function guardAiBurnRestartCommand(
   sessionId: string | null | undefined,
@@ -437,32 +449,24 @@ export function guardAiBurnRestartCommand(
   if (!SHELL_SUBMIT_TOOL_RE.test(toolName.trim())) return { blocked: false };
   const cmd = extractCommandText(toolInput);
   if (!cmd) return { blocked: false };
-  if (/\bDEVECO_ALLOW_AIBURN_RESTART=1\b/.test(cmd)) return { blocked: false };
 
-  const segments = cmd
-    .split(/\r?\n/)
-    .map(stripShellComments)
-    .flatMap((line) => line.split(/&&|\|\||[;|]/));
-  const hasDirectRestart = segments.some((seg) => {
-    const trimmed = seg.trim();
-    if (!trimmed) return false;
-    if (/^\s*(?:(?:env\s+\S+\s+)*(?:bash|sh)\s+)?(?:\S*\/)?d211-flash-auto\.sh\b/i.test(trimmed)) {
-      return false;
-    }
-    return AIBURN_DIRECT_RESTART_RE.test(trimmed);
-  });
-  if (!hasDirectRestart) return { blocked: false };
+  const analysis = analyzeAiBurnRestartCommands(cmd);
+  if (analysis.restartCount === 0) return { blocked: false };
+  // Explicit, real `DEVECO_ALLOW_AIBURN_RESTART=1` assignment in the command bypasses the budget.
+  if (analysis.allowOverride) return { blocked: false };
 
   const key = sessionId?.trim() || '__global__';
   const prev = lastAiBurnRestartBySession.get(key);
-  if (prev !== undefined && nowMs - prev < AIBURN_RESTART_COOLDOWN_MS) {
-    const elapsedSec = Math.round((nowMs - prev) / 1000);
+  const withinCooldown = prev !== undefined && nowMs - prev < AIBURN_RESTART_COOLDOWN_MS;
+  if (withinCooldown || analysis.restartCount > 1) {
+    const elapsedSec = prev !== undefined ? Math.max(0, Math.round((nowMs - prev) / 1000)) : null;
     return {
       blocked: true,
       code: 'DRVPORT_AIBURN_RESTART_SPAM',
-      reason: `拦截重复重启 AiBurn 指令（距上次仅 ${elapsedSec}s，冷却期 300s）：请勿反复强杀/重启 AiBurn。若镜像路径已在 AiBurn 加载请直接用 \`d211-flash-auto.sh <img...> --skip-reload\`，若板子已在 BROM 加 \`--no-serial\`，烧完请重拉 \`serialhub\`；确需再次手动重启请前置 \`DEVECO_ALLOW_AIBURN_RESTART=1\`。`,
+      reason: buildAiBurnRestartBlockReason(elapsedSec, analysis),
     };
   }
+  // Only an allowed restart consumes the budget; blocked attempts must not extend the cooldown.
   lastAiBurnRestartBySession.set(key, nowMs);
   return { blocked: false };
 }
@@ -714,6 +718,10 @@ export function detectDriverBatchCommands(command: string): DriverBatchCommandTr
           i += 2;
           continue;
         }
+        if (tok === '--') {
+          i += 1;
+          continue;
+        }
         const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(tok);
         if (assign) {
           vars.set(assign[1], assign[2]);
@@ -849,6 +857,438 @@ export function detectDriverBatchCommands(command: string): DriverBatchCommandTr
 /** First executable trigger in a shell command, or null for examples/read-only mentions. */
 export function detectDriverBatchCommand(command: string): DriverBatchCommandTrigger | null {
   return detectDriverBatchCommands(command)[0] ?? null;
+}
+
+/** One real (executed, not echoed/grepped) `d211-flash-auto.sh` invocation found in a command. */
+export interface FlashAutoInvocation {
+  /** Script path as resolved by the shell (quotes removed). */
+  script: string;
+  /** Arguments passed to the script (excluding the script itself). */
+  args: string[];
+  /**
+   * Normalized mode:
+   * - `ini` (default / `--reload-mode ini`): always restarts AiBurn;
+   * - `uia` (`--reload-mode uia`): restart-capable, may fall back to ini restart;
+   * - `skip-reload`: never restarts AiBurn, always allowed;
+   * - `check` / `set` / `help` / `dryrun`: no reload side effect, ignored by the budget.
+   */
+  mode: 'ini' | 'uia' | 'skip-reload' | 'check' | 'set' | 'help' | 'dryrun';
+  /** Whether this invocation consumes the shared AiBurn restart budget. */
+  restartCapable: boolean;
+}
+
+/** Full AiBurn restart analysis of a shell command, shared by the guard and tests. */
+export interface AiBurnRestartAnalysis {
+  /** Count of direct `restart_aiburn.ps1` / `Stop-Process AiBurn` / `taskkill AiBurn` executions. */
+  directRestartCount: number;
+  /** Every real `d211-flash-auto.sh` invocation (including read-only / `--skip-reload` modes). */
+  flashInvocations: FlashAutoInvocation[];
+  /** Subset of `flashInvocations` that restart, or may fall back to restarting, AiBurn. */
+  flashRestarts: FlashAutoInvocation[];
+  /** `directRestartCount + flashRestarts.length`; all share the same 10-minute budget. */
+  restartCount: number;
+  /** True only when the command really assigns `DEVECO_ALLOW_AIBURN_RESTART=1` (not comments/echo/heredoc text). */
+  allowOverride: boolean;
+}
+
+interface ResolvedAiBurnCommand {
+  exeToken: string;
+  /** Lowercased executable basename. */
+  exe: string;
+  args: string[];
+  dryRun: boolean;
+}
+
+const AIBURN_SHELL_BASENAMES = new Set([
+  'bash', 'bash.exe', 'sh', 'sh.exe', 'zsh', 'zsh.exe', 'dash', 'dash.exe', 'ksh', 'ksh.exe',
+]);
+const AIBURN_POWERSHELL_BASENAMES = new Set(['powershell', 'powershell.exe', 'pwsh', 'pwsh.exe']);
+const AIBURN_CMD_BASENAMES = new Set(['cmd', 'cmd.exe']);
+const AIBURN_WSL_BASENAMES = new Set(['wsl', 'wsl.exe']);
+const AIBURN_FLASH_SCRIPT = 'd211-flash-auto.sh';
+
+function isFlashAutoScriptToken(token: string): boolean {
+  const norm = token.replace(/\\/g, '/').toLowerCase();
+  return norm === AIBURN_FLASH_SCRIPT || norm.endsWith(`/${AIBURN_FLASH_SCRIPT}`) || norm.endsWith(AIBURN_FLASH_SCRIPT);
+}
+
+/**
+ * Commands that only print / search / read their arguments. A mention of
+ * `restart_aiburn.ps1` / `Stop-Process AiBurn` inside their arguments is never executable.
+ */
+const AIBURN_INERT_MENTION_EXES = new Set([
+  'echo', 'echo.exe', 'printf', 'printf.exe', 'write-output', 'write-host',
+  'grep', 'grep.exe', 'egrep', 'fgrep', 'rg', 'rg.exe', 'ag', 'ack', 'findstr', 'select-string',
+  'cat', 'cat.exe', 'get-content', 'gc', 'type', 'more', 'less', 'head', 'tail', 'sed', 'awk',
+  'nl', 'wc', 'sort', 'uniq', 'tr', 'cut', 'tee', 'ls', 'dir', 'get-childitem', 'gci', 'find',
+  'stat', 'file', 'strings', 'which', 'where', 'where.exe', 'git', 'diff', 'cmp', 'od', 'xxd',
+  'hexdump', 'man', 'help', 'history',
+]);
+
+/** Index of a shell `-c`/`-lc` style command flag (the next arg is the inner script), or -1 for script mode. */
+function aiBurnShellCommandFlagIndex(args: string[]): number {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') return -1;
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) return i;
+    if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(arg)) {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('-') || arg.startsWith('+')) continue;
+    return -1;
+  }
+  return -1;
+}
+
+/** Index of the script operand for `bash script.sh args...` (skipping shell options), or -1. */
+function aiBurnShellScriptIndex(args: string[]): number {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') return i + 1 < args.length ? i + 1 : -1;
+    if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(arg)) {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('-') || arg.startsWith('+')) continue;
+    return i;
+  }
+  return -1;
+}
+
+/** Index of PowerShell's `-Command` flag, or -1 for `-File` / encoded / no inline command. */
+function aiBurnPowershellCommandFlagIndex(args: string[]): number {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i].toLowerCase();
+    if (/^[-/](?:c|co|com|comm|comma|comman|command)$/.test(arg)) return i;
+    if (/^[-/](?:f|fi|fil|file|e|ec|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/.test(arg)) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+/** Tokens that follow WSL's own options (e.g. `-d <distro>`, `--cd <dir>`) and form the inner command. */
+function aiBurnWslCommandTokens(args: string[]): string[] {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === '--') {
+      i += 1;
+      break;
+    }
+    if (arg === '-e' || arg === '--exec') {
+      i += 1;
+      break;
+    }
+    if (['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--hostname'].includes(arg)) {
+      i += 2;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return args.slice(i);
+}
+
+function normalizeFlashAutoInvocation(script: string, args: string[], dryRun: boolean): FlashAutoInvocation {
+  let help = false;
+  let check = false;
+  let set = false;
+  let skipReload = false;
+  let reloadMode: 'ini' | 'uia' = 'ini';
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--check') {
+      check = true;
+      continue;
+    }
+    if (arg === '--set') {
+      set = true;
+      i += 1;
+      continue;
+    }
+    if (arg === '--skip-reload') {
+      skipReload = true;
+      continue;
+    }
+    if (arg === '--reload-mode') {
+      reloadMode = args[i + 1] === 'uia' ? 'uia' : 'ini';
+      i += 1;
+      continue;
+    }
+    if (arg === '--reload-mode=uia') {
+      reloadMode = 'uia';
+      continue;
+    }
+    if (arg === '--reload-mode=ini') {
+      reloadMode = 'ini';
+      continue;
+    }
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+      continue;
+    }
+    if (['--com', '--brom-wait', '--burn-wait'].includes(arg)) {
+      i += 1;
+      continue;
+    }
+  }
+  let mode: FlashAutoInvocation['mode'];
+  if (help) mode = 'help';
+  else if (check) mode = 'check';
+  else if (set) mode = 'set';
+  else if (dryRun) mode = 'dryrun';
+  else if (skipReload) mode = 'skip-reload';
+  else mode = reloadMode;
+  return { script, args, mode, restartCapable: mode === 'ini' || mode === 'uia' };
+}
+
+/**
+ * Pure parser: resolve real executable commands (wrappers, env prefixes, `cd &&`,
+ * `bash -lc "..."`, PowerShell `-Command`, `cmd /c`, WSL), then report every
+ * `d211-flash-auto.sh` invocation with its normalized reload mode.
+ *
+ * Mentions inside `echo`/`grep`/`cat`, heredoc bodies, comments or editor commands
+ * are not executable and produce no entries.
+ */
+export function analyzeFlashAutoCommands(command: string): FlashAutoInvocation[] {
+  return analyzeAiBurnRestartCommands(command).flashInvocations;
+}
+
+/**
+ * Pure parser for the AiBurn restart guard: counts direct restarts and
+ * restart-capable `d211-flash-auto.sh` invocations, and reports the explicit
+ * `DEVECO_ALLOW_AIBURN_RESTART=1` override only when it is really assigned.
+ */
+export function analyzeAiBurnRestartCommands(command: string): AiBurnRestartAnalysis {
+  const empty: AiBurnRestartAnalysis = {
+    directRestartCount: 0,
+    flashInvocations: [],
+    flashRestarts: [],
+    restartCount: 0,
+    allowOverride: false,
+  };
+  if (!command || !/d211-flash-auto|restart_aiburn|Stop-Process|taskkill|AiBurn/i.test(command)) return empty;
+
+  const leaves: ResolvedAiBurnCommand[] = [];
+  let allowOverride = false;
+
+  const visit = (raw: string, inheritedVars: Map<string, string>): void => {
+    const vars = new Map(inheritedVars);
+    const recordAssignment = (name: string, value: string): void => {
+      vars.set(name, value);
+      if (name === 'DEVECO_ALLOW_AIBURN_RESTART' && value === '1') allowOverride = true;
+    };
+    const pushLeaf = (exeToken: string, exe: string, args: string[]): void => {
+      leaves.push({ exeToken, exe, args, dryRun: vars.get('FLASH_DRYRUN') === '1' });
+    };
+
+    const handleSimple = (rawTokens: string[]): void => {
+      const seg = rawTokens.map((token) => expandShellVars(token, vars));
+      let i = 0;
+      let stop = false;
+      // Resolve env prefixes / wrappers so only the real executable is inspected.
+      while (i < seg.length && !stop) {
+        const tok = seg[i];
+        if (!tok) {
+          i += 1;
+          continue;
+        }
+        if (/^\d*(?:>>?|<)$/.test(tok)) {
+          i += 2;
+          continue;
+        }
+        const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(tok);
+        if (assign) {
+          recordAssignment(assign[1], assign[2]);
+          i += 1;
+          continue;
+        }
+        if (['export', 'local', 'declare', 'readonly', 'typeset'].includes(tok)) {
+          for (let j = i + 1; j < seg.length; j += 1) {
+            const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(seg[j]);
+            if (m) recordAssignment(m[1], m[2]);
+          }
+          stop = true;
+          break;
+        }
+        if (tok === 'cd' || tok === 'pushd') {
+          stop = true;
+          break;
+        }
+        if (tok === 'env') {
+          i += 1;
+          while (i < seg.length && (seg[i].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i]))) {
+            const envAssign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(seg[i]);
+            if (envAssign) {
+              recordAssignment(envAssign[1], envAssign[2]);
+              i += 1;
+              continue;
+            }
+            if (['-u', '--unset', '-C', '--chdir', '-S', '--split-string'].includes(seg[i])) i += 2;
+            else i += 1;
+          }
+          continue;
+        }
+        if (tok === 'command') {
+          let j = i + 1;
+          let queryOnly = false;
+          while (j < seg.length && seg[j].startsWith('-')) {
+            if (['-v', '-V'].includes(seg[j])) queryOnly = true;
+            j += 1;
+          }
+          if (queryOnly) {
+            stop = true;
+            break;
+          }
+          i = j;
+          continue;
+        }
+        if (['builtin', 'exec', 'nohup'].includes(tok)) {
+          i += 1;
+          continue;
+        }
+        if (tok === 'time') {
+          i += 1;
+          while (i < seg.length && seg[i] === '-p') i += 1;
+          continue;
+        }
+        if (tok === 'setsid') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) i += 1;
+          continue;
+        }
+        if (tok === 'sudo') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) {
+            if (['-u', '-g', '-p', '-h', '-C'].includes(seg[i])) i += 2;
+            else i += 1;
+          }
+          continue;
+        }
+        if (tok === 'timeout') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) {
+            if (['-s', '-k', '--signal', '--kill-after'].includes(seg[i])) i += 2;
+            else i += 1;
+          }
+          if (i < seg.length) i += 1; // duration
+          continue;
+        }
+        if (tok === 'nice') {
+          i += 1;
+          if (seg[i] === '-n' && i + 1 < seg.length) i += 2;
+          else if (i < seg.length && /^-?\d+$/.test(seg[i])) i += 1;
+          continue;
+        }
+        if (tok === 'stdbuf') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) {
+            if (['-i', '-o', '-e'].includes(seg[i]) && i + 1 < seg.length) i += 2;
+            else i += 1;
+          }
+          continue;
+        }
+        if (tok === 'watch') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) {
+            if (['-n', '--interval'].includes(seg[i])) i += 2;
+            else i += 1;
+          }
+          continue;
+        }
+        break;
+      }
+      if (stop || i >= seg.length) return;
+      const exeToken = seg[i];
+      const exe = posixBasename(exeToken).toLowerCase();
+      const args = seg.slice(i + 1);
+
+      if (AIBURN_SHELL_BASENAMES.has(exe)) {
+        const flagIdx = aiBurnShellCommandFlagIndex(args);
+        if (flagIdx >= 0) {
+          const inner = args[flagIdx + 1];
+          if (inner !== undefined) visit(inner, vars);
+          return;
+        }
+        pushLeaf(exeToken, exe, args);
+        return;
+      }
+      if (AIBURN_POWERSHELL_BASENAMES.has(exe)) {
+        const flagIdx = aiBurnPowershellCommandFlagIndex(args);
+        if (flagIdx >= 0) {
+          const rest = args.slice(flagIdx + 1);
+          if (rest.length === 1) visit(rest[0], vars);
+          else if (rest.length > 1) handleSimple(rest);
+          return;
+        }
+        pushLeaf(exeToken, exe, args);
+        return;
+      }
+      if (AIBURN_CMD_BASENAMES.has(exe)) {
+        const flagIdx = args.findIndex((arg) => /^\/[ck]$/i.test(arg));
+        if (flagIdx >= 0) {
+          const rest = args.slice(flagIdx + 1);
+          if (rest.length === 1) visit(rest[0], vars);
+          else if (rest.length > 1) handleSimple(rest);
+          return;
+        }
+        pushLeaf(exeToken, exe, args);
+        return;
+      }
+      if (AIBURN_WSL_BASENAMES.has(exe)) {
+        const tail = aiBurnWslCommandTokens(args);
+        if (tail.length > 0) handleSimple(tail);
+        return;
+      }
+      pushLeaf(exeToken, exe, args);
+    };
+
+    for (const tokens of tokenizeShellSegments(stripHeredocBodies(raw))) handleSimple(tokens);
+  };
+
+  visit(command, new Map());
+
+  const flashInvocations: FlashAutoInvocation[] = [];
+  let directRestartCount = 0;
+  for (const leaf of leaves) {
+    if (!AIBURN_INERT_MENTION_EXES.has(leaf.exe)) {
+      const text = [leaf.exeToken, ...leaf.args].join(' ');
+      if (AIBURN_DIRECT_RESTART_RE.test(text)) directRestartCount += 1;
+    }
+    let script: string | null = null;
+    let scriptArgs: string[] = [];
+    if (isFlashAutoScriptToken(leaf.exeToken)) {
+      script = leaf.exeToken;
+      scriptArgs = leaf.args;
+    } else if (AIBURN_SHELL_BASENAMES.has(leaf.exe)) {
+      const idx = aiBurnShellScriptIndex(leaf.args);
+      if (idx >= 0 && isFlashAutoScriptToken(leaf.args[idx])) {
+        script = leaf.args[idx];
+        scriptArgs = leaf.args.slice(idx + 1);
+      }
+    } else if (leaf.exe === '.' || leaf.exe === 'source') {
+      const target = leaf.args[0];
+      if (target && isFlashAutoScriptToken(target)) {
+        script = target;
+        scriptArgs = leaf.args.slice(1);
+      }
+    }
+    if (script) flashInvocations.push(normalizeFlashAutoInvocation(script, scriptArgs, leaf.dryRun));
+  }
+
+  const flashRestarts = flashInvocations.filter((invocation) => invocation.restartCapable);
+  return {
+    directRestartCount,
+    flashInvocations,
+    flashRestarts,
+    restartCount: directRestartCount + flashRestarts.length,
+    allowOverride,
+  };
 }
 
 export function extractHm2bSubmitStep(toolName: string, toolInput: unknown): string | null {
