@@ -1,0 +1,24 @@
+{
+  "schema": "dsh.blocked-drivers-suggestion/v1",
+  "note": "把 blocked_drivers 数组原样写入本轮 .drvport/evidence/driver-port.json 的 facts.blocked_drivers。每条包含 kind + reason + evidence；reason 不含 占位/残余/部分/未完成/待重写/待实现 等软件词，evidence 为项目根相对且实际存在的文件路径。dce/spinor/display 的旧 reason 会被 classifyBlocker 判为 software_gap 并重新入队（见 classifier-demo.txt）。qspi/spinand 硬件在位，不属于 blocker，T3 仍 PENDING-HW。",
+  "blocked_drivers": [
+    {
+      "driver": "dce",
+      "kind": "unsupported_in_sdk",
+      "reason": "D21x 不支持 DCE：AIC_DCE_DRV 开关只在 bsp/artinchip/sys/d12x/Kconfig.chip 定义，SConscript 仅在该开关开启时编 drv/dce，d21x 的 Kconfig.chip 与当前 .config 均无此开关，d21x 也无 DCE 时钟/复位定义；drv_dce.c 明确说明 DCE 由 CE 驱动的 AIC_DCE_DRV 分支实现，而 d21x 构建不进入该分支。目标平台不具备 DCE 硬件/驱动支持。",
+      "evidence": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/sys/d12x/Kconfig.chip, code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/sys/d21x/Kconfig.chip, code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/SConscript, code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dce/drv_dce.c, logs/scan/dce.txt"
+    },
+    {
+      "driver": "spinor",
+      "kind": "board_variant",
+      "reason": "目标板 d211db-v3-nand 为 QSPI0+SPINAND 的 NAND-only 板型：当前 defconfig/.config 选 CONFIG_AIC_QSPI0_DEVICE_SPINAND=y，QSPI1-4 未启用，RT_USING_SFUD、RT_USING_FAL、RT_USING_MTD_NOR 均未开；d211 的全部 defconfig 只选 SPINAND，D21x 的 SPINOR 只出现在 d215-demo88-nor、demo100-nor 等其他板型的 defconfig。本板缺少 SPI NOR 硬件与对应启动配置；drv/spinor 仅有 RT-SFUD/FAL 胶水（spinor_sfud.c、spinor_fal.c），当前未编入。",
+      "evidence": "code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig, code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d215-demo88-nor_rt-thread_helloworld_defconfig, code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/.config, code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spinor/spinor_sfud.c, logs/scan/spinor.txt"
+    },
+    {
+      "driver": "spi",
+      "kind": "board_variant",
+      "reason": "源码 rewrite、编译与纯度通过；目标板仅 QSPI0 接 SPINAND，QSPI1-4 与 AIC_QSPI?_BUS_SPI 均未启用，无可用 SPI 总线外设，T3 实板不可测（硬件缺失）。",
+      "evidence": "code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig, code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spi/drv_spi.c, logs/purity/spi.json, logs/halseq/spi.json, logs/scan/spi.txt"
+    }
+  ]
+}

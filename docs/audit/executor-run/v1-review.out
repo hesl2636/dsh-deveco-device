@@ -1,0 +1,3 @@
+已排程 38 款，T1 17 / T2 17 / T3 4
+源码和构建复核 16/38，逐款结果 logs/hm2b/R20261224T023000Z-audit1/driver-batch/migration.json
+当前 C0 dce 补编原版对象并扫描，按计划实现 aic_drv_dce_native.h test_dce_native.c。读 logs/hm2b/R20261224T023000Z-audit1/driver-batch/static/dce/map.txt 和对应 plans/dce.md。按映射完成真实原生实现、注册与测试后执行 node logs/hm2b/R20261224T023000Z-audit1/driver-batch/main.mjs --compile，按输出继续下一款。

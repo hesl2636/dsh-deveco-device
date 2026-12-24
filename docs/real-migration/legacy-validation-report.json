@@ -1,0 +1,297 @@
+{
+  "schema": "dsh.real-migration.legacy-validation/v1",
+  "generated_at": "2026-12-24T02:53:34.817Z",
+  "project": "/root/work/d21x-real",
+  "manifest": "/mnt/c/Users/wuheng/Desktop/private/workspace/antigravity/dsh-deveco-device/docs/real-migration/native-ab-registrations.json",
+  "elven_symbols_source": "/root/work/d21x-real/logs/build-elf-nm.txt",
+  "registry": {
+    "dma": {
+      "provenance": "real-capture",
+      "a": "logs/ab-final/dma/memcpy4096-a.log",
+      "b": "logs/ab-final/dma/memcpy4096-b.log",
+      "note": "R20261222T121645Z-4092ef 旧镜像 A/B 真日志；A 含 rtt2los 噪声，已由 ignore_patterns 声明。"
+    },
+    "psadc": {
+      "provenance": "real-capture",
+      "a": "logs/ab-final/psadc/n3-a.log",
+      "b": "logs/ab-final/psadc/n3-b.log",
+      "note": "旧镜像真实 A/B；样本 ADC 原始值 1141/1142 左右波动，整行按 volatile 归一，读回取 eFuse 参考电压。"
+    },
+    "tsen": {
+      "provenance": "real-capture",
+      "a": "logs/ab-final/tsen/single-a.log",
+      "b": "logs/ab-final/tsen/single-b.log",
+      "note": "旧镜像真实 A/B；温度/时间戳逐行波动按 volatile 归一。"
+    },
+    "i2c": {
+      "provenance": "real-capture",
+      "a": "logs/ab-final/i2c/scan-i2c3-a.log",
+      "b": "logs/ab-final/i2c/scan-i2c3-b.log",
+      "note": "旧镜像真实 A/B；i2c3 扫描表出现 0x5D（GT911）。"
+    },
+    "rtc": {
+      "provenance": "real-capture",
+      "a": "logs/ab-final/rtc/alarm5-a.log",
+      "b": "logs/ab-final/rtc/alarm5-b.log",
+      "note": "旧镜像真实 A/B；回调在首个提示符后约 5 秒异步出现（post_prompt_ms=6500），两侧回调行号 11/132 不同按 volatile 归一；读回为回调消息串，事件为回调出现次数。"
+    }
+  },
+  "rows": [
+    {
+      "driver": "dma",
+      "name": "dma_memcpy",
+      "provenance": "real-capture",
+      "a_cmd": "test_dma_memcpy 4096",
+      "b_cmd": "test_dma_native memcpy 4096",
+      "schema_issues": [],
+      "symbol_check": [
+        {
+          "side": "a",
+          "token": "test_dma_memcpy",
+          "in_elf": true
+        },
+        {
+          "side": "b",
+          "token": "test_dma_native",
+          "in_elf": true
+        }
+      ],
+      "verdict": "PASS",
+      "errors": [],
+      "readback": {
+        "a": "readback=4096",
+        "b": "readback=4096"
+      },
+      "events": {
+        "a": "1",
+        "b": "1"
+      },
+      "l1": {
+        "verdict": "PASS",
+        "lines_a": 3,
+        "lines_b": 3,
+        "ignored_a": 12,
+        "ignored_b": 4,
+        "first_diff": null
+      },
+      "l2": {
+        "verdict": "PASS",
+        "keys_common": 1,
+        "key_diffs": []
+      },
+      "l3": "PASS",
+      "ignore_patterns": [
+        "^rtt2los: .*$",
+        "^DMA memcpy 4096 bytes, speed .*$"
+      ],
+      "volatile_patterns": [
+        "^DMA memcpy test:.*$",
+        "^DMA complete, callback.*$"
+      ]
+    },
+    {
+      "driver": "psadc",
+      "name": "psadc_samples",
+      "provenance": "real-capture",
+      "a_cmd": "test_psadc -n 3",
+      "b_cmd": "test_psadc_native -n 3",
+      "schema_issues": [],
+      "symbol_check": [
+        {
+          "side": "a",
+          "token": "test_psadc",
+          "in_elf": true
+        },
+        {
+          "side": "b",
+          "token": "test_psadc_native",
+          "in_elf": true
+        }
+      ],
+      "verdict": "PASS",
+      "errors": [],
+      "readback": {
+        "a": "readback=3.0000",
+        "b": "readback=3.0000"
+      },
+      "events": {
+        "a": "3",
+        "b": "3"
+      },
+      "l1": {
+        "verdict": "PASS",
+        "lines_a": 6,
+        "lines_b": 6,
+        "ignored_a": 4,
+        "ignored_b": 5,
+        "first_diff": null
+      },
+      "l2": {
+        "verdict": "PASS",
+        "keys_common": 1,
+        "key_diffs": []
+      },
+      "l3": "PASS",
+      "ignore_patterns": [
+        "^\\[PSADC\\]\\[I\\] ArtInChip PSADC loaded$"
+      ],
+      "volatile_patterns": [
+        "^\\s*\\d+\\s+\\d+\\s+\\d+\\.\\d+ V\\s+\\d+$"
+      ]
+    },
+    {
+      "driver": "tsen",
+      "name": "tsen_single",
+      "provenance": "real-capture",
+      "a_cmd": "test_tsen -m 0 -s 0",
+      "b_cmd": "test_tsen_native -m 0 -s 0",
+      "schema_issues": [],
+      "symbol_check": [
+        {
+          "side": "a",
+          "token": "test_tsen",
+          "in_elf": true
+        },
+        {
+          "side": "b",
+          "token": "test_tsen_native",
+          "in_elf": true
+        }
+      ],
+      "verdict": "PASS",
+      "errors": [],
+      "readback": {
+        "a": "readback=Starting single mode",
+        "b": "readback=Starting single mode"
+      },
+      "events": {
+        "a": "10",
+        "b": "10"
+      },
+      "l1": {
+        "verdict": "PASS",
+        "lines_a": 11,
+        "lines_b": 11,
+        "ignored_a": 4,
+        "ignored_b": 4,
+        "first_diff": null
+      },
+      "l2": {
+        "verdict": "PASS",
+        "keys_common": 1,
+        "key_diffs": []
+      },
+      "l3": "PASS",
+      "ignore_patterns": [],
+      "volatile_patterns": [
+        "^temp:.*$"
+      ]
+    },
+    {
+      "driver": "i2c",
+      "name": "i2c_scan",
+      "provenance": "real-capture",
+      "a_cmd": "i2c scan i2c3",
+      "b_cmd": "test_i2c_native scan i2c3",
+      "schema_issues": [],
+      "symbol_check": [
+        {
+          "side": "a",
+          "token": "i2c",
+          "in_elf": true
+        },
+        {
+          "side": "b",
+          "token": "test_i2c_native",
+          "in_elf": true
+        }
+      ],
+      "verdict": "PASS",
+      "errors": [],
+      "readback": {
+        "a": "readback=5D",
+        "b": "readback=5D"
+      },
+      "events": {
+        "a": "1",
+        "b": "1"
+      },
+      "l1": {
+        "verdict": "PASS",
+        "lines_a": 9,
+        "lines_b": 9,
+        "ignored_a": 4,
+        "ignored_b": 4,
+        "first_diff": null
+      },
+      "l2": {
+        "verdict": "PASS",
+        "keys_common": 1,
+        "key_diffs": []
+      },
+      "l3": "PASS",
+      "ignore_patterns": [],
+      "volatile_patterns": []
+    },
+    {
+      "driver": "rtc",
+      "name": "rtc_alarm",
+      "provenance": "real-capture",
+      "a_cmd": "test_alarm 5",
+      "b_cmd": "test_alarm_native 5",
+      "schema_issues": [],
+      "symbol_check": [
+        {
+          "side": "a",
+          "token": "test_alarm",
+          "in_elf": true
+        },
+        {
+          "side": "b",
+          "token": "test_alarm_native",
+          "in_elf": true
+        }
+      ],
+      "verdict": "PASS",
+      "errors": [],
+      "readback": {
+        "a": "readback=Test alarm callback function.",
+        "b": "readback=Test alarm callback function."
+      },
+      "events": {
+        "a": "1",
+        "b": "1"
+      },
+      "l1": {
+        "verdict": "PASS",
+        "lines_a": 1,
+        "lines_b": 1,
+        "ignored_a": 3,
+        "ignored_b": 5,
+        "first_diff": null
+      },
+      "l2": {
+        "verdict": "PASS",
+        "keys_common": 1,
+        "key_diffs": []
+      },
+      "l3": "PASS",
+      "ignore_patterns": [
+        "^\\[I\\] (?:hal_rtc_init|aic_rtc_native_init).*$"
+      ],
+      "volatile_patterns": [
+        "^aic /> \\[I\\] test_alarm_callback.*$"
+      ]
+    }
+  ],
+  "problems": [],
+  "summary": {
+    "drivers": 5,
+    "probes": 5,
+    "pass": 5,
+    "fail": 0,
+    "real_capture": 5,
+    "source_derived": 0
+  },
+  "status": "PASS"
+}

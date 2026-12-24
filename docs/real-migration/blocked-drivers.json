@@ -1,0 +1,38 @@
+{
+  "schema": "dsh.real-migration.blocked-drivers/v1",
+  "note": "主控写入 .drvport/evidence/driver-port.json 的 facts.blocked_drivers 建议值；kind 均为硬件类，reason 无软件未完成语义，evidence 均为项目内真实文件。旧数据中 dce/spinor/display 的旧 reason（占位/需重写/残余）仍按软件处理，不得直接当作硬件。",
+  "blocked_drivers": [
+    {
+      "driver": "dce",
+      "kind": "unsupported_in_sdk",
+      "reason": "D21x SDK 与硬件不支持 DCE：AIC_DCE_DRV 及 DCE 时钟/复位只在 d12x 芯片定义，d21x 只定义 AIC_CE_DRV；SConscript 仅在 AIC_DCE_DRV 时编译 drv/dce 与 hal/dce，drv/dce/drv_dce.c 明确说明 DCE 驱动实现于 ce 驱动。",
+      "evidence": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/sys/d12x/Kconfig.chip",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/sys/d21x/Kconfig.chip",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dce/drv_dce.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/SConscript"
+      ]
+    },
+    {
+      "driver": "spinor",
+      "kind": "board_variant",
+      "reason": "本板为 NAND 板（板载 GD5F1GM7UE SPI NAND 接 QSPI0）：d211db-v3-nand native defconfig 仅启用 AIC_QSPI0_DEVICE_SPINAND，AIC_QSPI0_DEVICE_SPINOR、RT_USING_SFUD、RT_USING_FAL、RT_USING_MTD_NOR 均关闭；全部 d21x_d211* 配置均为 QSPI0 SPINAND，无 d211 NOR 板型配置。SPI NOR 硬件不在位。",
+      "evidence": [
+        "code/luban-lite-d21x/luban/luban-lite/.config",
+        "code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spinor/Kconfig.dev",
+        "logs/board-facts.md"
+      ]
+    },
+    {
+      "driver": "spi",
+      "kind": "board_variant",
+      "reason": "本板 QSPI0 已接 SPI NAND 用于启动，QSPI1-4 未启用且未配置 BUS_SPI；drv_spi 仅在 AIC_USING_QSPI1..4 且 AIC_QSPI1..4_BUS_SPI 时注册 SPI 总线，当前无可用 SPI 总线或外部 SPI 从设备。",
+      "evidence": [
+        "code/luban-lite-d21x/luban/luban-lite/.config",
+        "code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spi/drv_spi.c"
+      ]
+    }
+  ]
+}

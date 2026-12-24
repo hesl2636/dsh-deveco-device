@@ -37,6 +37,7 @@ import {
   type DrvportExecutionTarget,
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
+import { formatLedgerSummary, readDriverBatchLedger, runDriverBatch } from './driver-batch.js';
 import {
   extractCommandCdDir,
   extractCommandProjectRoot,
@@ -48,6 +49,7 @@ import {
   resetPowerCycleGuard,
 } from './anti-fraud.js';
 import { isWorkerToolVisible, WORKER_FORBIDDEN_TOOLS } from './parallel-policy.js';
+import { COVERAGE_HINTS } from './coverage.js';
 import { isActiveStatus, parseJsonLine, queryRunStatus } from './status.js';
 export { isActiveStatus, parseJsonLine, parseStatus, type ParsedDrvportStatus } from './status.js';
 
@@ -396,7 +398,7 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
   }
   if (stepId === 'driver-port' && !parallelSettings.enabled) {
     hints.push(
-      '[DSH 默认单代理逐款验收提示：按 `C0 → C1 → C2 → C3` 逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；遇硬件/厂商缺陷隔离留痕记后续 `SKIP`，切勿全局 pause。]',
+      '[DSH 默认单代理逐款验收提示：以 `logs/hm2b/<run_id>/driver-batch/ledger.json` 与 `[DSH_NEXT]` 工作单为准逐款推进（`$Q=logs/hm2b/<run_id>/driver-batch`）：读取 `$Q/plans/<driver>.md`、`$Q/static/<driver>/map.txt` 后补齐源码/回调/登记，执行 `node "$Q/main.mjs" --compile` 自动增量编译并取下一款；`deferred` 款用 `--requeue <driver>` 重新入队，只有通过 `classifyBlocker` 的硬件 blocker（kind+reason+可回查 evidence）才能隔离，占位/残余/未完成/覆盖缺口必须重写，切勿全局 pause。]',
     );
   }
   if (stepId === 'build') {
@@ -424,7 +426,30 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
       '[DSH 收尾契约提示：若 `.drvport/native-final-state.json` 中存在任何合法 `verdict: "SKIP"` 驱动，严禁提交 `facts.final: true`（请省略或设 `false`，并提供非空 `facts.trim_note` 或 `trim_switch`），且保持 `verification_plan.mode` 在 `build`/`cases`/`closeout` 间一致为 `"batch"`。]',
     );
   }
+  if (COVERAGE_HINTS[stepId]) hints.push(COVERAGE_HINTS[stepId]);
   return hints;
+}
+
+/** Build a concise continuation from `--review` output when no ledger file is readable. */
+function extractBatchFallbackHint(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  const summary = lines.find((line) => line.trim().startsWith('[DSH 逐款续推]'))?.trim();
+  const nextLine = lines.filter((line) => line.trim().startsWith('[DSH_NEXT]')).pop()?.trim();
+  if (summary) return [summary, nextLine].filter(Boolean).join('\n');
+  if (nextLine) {
+    const raw = nextLine.replace(/^\[DSH_NEXT\]\s*/, '');
+    try {
+      const next = JSON.parse(raw) as Record<string, unknown> | null;
+      if (next && typeof next === 'object' && next.driver) {
+        const issue = Array.isArray(next.issues) && next.issues.length ? `；问题：${String(next.issues[0])}` : '';
+        return `[DSH 逐款续推] 当前款 ${String(next.driver)}（action=${String(next.action ?? 'author')}，attempt ${String(next.attempt ?? '?')}/${String(next.max_attempts ?? '?')}，failure_class=${String(next.failure_class ?? 'none')}${issue}）；下一步：按工作单补源码/回调/登记后执行 node "$Q/main.mjs" --compile（Q=logs/hm2b/<run_id>/driver-batch）\n${nextLine}`;
+      }
+      return `[DSH 逐款续推] ${next ? '' : '当前无待处理款（next=null），核对 deferred/hardware_blocked 后提交本步'}\n${nextLine}`.trim();
+    } catch {
+      return nextLine;
+    }
+  }
+  return null;
 }
 
 /**
@@ -743,11 +768,36 @@ export async function handleTurnStopping(params: {
       hints.push(
         `[防卡死续推指令 — 步骤 \`${stepId}\` 连续第 ${stallCount + 1}/${perStepCap} 次零进展唤醒]`,
         `检测到你上一轮未执行有效工具推进、未调用 \`hm2b submit\` 且未调用 \`hm2b pause\` 就结束了回复，导致 run 停在 \`running\` 态空转。请立即执行实际动作，严禁只发文字说明就停住：`,
-        `1. 若本步仍可推进（例如 \`driver-port\` 步内按 Plan A 依次推进 \`C0 → C1 → C2 → C3\` 各批次，单驱动硬件/厂商源码受限时仅隔离跳过该款并留痕、勿调用全局 pause），请立即继续执行工具并待整步全部批次完成后提交 \`node .hm2b/bin/hm2b.js submit --step ${stepId}\`；`,
+        `1. 若本步仍可推进：按 Plan A 与下方 \`[DSH 逐款续推]\` / \`[DSH_NEXT]\` 工作单执行（\`$Q=logs/hm2b/<run_id>/driver-batch\`）。\`action=author\` 时读 \`$Q/plans/<driver>.md\` 与 \`$Q/static/<driver>/map.txt\` 补齐源码/回调/登记后执行 \`node "$Q/main.mjs" --compile\`；\`action=compile\` 直接执行 \`--compile\` 自动编译并取下一款；\`deferred\` 款用 \`node "$Q/main.mjs" --requeue <driver>\` 重新入队。仅通过共享硬件 blocker 判定（kind+reason+可回查 evidence）的款可隔离，占位/残余/未完成/覆盖缺口必须重写；勿调用全局 pause。整步收束后提交 \`node .hm2b/bin/hm2b.js submit --step ${stepId}\`；`,
         `2. 仅当确属阻塞整条流水线的全局人工事项（如整板断连/需物理按键进入 BROM/需用户决策）无法继续时，**必须立即执行** \`node .hm2b/bin/hm2b.js pause --session-id ${JSON.stringify(sessionId)} --wait-for-user --reason-code <hardware_missing|code_failure|user_decision> --note "<明确原因>"\` 后再停止。`,
       );
     }
     hints.push(...buildStepContinuationHints(stepId, sessionId, runtime.target));
+    if (['driver-port','build','cases','green-compare','closeout'].includes(stepId)) {
+      const next = await runDriverBatch(runtime.target, sessionId, signal, { reviewStep: stepId });
+      const planMissing = !!next && /返回\s*driver-port\s*重新生成计划|本轮驱动计划缺失/.test(next);
+      if (planMissing) {
+        hints.push(
+          `[DSH 逐款续推 — 计划缺失] 本轮 driver-batch 的 plan.json 不存在，\`${stepId}\` 步无法继续逐款续推；请返回 driver-port 重新生成计划（\`node .hm2b/bin/hm2b.js submit --step driver-port\`，必要时先重新 run/resume 到 driver-port），不要直接提交 \`${stepId}\`。`,
+        );
+      } else if (next) {
+        let ledger = readDriverBatchLedger(runtime.target, runId, stepId);
+        // green-compare/closeout reuse the cases ledger (the executor writes
+        // step-scoped ledgers only for cases); relabel for the current step so
+        // the steer still reports 已完成 N/38 + current driver/attempt/action.
+        if (!ledger && (stepId === 'green-compare' || stepId === 'closeout')) {
+          const casesLedger = readDriverBatchLedger(runtime.target, runId, 'cases');
+          if (casesLedger) ledger = { ...casesLedger, step: stepId };
+        }
+        if (ledger) {
+          hints.push(formatLedgerSummary(ledger));
+          hints.push(`[DSH_NEXT] ${JSON.stringify(ledger.next ?? null)}`);
+        } else {
+          const fallback = extractBatchFallbackHint(next);
+          hints.push(fallback ?? next);
+        }
+      }
+    }
     const effectiveSteerText = hints.length > 0 ? `${hints.join('\n')}\n\n${text}` : text;
 
     state.pendingKey = key;
@@ -1537,7 +1587,8 @@ export function registerDrvportHooks(ctx: Context): () => void {
       // 1d. Zero-trust anti-fraud & pinmux safety guard on `hm2b submit`
       //     (blocks fake fixture logs, silent-board burn bypass, incomplete consume,
       //      mass-SKIP closeout, and d21x UART0/SPIENC/pinmux config conflicts before runner executes).
-      if (extractHm2bSubmitStep(exec.name, exec.arguments)) {
+      const submitStep = extractHm2bSubmitStep(exec.name, exec.arguments);
+      if (submitStep) {
         const argObj =
           exec.arguments && typeof exec.arguments === 'object'
             ? (exec.arguments as Record<string, unknown>)
@@ -1570,6 +1621,11 @@ export function registerDrvportHooks(ctx: Context): () => void {
           ...(argDistro ? { distroOverride: argDistro } : {}),
           ...(effectiveDir ? { linuxWorkdirOverride: effectiveDir } : {}),
         });
+        if (workerAgentId && (submitStep === 'driver-port' || submitStep === 'build')) {
+          const error = await runDriverBatch(submitTarget, workerAgentId, exec.signal, { prepareStep: submitStep });
+          if (error) return { kind: 'deny', reason: error,
+            info: { name: 'DrvportBatchError', code: 'DRVPORT_BATCH_PREPARATION', reason: error } };
+        }
         const fraudVerdict = await guardHm2bSubmit({
           target: submitTarget,
           sessionId: workerAgentId || null,

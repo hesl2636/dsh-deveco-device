@@ -7,6 +7,8 @@
  */
 import type {
   DashboardSnapshot,
+  DriverBatchDriverState,
+  DriverBatchRunStatus,
   DriverClassId,
   DriverLifecycleStage,
   PanelActionRequest,
@@ -56,11 +58,38 @@ const DRIVER_STAGE_META: Record<
   built: { label: '⑤ 构建集成✓', short: '建', tone: 'ok' },
   verified: { label: '⑥ 上板 PASS', short: '通', tone: 'ok' },
   terminal_pass: { label: '终态 PASS（非上板）', short: '终态', tone: 'ok' },
+  incomplete: { label: '待补验', short: '补', tone: 'warn' },
   skipped: { label: '受限跳过', short: '跳', tone: 'warn' },
   blocked: { label: '阻塞/失败', short: '阻', tone: 'err' },
 };
 
 const DRIVER_STAGE_SEGMENTS = ['scan', 'map', 'rewrite', '纯度', '构建', '上板'] as const;
+
+/** Executor ledger status labels (separate from evidence-based board acceptance). */
+const DRIVER_BATCH_STATUS_META: Record<
+  DriverBatchRunStatus,
+  { label: string; tone: 'ok' | 'warn' | 'err' | 'info' | 'muted' }
+> = {
+  pending: { label: '执行器待处理', tone: 'muted' },
+  needs_author: { label: '执行器待编写', tone: 'info' },
+  needs_compile: { label: '执行器待编译', tone: 'info' },
+  compile_failed: { label: '执行器编译失败', tone: 'err' },
+  verified: { label: '执行器已验', tone: 'ok' },
+  deferred: { label: '执行器延后', tone: 'warn' },
+  hardware_blocked: { label: '执行器硬件受限', tone: 'warn' },
+};
+
+const DRIVER_BATCH_ACTION_LABELS: Record<string, string> = {
+  author: '编写源码/回调',
+  compile: '编译',
+  build: '构建',
+  link: '链接/ELF 检查',
+  recheck: '复查',
+  review: '审查',
+  verify: '验证',
+  cases: '板测',
+  closeout: '收尾',
+};
 
 const styles = {
   root: {
@@ -248,6 +277,42 @@ function formatDuration(sec?: number): string {
   return `${m}m ${s}s`;
 }
 
+function formatBatchTimestamp(iso?: string): string {
+  if (!iso) return '-';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z');
+}
+
+function driverBatchAttemptSuffix(state: DriverBatchDriverState): string {
+  if (state.status === 'verified' || state.status === 'pending') return '';
+  if (state.maxAttempts <= 0 || state.attempts <= 0) return '';
+  return ` ${state.attempts}/${state.maxAttempts}`;
+}
+
+function driverBatchNote(state: DriverBatchDriverState): string {
+  const parts: string[] = [];
+  if (state.status === 'deferred') {
+    parts.push(`已达重试上限 ${state.attempts}/${state.maxAttempts}，已延后（未完成）`);
+  } else if (state.status === 'hardware_blocked') {
+    parts.push('硬件受限（不计入已验收）');
+  } else if (state.status === 'compile_failed') {
+    parts.push('本轮编译失败，待修复后重试');
+  } else if (state.status === 'needs_compile') {
+    parts.push('源码就绪，等待自动编译');
+  } else if (state.status === 'needs_author') {
+    parts.push('待主控改写源码/回调/登记');
+  } else if (state.status === 'verified') {
+    parts.push('执行器当前步骤检查通过（非上板验收）');
+  }
+  if (state.attemptsExhausted && state.status !== 'deferred' && state.status !== 'verified') {
+    parts.push(`重试已达上限 ${state.attempts}/${state.maxAttempts}`);
+  }
+  if (state.failureClass) parts.push(`失败分类 ${state.failureClass}`);
+  if (state.issues?.length) parts.push(state.issues.slice(0, 2).join('；'));
+  return parts.join(' · ');
+}
+
 export function createDrvportPanelComponent(React: ReactLike, api: PanelClientApi) {
   const h = React.createElement;
 
@@ -283,7 +348,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
     // UI state: collapsible 23-step list, 38-driver matrix filters, expandable worker traces
     const [stepsExpanded, setStepsExpanded] = React.useState<boolean>(false);
     const [batchFilter, setBatchFilter] = React.useState<'ALL' | DriverClassId>('ALL');
-    const [stageFilter, setStageFilter] = React.useState<'all' | 'running' | 'progress' | 'done' | 'skipped' | 'blocked' | 'pending'>('all');
+    const [stageFilter, setStageFilter] = React.useState<'all' | 'running' | 'progress' | 'static' | 'done' | 'incomplete' | 'skipped' | 'blocked' | 'pending'>('all');
     const [expandedShards, setExpandedShards] = React.useState<Record<string, boolean>>({});
 
     const reqSeqRef = typeof React.useRef === 'function' ? React.useRef(0) : { current: 0 };
@@ -441,9 +506,16 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         : '本地 Linux'
       : '连接中…';
 
+    // A completed run is not "all accepted" while the executor ledger still reports unfinished drivers.
+    const batchUnfinished = Boolean(
+      snapshot?.driverMatrix?.batch &&
+        snapshot.driverMatrix.batch.counts.verified < snapshot.driverMatrix.batch.counts.total,
+    );
+    const unfinished = snapshot?.drvport.runStatus === 'completed' && snapshot.driverMatrix &&
+      (snapshot.driverMatrix.incomplete || snapshot.driverMatrix.warnings?.length || snapshot.driverMatrix.skipped || snapshot.driverMatrix.blocked || batchUnfinished);
     const runBadgeTone: 'ok' | 'warn' | 'err' | 'info' | 'muted' = !snapshot?.drvport.installed
       ? 'muted'
-      : snapshot.drvport.waitingForUser
+      : snapshot.drvport.waitingForUser || unfinished
         ? 'warn'
         : snapshot.drvport.runStatus === 'running'
           ? 'info'
@@ -468,6 +540,61 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
       if (st === 'timed_out') return '超时';
       if (st === 'aborted') return '已中止';
       return '排队中';
+    };
+
+    // Compact executor (driver-batch ledger) status: in-flight step progress, NOT board acceptance.
+    // Renders nothing when the current run has no valid ledger, so old snapshots stay unchanged.
+    const renderExecutorStatusCard = (keyPrefix: string) => {
+      const batch = snapshot?.driverMatrix?.batch;
+      if (!batch) return null;
+      const c = batch.counts;
+      const next = batch.next;
+      const nextText = next
+        ? `当前 ${next.driver} · ${DRIVER_BATCH_ACTION_LABELS[next.action] ?? next.action} · 第 ${next.attempt}/${next.maxAttempts} 次`
+        : '当前无下一工作单（队列已清空，或仅剩延后/硬件受限项）';
+      const nextDetail = next && (next.failureClass || next.issues.length > 0)
+        ? `下一工作单${next.failureClass ? ` · 失败分类 ${next.failureClass}` : ''}${next.issues.length > 0 ? ` · ${next.issues[0]}` : ''}`
+        : '';
+      return h(
+        'div',
+        { key: `${keyPrefix}executor-status`, style: styles.card },
+        h(
+          'div',
+          { style: styles.cardTitle },
+          h('span', null, '执行器在途状态'),
+          h(
+            'span',
+            {
+              style: styles.badge('info'),
+              title: '执行器 ledger 当前步骤检查通过数；不代表上板验收，也不改变驱动矩阵的已验收统计',
+            },
+            `已验 ${c.verified}/${c.total}`,
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', flexWrap: 'wrap', gap: '2px 10px', fontSize: '11.5px' } },
+          h('span', { style: { fontWeight: 600 } }, nextText),
+          h('span', { style: styles.muted }, `延后 ${c.deferred}`),
+          h('span', { style: styles.muted }, `硬件受限 ${c.hardware_blocked}`),
+          h('span', { style: { ...styles.muted, ...styles.mono } }, `更新 ${formatBatchTimestamp(batch.updatedAt)}`),
+        ),
+        h(
+          'div',
+          { style: { ...styles.muted, fontSize: '11px' } },
+          `待编写 ${c.needs_author} · 待编译 ${c.needs_compile} · 编译失败 ${c.compile_failed} · 待处理 ${c.pending}${batch.step ? ` · 步骤 ${batch.step}` : ''}`,
+        ),
+        nextDetail
+          ? h(
+              'div',
+              {
+                title: next?.files?.length ? `工作单文件：${next.files.join('、')}` : undefined,
+                style: { fontSize: '11px', color: 'var(--dsh-color-text-secondary, rgba(148,163,184,0.9))' },
+              },
+              nextDetail,
+            )
+          : null,
+      );
     };
 
     const renderWorkerCard = (w: ParallelWorkerSnapshot, keyPrefix = '') => {
@@ -720,6 +847,8 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
         // Pinned live parallel subagents card (immediately visible at top whenever active)
         renderPinnedSubagentsCard('pipe-'),
+        // Compact executor in-flight status (only when this run has a valid driver-batch ledger)
+        renderExecutorStatusCard('pipe-'),
 
         // Compact 23-step macro overview card
         h(
@@ -729,7 +858,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
             'div',
             { style: styles.cardTitle },
             h('span', null, d.runId ? `Run: ${d.runId}` : '23 步驱动迁移主干'),
-            h('span', { style: styles.badge(runBadgeTone) }, d.runStatus || (d.installed ? '待启动' : '未安装')),
+            h('span', { style: styles.badge(runBadgeTone) }, unfinished ? '流程结束，未全量验收' : d.runStatus || (d.installed ? '待启动' : '未安装')),
           ),
           h(
             'div',
@@ -787,7 +916,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                 h(
                   'span',
                   { style: styles.muted },
-                  `驱动矩阵：上板 ${dm.verified}/${dm.total}${dm.terminalPass ? ` · 终态PASS ${dm.terminalPass}` : ''} · 构建 ${dm.built} · 纯度 ${dm.staticPassed} · 改写中 ${dm.inProgress}${dm.skipped ? ` · 受限跳过 ${dm.skipped}` : ''}${dm.blocked ? ` · 阻塞 ${dm.blocked}` : ''}`,
+                  `驱动矩阵：上板 ${dm.verified}/${dm.total}${dm.terminalPass ? ` · 终态PASS ${dm.terminalPass}` : ''} · 构建 ${dm.built} · 纯度 ${dm.staticPassed} · 改写中 ${dm.inProgress}${dm.incomplete ? ` · 待补验 ${dm.incomplete}` : ''}${dm.skipped ? ` · 受限跳过 ${dm.skipped}` : ''}${dm.blocked ? ` · 阻塞 ${dm.blocked}` : ''}`,
                 ),
                 h(
                   'button',
@@ -959,6 +1088,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
           'div',
           { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
           renderPinnedSubagentsCard('drv-'),
+          renderExecutorStatusCard('drv-'),
           h(
             'div',
             { style: styles.card },
@@ -974,16 +1104,16 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         );
       }
 
-      const migratedCount = dm.verified + (dm.terminalPass ?? 0) + dm.built + dm.staticPassed;
+      const migratedCount = dm.verified + (dm.terminalPass ?? 0);
       const pct = Math.min(100, Math.round((migratedCount / Math.max(1, dm.total)) * 100));
 
       const filteredDrivers = dm.drivers.filter((drv) => {
         if (batchFilter !== 'ALL' && drv.driverClass !== batchFilter) return false;
         if (stageFilter === 'running') return drv.activeShardStatus === 'running';
         if (stageFilter === 'progress') return drv.stage === 'scan' || drv.stage === 'map' || drv.stage === 'rewrite';
-        if (stageFilter === 'done') {
-          return drv.stage === 'verify_static' || drv.stage === 'built' || drv.stage === 'verified' || drv.stage === 'terminal_pass';
-        }
+        if (stageFilter === 'static') return drv.stage === 'verify_static' || drv.stage === 'built';
+        if (stageFilter === 'done') return drv.stage === 'verified' || drv.stage === 'terminal_pass';
+        if (stageFilter === 'incomplete') return drv.stage === 'incomplete';
         if (stageFilter === 'skipped') return drv.stage === 'skipped';
         if (stageFilter === 'blocked') return drv.stage === 'blocked';
         if (stageFilter === 'pending') return drv.stage === 'pending';
@@ -1004,6 +1134,8 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
         { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
         // Pinned live parallel subagents card at top
         renderPinnedSubagentsCard('drv-'),
+        // Compact executor in-flight status (only when this run has a valid driver-batch ledger)
+        renderExecutorStatusCard('drv-'),
 
         // Overall 38-driver summary & C0->C3 batch ladder selector
         h(
@@ -1016,19 +1148,28 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
             h(
               'span',
               { style: styles.badge(dm.source === 'inventory' ? 'ok' : 'info') },
-              dm.source === 'inventory' ? '实测盘点数据' : '平台主数据',
+              dm.source === 'inventory' ? '驱动盘点数据' : '平台主数据',
             ),
           ),
           h(
             'div',
             { style: { display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px', ...styles.muted } },
-            h('span', null, `已过静态/构建/终态：${migratedCount}/${dm.total}（${pct}%）`),
+            h('span', null, `上板或终态通过 ${migratedCount}/${dm.total}（${pct}%）`),
             h(
               'span',
               null,
               `上板PASS ${dm.verified}${dm.terminalPass ? ` · 终态PASS ${dm.terminalPass}` : ''} · 进行中 ${dm.inProgress}${dm.skipped ? ` · 受限跳过 ${dm.skipped}` : ''} · 阻塞 ${dm.blocked} · 待开始 ${dm.pending}`,
             ),
           ),
+          dm.levels && (dm.incomplete || dm.levels.l1 || dm.levels.l2 || dm.levels.l3)
+            ? h('div', { style: styles.muted }, `各层通过款数  L1 输出 ${dm.levels.l1} · L2 快照 ${dm.levels.l2} · L3 事件 ${dm.levels.l3}`)
+            : null,
+          dm.incomplete || dm.warnings?.length
+            ? h('div', { style: { padding: '8px', backgroundColor: 'rgba(245,158,11,0.10)', borderRadius: '6px', fontSize: '12px' } },
+                h('strong', null, dm.incomplete ? `${dm.incomplete} 款待补验，尚未达到全量验收条件` : '验收证据待核对'),
+                ...(dm.warnings ?? []).map((message) => h('div', { key: message, style: { marginTop: '3px' } }, message)),
+              )
+            : null,
           dm.verified === 0 && (dm.terminalPass ?? 0) === 0 && (dm.skipped ?? 0) >= Math.max(10, Math.ceil(dm.total * 0.5))
             ? h(
                 'div',
@@ -1054,7 +1195,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               style: {
                 width: `${pct}%`,
                 height: '100%',
-                backgroundColor: dm.blocked > 0 ? '#f59e0b' : '#10b981',
+                backgroundColor: dm.blocked || dm.incomplete || dm.warnings?.length ? '#f59e0b' : '#10b981',
                 transition: 'width 0.25s ease',
               },
             }),
@@ -1065,7 +1206,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
             { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', marginTop: '2px' } },
             ...dm.batches.map((b) => {
               const selected = batchFilter === b.driverClass;
-              const bDone = b.verified + (b.terminalPass ?? 0) + b.built + b.staticPassed;
+              const bDone = b.verified + (b.terminalPass ?? 0);
               return h(
                 'button',
                 {
@@ -1097,7 +1238,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                 h(
                   'div',
                   { style: { ...styles.muted, fontSize: '11px', marginTop: '2px' } },
-                  `已通过 ${bDone} · 进行 ${b.inProgress}${b.skipped ? ` · 跳 ${b.skipped}` : ''}${b.blocked ? ` · 阻 ${b.blocked}` : ''} · 待 ${b.pending}`,
+                  `已通过 ${bDone} · 进行 ${b.inProgress + b.built + b.staticPassed}${b.incomplete ? ` · 待补验 ${b.incomplete}` : ''}${b.skipped ? ` · 跳 ${b.skipped}` : ''}${b.blocked ? ` · 阻 ${b.blocked}` : ''} · 待 ${b.pending}`,
                 ),
               );
             }),
@@ -1111,7 +1252,9 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                 ['all', `全部 (${dm.total})`],
                 ['running', `⚡运行中 (${dm.drivers.filter((d) => d.activeShardStatus === 'running').length})`],
                 ['progress', `改写中 (${dm.inProgress})`],
+                ['static', `静态/构建 (${dm.staticPassed + dm.built})`],
                 ['done', `已通过 (${migratedCount})`],
+                ['incomplete', `待补验 (${dm.incomplete ?? 0})`],
                 ['skipped', `受限跳过 (${dm.skipped ?? 0})`],
                 ['blocked', `阻塞 (${dm.blocked})`],
                 ['pending', `待开始 (${dm.pending})`],
@@ -1157,6 +1300,9 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                     ...grp.items.map((drv) => {
                       const meta = DRIVER_STAGE_META[drv.stage];
                       const isRunning = drv.activeShardStatus === 'running';
+                      const batchState = drv.batch;
+                      const isBatchNext = Boolean(batchState && dm.batch?.next?.driver === drv.name);
+                      const batchNote = batchState ? driverBatchNote(batchState) : '';
                       return h(
                         'div',
                         {
@@ -1164,7 +1310,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                           style: {
                             padding: '6px 8px',
                             borderRadius: '6px',
-                            border: `1px solid ${isRunning ? 'rgba(59,130,246,0.45)' : 'var(--dsh-color-border-subtle, rgba(128,128,128,0.16))'}`,
+                            border: `1px solid ${isRunning ? 'rgba(59,130,246,0.45)' : isBatchNext ? 'rgba(59,130,246,0.38)' : 'var(--dsh-color-border-subtle, rgba(128,128,128,0.16))'}`,
                             backgroundColor: isRunning
                               ? 'rgba(59,130,246,0.08)'
                               : drv.stage === 'blocked'
@@ -1204,6 +1350,16 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                                   'span',
                                   { style: styles.badge(isRunning ? 'info' : workerTone(drv.activeShardStatus ?? 'queued')) },
                                   `${isRunning ? '⚡ ' : ''}${drv.activeShardId}${drv.activeShardPhase && isRunning ? ` · ${drv.activeShardPhase}` : ''}`,
+                                )
+                              : null,
+                            batchState
+                              ? h(
+                                  'span',
+                                  {
+                                    style: styles.badge(DRIVER_BATCH_STATUS_META[batchState.status].tone),
+                                    title: `执行器 ledger 在途状态${isBatchNext ? ' · 当前工作单' : ''}（不代表上板验收）`,
+                                  },
+                                  `${isBatchNext ? '▶ ' : ''}${DRIVER_BATCH_STATUS_META[batchState.status].label}${driverBatchAttemptSuffix(batchState)}`,
                                 )
                               : null,
                           ),
@@ -1247,6 +1403,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                           ? h(
                               'div',
                               {
+                                title: drv.coverageReason,
                                 style: {
                                   fontSize: '11px',
                                   color:
@@ -1258,6 +1415,24 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
                                 },
                               },
                               drv.skipReason || drv.blockerSummary || drv.note,
+                            )
+                          : null,
+                        batchState && batchNote
+                          ? h(
+                              'div',
+                              {
+                                title: '执行器 ledger 在途状态（不代表上板验收，不改变驱动矩阵已验收统计）',
+                                style: {
+                                  fontSize: '11px',
+                                  color:
+                                    batchState.status === 'compile_failed'
+                                      ? '#ef4444'
+                                      : batchState.status === 'deferred' || batchState.status === 'hardware_blocked'
+                                        ? '#b45309'
+                                        : 'var(--dsh-color-text-secondary, rgba(148,163,184,0.9))',
+                                },
+                              },
+                              `执行器：${batchNote}`,
                             )
                           : null,
                       );
@@ -1948,7 +2123,7 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
             [
               'drivers',
               snapshot?.driverMatrix && snapshot.driverMatrix.total > 0
-                ? `驱动矩阵 (${snapshot.driverMatrix.verified + (snapshot.driverMatrix.terminalPass ?? 0) + snapshot.driverMatrix.built + snapshot.driverMatrix.staticPassed}/${snapshot.driverMatrix.total})`
+                ? `驱动矩阵 (${snapshot.driverMatrix.verified + (snapshot.driverMatrix.terminalPass ?? 0)}/${snapshot.driverMatrix.total})`
                 : '驱动矩阵',
             ],
             [

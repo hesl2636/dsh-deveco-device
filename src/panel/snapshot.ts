@@ -315,7 +315,7 @@ function isFreshForRun(filePath) {
 
 // 1. Read archived hm2b.evidence/v2 step envelopes from .hm2b/runs/<runId>/evidence/<step>.json
 //    Validate schema, run_id, platform, step id, and strictly require step status === done/passed/completed (never skipped).
-const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'green-compare', 'closeout'];
+const evidenceSteps = ['fetch', 'survey', 'osapi-scan', 'osapi-map', 'goal', 'driver-port', 'consume', 'cases', 'integrate', 'build', 'burn', 'green-compare', 'diagnose', 'closeout'];
 try {
   if (runId && out.state && Array.isArray(out.state.steps)) {
     const doneStepSet = new Set(
@@ -334,7 +334,8 @@ try {
           const runOk = ev && ev.run_id === runId;
           const stepOk = ev && ev.step === stepId;
           const platOk = !ev.platform || typeof ev.platform !== 'string' || ev.platform === platName;
-          if (schemaOk && runOk && stepOk && platOk && ev.facts && typeof ev.facts === 'object') {
+          const statusOk = !ev?.status || /^(done|completed|passed|pass)$/i.test(ev.status);
+          if (schemaOk && runOk && stepOk && platOk && statusOk && ev.facts && typeof ev.facts === 'object') {
             out.driverProbe.stepFacts[stepId] = ev.facts;
             continue;
           }
@@ -504,12 +505,67 @@ try {
             verdict: typeof r?.verdict === 'string' ? r.verdict.trim().toUpperCase() : undefined,
             statusBasis: typeof r?.status_basis === 'string' ? r.status_basis.trim() : undefined,
             reason: typeof r?.reason === 'string' ? r.reason.trim() : typeof r?.note === 'string' ? r.note.trim() : undefined,
+            kind: typeof r?.kind === 'string' ? r.kind.trim() : undefined,
             purity: typeof r?.purity === 'string' ? r.purity.trim().toUpperCase() : undefined,
             equivalence: typeof r?.equivalence === 'string' ? r.equivalence.trim() : undefined,
+            evidence: Array.isArray(r?.evidence) ? r.evidence.filter(p => typeof p === 'string') : [],
             layer: typeof r?.layer === 'string' ? r.layer.trim() : undefined,
           }))
           .filter((r) => r.driver);
         break;
+      }
+    }
+  }
+} catch {}
+
+// 6. Driver-batch executor ledger (current run only, read-only). Prefer the current step's
+//    step-scoped ledger (driver-batch/<step>/ledger.json), else the newest ledger written for
+//    THIS run (root driver-batch/ledger.json or another step-scoped file). A different run_id
+//    or schema is never surfaced: historical runs must not leak into the current matrix.
+try {
+  if (runId && /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(String(runId))) {
+    const batchDir = path.join(root, 'logs', 'hm2b', String(runId), 'driver-batch');
+    if (fs.existsSync(batchDir)) {
+      const currentStep = typeof curStep === 'string' && /^[A-Za-z0-9_-]+$/.test(curStep) ? curStep : null;
+      const candidates = [];
+      const addCandidate = (rel) => {
+        if (candidates.some((c) => c.rel === rel)) return;
+        const full = path.join(batchDir, rel);
+        if (fs.existsSync(full)) candidates.push({ rel, full });
+      };
+      if (currentStep) addCandidate(currentStep + '/ledger.json');
+      try {
+        for (const entry of fs.readdirSync(batchDir, { withFileTypes: true })) {
+          if (entry.isDirectory() && /^[A-Za-z0-9_-]+$/.test(entry.name)) addCandidate(entry.name + '/ledger.json');
+        }
+      } catch {}
+      addCandidate('ledger.json');
+      let newest = null;
+      let forCurrentStep = null;
+      for (const c of candidates) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(c.full, 'utf8'));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+          if (parsed.schema !== 'dsh.driver-batch-ledger/v1' || parsed.run_id !== runId) continue;
+          const rel = 'logs/hm2b/' + runId + '/driver-batch/' + c.rel;
+          const updatedMs = Date.parse(parsed.updated_at || '');
+          const st = fs.statSync(c.full);
+          const score = Number.isFinite(updatedMs) ? updatedMs : st.mtimeMs;
+          const candidate = { parsed, rel, score };
+          // A ledger whose own step is the current step (root ledger for driver-port/build,
+          // step-scoped ledger for cases) is preferred; otherwise fall back to the newest
+          // valid ledger written for this run (e.g. cases ledger during green-compare/closeout).
+          if (currentStep && (parsed.step === currentStep || c.rel === currentStep + '/ledger.json')) {
+            if (!forCurrentStep || score > forCurrentStep.score) forCurrentStep = candidate;
+          } else if (!newest || score > newest.score) {
+            newest = candidate;
+          }
+        } catch {}
+      }
+      const chosen = forCurrentStep || newest;
+      if (chosen) {
+        out.driverProbe.ledger = chosen.parsed;
+        out.driverProbe.ledgerPath = chosen.rel;
       }
     }
   }

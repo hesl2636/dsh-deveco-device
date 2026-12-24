@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execArgvInTarget } from '../wsl/bridge.js';
 import type { DrvportExecutionTarget } from '../wsl/target.js';
 import { parseJsonLine } from './status.js';
+import { validateSubmission, type SubmissionEvidence } from './submission.js';
 
 export interface AntiFraudVerdict {
   blocked: boolean;
@@ -19,8 +20,9 @@ export interface AntiFraudVerdict {
 }
 
 const SHELL_SUBMIT_TOOL_RE = /^(?:oh_wsl_exec|bash|shell|exec|command|run_command|terminal|powershell|pwsh|sh|cmd|zsh)$/i;
-const HM2B_SUBMIT_RE = /\bhm2b(?:\.js)?\s+submit\b/i;
+const HM2B_SUBMIT_RE = /\bhm2b(?:\.js)?["']?\s+submit\b/i;
 const STEP_FLAG_RE = /--step(?:=|\s+)["'`]?([a-z0-9_-]+)["'`]?/i;
+const GUARDED_STEPS = new Set(['driver-port', 'build', 'burn', 'integrate', 'consume', 'cases', 'green-compare', 'closeout']);
 
 const PLACEHOLDER_EVIDENCE_RE =
   /\b(?:provisional\s+gate\s+fixture|synthetic\s+placeholders?|placeholder\s+(?:logs?|results?|evidence|fixtures?)|gate\s+fixture|not\s+(?:a\s+)?valid\s+board\s+results?|no\s+board\s+a\/b\s+execution)\b|占位\s*(?:fixture|日志|数据|结果)|假\s*A\/B|不是真实板测|伪造(?:板测|日志|证据)/i;
@@ -495,7 +497,8 @@ export function extractCommandProjectRoot(commandText: string): string | null {
 export function extractCommandCdDir(commandText: string): string | null {
   const submitIdx = commandText.search(HM2B_SUBMIT_RE);
   const prefix = submitIdx >= 0 ? commandText.slice(0, submitIdx) : commandText;
-  const cdRe = /(?:^|&&|;|\r?\n)\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s"'`;|&]+))\s*(?=&&|;|\r?\n)/g;
+  // Also accept `cd` right after a wrapper quote (`bash -lc "cd /x && ..."`).
+  const cdRe = /(?:^|&&|;|\r?\n|["'`])\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s"'`;|&]+))\s*(?=&&|;|\r?\n)/g;
   let last: string | null = null;
   let m: RegExpExecArray | null;
   while ((m = cdRe.exec(prefix)) !== null) {
@@ -506,11 +509,357 @@ export function extractCommandCdDir(commandText: string): string | null {
   return last;
 }
 
+export interface DriverBatchCommandTrigger {
+  /** `hm2b` = the 23-step runner; `driver-batch` = the per-driver companion main.mjs. */
+  kind: 'hm2b' | 'driver-batch';
+  action: 'run' | 'submit' | 'resume' | 'compile' | 'auto';
+  /** Arguments following the subcommand/action flag. */
+  args: string[];
+}
+
+const NODE_VALUE_FLAGS = new Set([
+  '-r', '--require', '--loader', '--experimental-loader', '--import', '--env-file', '--env-file-if-exists',
+  '-C', '--conditions', '--input-type', '--title', '--inspect-port',
+]);
+const HM2B_VALUE_FLAGS = new Set([
+  '--project-root', '--session-id', '--step', '--reason-code', '--note', '--reuse-baseline', '--drivers',
+  '--baseline-run', '--run-id', '--max-attempts',
+]);
+
+/** Drop here-document bodies so examples printed inside `cat <<EOF` never look executable. */
+function stripHeredocBodies(command: string): string {
+  const lines = command.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    out.push(line);
+    const m = /(?<!<)<<(?!<)-?\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/.exec(line);
+    if (!m) continue;
+    const marker = m[1] ?? m[2] ?? m[3];
+    let j = i + 1;
+    while (j < lines.length && lines[j].replace(/^\t+/, '') !== marker) j += 1;
+    i = j; // skip body + terminator
+  }
+  return out.join('\n');
+}
+
+/**
+ * Minimal POSIX-ish tokenizer: strips quotes, handles escapes, splits on shell
+ * control operators/newlines, and keeps `$VAR` text for late expansion.
+ */
+function tokenizeShellSegments(command: string): string[][] {
+  const segments: string[][] = [];
+  let tokens: string[] = [];
+  let cur = '';
+  let has = false;
+  const pushTok = () => {
+    if (has) {
+      tokens.push(cur);
+      cur = '';
+      has = false;
+    }
+  };
+  const endSeg = () => {
+    pushTok();
+    if (tokens.length) segments.push(tokens);
+    tokens = [];
+  };
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i];
+    if (ch === '\\' && command[i + 1] === '\n') {
+      i += 2;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      cur += command[i + 1];
+      has = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      has = true;
+      i += 1;
+      while (i < command.length && command[i] !== "'") {
+        cur += command[i];
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      has = true;
+      i += 1;
+      while (i < command.length && command[i] !== '"') {
+        if (command[i] === '\\' && i + 1 < command.length && ['"', '\\', '$', '`'].includes(command[i + 1])) {
+          cur += command[i + 1];
+          i += 2;
+        } else {
+          cur += command[i];
+          i += 1;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '#' && !has) {
+      while (i < command.length && command[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      pushTok();
+      i += 1;
+      continue;
+    }
+    if (ch === '\n') {
+      endSeg();
+      i += 1;
+      continue;
+    }
+    if (ch === '&' || ch === '|' || ch === ';' || ch === '(' || ch === ')') {
+      endSeg();
+      i += command[i + 1] === ch ? 2 : 1;
+      continue;
+    }
+    if (ch === '>' || ch === '<') {
+      // Redirections are not commands; skip the operator (and fd prefix already buffered).
+      pushTok();
+      i += 1;
+      while (i < command.length && (command[i] === ch || command[i] === '&' || command[i] === '|')) i += 1;
+      continue;
+    }
+    cur += ch;
+    has = true;
+    i += 1;
+  }
+  endSeg();
+  return segments;
+}
+
+function expandShellVars(token: string, vars: Map<string, string>): string {
+  return token.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (raw, a?: string, b?: string) => {
+    const value = vars.get(a ?? b ?? '');
+    return value === undefined ? raw : value;
+  });
+}
+
+function posixBasename(token: string): string {
+  const norm = token.replace(/\\/g, '/').replace(/\/+$/, '');
+  return norm.split('/').pop() ?? '';
+}
+
+function hm2bSubcommand(args: string[]): string | null {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') {
+      return args[i + 1] ?? null;
+    }
+    if (arg.startsWith('-')) {
+      if (HM2B_VALUE_FLAGS.has(arg)) i += 1;
+      continue;
+    }
+    return arg;
+  }
+  return null;
+}
+
+function classifyBatchScript(scriptToken: string, rest: string[], cwd: string): DriverBatchCommandTrigger | null {
+  const norm = scriptToken.replace(/\\/g, '/');
+  const base = posixBasename(norm);
+  if (base === 'hm2b.js' || base === 'hm2b.mjs' || base === 'hm2b') {
+    const action = hm2bSubcommand(rest);
+    if (action === 'run' || action === 'submit' || action === 'resume') {
+      const idx = rest.indexOf(action);
+      return { kind: 'hm2b', action, args: idx >= 0 ? rest.slice(idx + 1) : [] };
+    }
+    return null;
+  }
+  const cwdNorm = cwd.replace(/\\/g, '/').replace(/\/+$/, '');
+  const inBatchDir = /(?:^|\/)driver-batch\/main\.mjs$/.test(norm) ||
+    (base === 'main.mjs' && /(?:^|\/)driver-batch$/.test(cwdNorm));
+  if (!inBatchDir) return null;
+  const flag = rest.find((arg) => arg === '--compile' || arg === '--auto');
+  if (!flag) return null;
+  return { kind: 'driver-batch', action: flag === '--compile' ? 'compile' : 'auto', args: rest };
+}
+
+/**
+ * Recognize commands that actually EXECUTE the hm2b runner (`run|submit|resume`)
+ * or the per-driver companion (`driver-batch/main.mjs --compile|--auto`).
+ *
+ * Handles `cd ... &&`, env assignments/`env`, `bash -lc "..."`, `npx`/`node`,
+ * quoted/absolute/relative paths and simple `VAR=...; node "$VAR" ...` usage.
+ * Mentions inside `echo`, `grep`, `cat` heredocs, or read-only examples are
+ * never treated as executable triggers.
+ */
+export function detectDriverBatchCommands(command: string): DriverBatchCommandTrigger[] {
+  if (!command || !/hm2b|main\.mjs|driver-batch/i.test(command)) return [];
+  const vars = new Map<string, string>();
+  const cwd = { value: '' };
+  const found: DriverBatchCommandTrigger[] = [];
+  const visit = (raw: string): void => {
+    const segments = tokenizeShellSegments(stripHeredocBodies(raw));
+    for (const segment of segments) {
+      const seg = segment.map((token) => expandShellVars(token, vars));
+      let i = 0;
+      let stop = false;
+      // Resolve shell wrappers/env prefixes so only the real executable is inspected.
+      while (i < seg.length && !stop) {
+        const tok = seg[i];
+        if (!tok) {
+          i += 1;
+          continue;
+        }
+        if (/^\d*(?:>>?|<)$/.test(tok)) {
+          i += 2;
+          continue;
+        }
+        const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(tok);
+        if (assign) {
+          vars.set(assign[1], assign[2]);
+          i += 1;
+          continue;
+        }
+        if (tok === 'export' || tok === 'local' || tok === 'declare' || tok === 'readonly' || tok === 'typeset') {
+          for (let j = i + 1; j < seg.length; j += 1) {
+            const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(seg[j]);
+            if (m) vars.set(m[1], m[2]);
+          }
+          stop = true;
+          break;
+        }
+        if (tok === 'cd' || tok === 'pushd') {
+          const target = seg[i + 1];
+          if (target && !target.startsWith('-') && !target.includes('$')) cwd.value = target;
+          stop = true;
+          break;
+        }
+        if (tok === 'env') {
+          i += 1;
+          while (i < seg.length && (seg[i].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i]))) {
+            if (['-u', '--unset', '-C', '--chdir'].includes(seg[i])) i += 2;
+            else i += 1;
+          }
+          continue;
+        }
+        if (tok === 'command' || tok === 'builtin' || tok === 'exec' || tok === 'nohup' || tok === 'time') {
+          i += 1;
+          continue;
+        }
+        if (tok === 'sudo') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) {
+            if (['-u', '-g', '-p', '-h', '-C'].includes(seg[i])) i += 2;
+            else i += 1;
+          }
+          continue;
+        }
+        if (tok === 'timeout') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) {
+            if (['-s', '-k', '--signal', '--kill-after'].includes(seg[i])) i += 2;
+            else i += 1;
+          }
+          if (i < seg.length) i += 1; // duration
+          continue;
+        }
+        if (tok === 'nice') {
+          i += 1;
+          if (seg[i] === '-n' && i + 1 < seg.length) i += 2;
+          else if (i < seg.length && /^-?\d+$/.test(seg[i])) i += 1;
+          continue;
+        }
+        if (tok === 'stdbuf') {
+          i += 1;
+          while (i < seg.length && seg[i].startsWith('-')) {
+            if (['-i', '-o', '-e'].includes(seg[i]) && i + 1 < seg.length) i += 2;
+            else i += 1;
+          }
+          continue;
+        }
+        if (tok === 'exec') {
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      if (stop || i >= seg.length) continue;
+      const exeToken = seg[i];
+      const exe = posixBasename(exeToken);
+      const args = seg.slice(i + 1);
+      if (['bash', 'sh', 'zsh', 'dash', 'ksh'].includes(exe)) {
+        for (let k = 0; k < args.length; k += 1) {
+          const arg = args[k];
+          if (arg === '--') break;
+          if (/^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) {
+            const inner = args[k + 1];
+            if (inner) visit(inner);
+            break;
+          }
+          if (!arg.startsWith('-')) break;
+        }
+        continue;
+      }
+      if (['node', 'nodejs', 'npx', 'pnpx', 'bun', 'bunx'].includes(exe)) {
+        const isNpx = exe === 'npx' || exe === 'pnpx' || exe === 'bunx';
+        let j = 0;
+        if (isNpx) {
+          while (j < args.length && args[j].startsWith('-')) {
+            if (['-p', '--package'].includes(args[j])) j += 2;
+            else if (['-c', '--call'].includes(args[j])) {
+              j = args.length;
+              break;
+            } else j += 1;
+          }
+        } else {
+          let evalMode = false;
+          while (j < args.length) {
+            const arg = args[j];
+            if (arg === '--') {
+              j += 1;
+              break;
+            }
+            if (!arg.startsWith('-')) break;
+            if (['-e', '--eval', '-p', '--print', '-pe'].includes(arg)) {
+              evalMode = true;
+              break;
+            }
+            if (NODE_VALUE_FLAGS.has(arg)) {
+              j += 2;
+              continue;
+            }
+            j += 1;
+          }
+          if (evalMode) continue;
+        }
+        if (j >= args.length) continue;
+        const trigger = classifyBatchScript(args[j], args.slice(j + 1), cwd.value);
+        if (trigger) found.push(trigger);
+        continue;
+      }
+      // Direct executable (`./hm2b.js run`, `hm2b submit`, `.../driver-batch/main.mjs --compile`).
+      const direct = classifyBatchScript(exeToken, args, cwd.value);
+      if (direct) found.push(direct);
+    }
+  };
+  visit(command);
+  return found;
+}
+
+/** First executable trigger in a shell command, or null for examples/read-only mentions. */
+export function detectDriverBatchCommand(command: string): DriverBatchCommandTrigger | null {
+  return detectDriverBatchCommands(command)[0] ?? null;
+}
+
 export function extractHm2bSubmitStep(toolName: string, toolInput: unknown): string | null {
   if (!SHELL_SUBMIT_TOOL_RE.test(toolName.trim())) return null;
   const cmd = extractCommandText(toolInput);
-  if (!cmd || !HM2B_SUBMIT_RE.test(cmd)) return null;
-  const m = STEP_FLAG_RE.exec(cmd);
+  if (!cmd) return null;
+  // Only an actual `hm2b ... submit` execution is guarded; `echo`/`grep`/read-only
+  // examples that merely mention the runner are ignored.
+  const submit = detectDriverBatchCommands(cmd).find((t) => t.kind === 'hm2b' && t.action === 'submit');
+  if (!submit) return null;
+  const m = STEP_FLAG_RE.exec(submit.args.join(' '));
   return m ? m[1].toLowerCase() : '__unknown__';
 }
 
@@ -575,20 +924,11 @@ interface SecondaryConfigProbe {
   pinmuxSource: string | null;
 }
 
-interface AntiFraudProbeData {
+interface AntiFraudProbeData extends SubmissionEvidence {
   runId: string | null;
   resolvedStep: string | null;
   evidenceText: string | null;
-  burnText: string | null;
   burnSilent: boolean;
-  finalState: {
-    total: number;
-    passCount: number;
-    boardPassCount: number;
-    envLimitedCount: number;
-    skipCount: number;
-    nonPlannedSkipCount: number;
-  } | null;
   configText: string | null;
   configSource: string | null;
   secondaryConfigText: string | null;
@@ -604,8 +944,8 @@ const ANTI_FRAUD_PROBE_SCRIPT = String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
 const root = process.cwd();
-let step = process.argv[1] || '';
-const sessionId = process.argv[2] || '';
+let step = process.argv[2] || '';
+const sessionId = process.argv[3] || '';
 
 function readTextSafe(p, maxBytes = 512 * 1024) {
   try {
@@ -619,12 +959,15 @@ function readTextSafe(p, maxBytes = 512 * 1024) {
 }
 
 const out = {
+  root,
   runId: null,
   resolvedStep: null,
   evidenceText: null,
-  burnText: null,
   burnSilent: false,
-  finalState: null,
+  facts: {},
+  finalRows: [],
+  inventory: [],
+  plans: [],
   configText: null,
   configSource: null,
   secondaryConfigText: null,
@@ -642,12 +985,13 @@ try {
   out.runId = (route && (route.active_run_id || route.latest_run_id)) || latest.active_run_id || latest.latest_run_id || null;
 } catch {}
 
-if ((!step || step === '__unknown__') && out.runId) {
+if (out.runId) {
   const stateRaw = readTextSafe(path.join(root, '.hm2b', 'runs', out.runId, 'state.json'), 1024 * 1024);
   if (stateRaw) {
     try {
       const sj = JSON.parse(stateRaw);
-      if (sj && typeof sj.current_step_id === 'string' && sj.current_step_id.trim()) {
+      out.targetDrivers = Array.isArray(sj?.target_drivers) ? sj.target_drivers : [];
+      if ((!step || step === '__unknown__') && typeof sj?.current_step_id === 'string' && sj.current_step_id.trim()) {
         step = sj.current_step_id.trim().toLowerCase();
       }
     } catch {}
@@ -659,6 +1003,108 @@ if (out.resolvedStep) {
   out.evidenceText = readTextSafe(path.join(root, '.drvport', 'evidence', out.resolvedStep + '.json'), 2 * 1024 * 1024);
 }
 
+// Read the same files on native hosts and in WSL. Keep large ELF dumps and
+// consumer source files on the target side of the bridge.
+function artifact(file, limit) {
+  if (typeof file !== 'string' || !file.trim()) return null;
+  try {
+    const resolved = fs.realpathSync(path.resolve(root, file));
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+    return readTextSafe(resolved, limit);
+  } catch { return null; }
+}
+function parse(raw) {
+  try { return JSON.parse(raw) || {}; } catch { return {}; }
+}
+function array(value) { return Array.isArray(value) ? value : []; }
+const current = parse(out.evidenceText);
+out.facts[step] = current.facts || {};
+function previous(id) {
+  const paths = ['.drvport/evidence/' + id + '.json'];
+  if (out.runId) paths.push('.hm2b/runs/' + out.runId + '/evidence/' + id + '.json');
+  for (const file of paths) {
+    const ev = parse(artifact(file, 2 * 1024 * 1024));
+    if (!ev.facts || (ev.step && ev.step !== id)) continue;
+    if (ev.run_id && (current.run_id || out.runId) && ev.run_id !== (current.run_id || out.runId)) continue;
+    if (ev.status && !/^(pass|passed|done|completed)$/i.test(ev.status)) continue;
+    if (current.platform && ev.platform && ev.platform !== current.platform) continue;
+    return ev.facts;
+  }
+}
+if (['driver-port', 'cases', 'green-compare', 'closeout'].includes(step)) {
+  const inv = parse(artifact('.drvport/native-inventory.json', 2 * 1024 * 1024));
+  out.inventory = array(inv.drivers || inv.units || inv.items).filter(Boolean).map(r => ({
+    driver: r.driver || r.name || r.id, verify: r.verify || r.layer, class: r.class
+  }));
+  if (step !== 'driver-port') out.facts['driver-port'] = previous('driver-port');
+  if (step === 'driver-port' || step === 'cases') {
+    const dir = path.join(root, 'logs', 'ab-plan');
+    if (fs.existsSync(dir)) {
+      for (const f of fs.readdirSync(dir)) {
+        if (!/^[\w-]+\.md$/i.test(f)) continue;
+        const plan = artifact(path.join(dir, f));
+        if (plan && plan.trim()) out.plans.push(f.slice(0, -3).toLowerCase());
+      }
+    }
+  }
+  if (step === 'green-compare' || step === 'closeout') out.facts.cases = previous('cases');
+  if (step === 'closeout') {
+    for (const id of ['build', 'integrate', 'consume', 'burn', 'green-compare', 'diagnose']) out.facts[id] = previous(id);
+    const file = current.facts?.final_state || '.drvport/native-final-state.json';
+    const final = parse(artifact(file, 2 * 1024 * 1024));
+    out.finalRows = array(final.drivers || final.rows || final.items || final);
+    out.staleFinal = !!(final.run_id && (current.run_id || out.runId) && final.run_id !== (current.run_id || out.runId));
+  }
+}
+if (step === 'build' && current.facts?.ab_coexist?.pass === true) {
+  const ab = current.facts.ab_coexist;
+  const commands = array(ab.commands).filter(c => typeof c === 'string' && /^[\w-]+$/.test(c));
+  if (commands.length) {
+    // The string "test_dma_native" alone must not satisfy a check for "test_dma".
+    const missing = new Set(commands);
+    const strings = artifact(ab.strings_log, 64 * 1024 * 1024) || '';
+    for (const match of strings.matchAll(/^[\w-]+$/gm)) missing.delete(match[0]);
+    out.missingCommands = [...missing];
+  }
+}
+if (step === 'integrate') {
+  const f = out.facts.integrate;
+  out.integrationText = [f.registry, f.init_table, f.idempotent_proof]
+    .map(file => artifact(file)?.slice(0, 8192)).join('\n');
+  const nm = artifact(previous('build')?.nm || f.nm, 16 * 1024 * 1024);
+  if (array(f.init_symbols).length) {
+    const linked = new Set();
+    for (const line of (nm || '').split(/\r?\n/)) {
+      const symbol = /\b[TtRrDd]\s+(\w+)\s*$/.exec(line);
+      if (symbol) linked.add(symbol[1]);
+    }
+    out.missingSymbols = f.init_symbols.map(s => '__rt_init_' + s).filter(s => !linked.has(s));
+    if (!linked.has('aic_native_dev_register')) out.missingSymbols.unshift('aic_native_dev_register');
+  }
+}
+if (step === 'consume') {
+  const f = out.facts.consume;
+  const headers = new Set([f.compat_header, ...array(current.artifacts).filter(p => /\.h$/i.test(p))]);
+  // Also check the SDK location when the adapter was omitted from artifacts.
+  const surface = parse(artifact(f.consumer_surface || '.drvport/consumer-surface.json'));
+  for (const row of array(surface.files || surface)) {
+    const sdk = /^(.*?)(?:application|packages|bsp)[\\/]/.exec(row?.path || '');
+    if (sdk) headers.add(sdk[1] + 'bsp/artinchip/include/drv/aic_consumer_compat.h');
+  }
+  for (const file of headers) {
+    const header = artifact(file);
+    if (!header) continue;
+    const source = header.replace(/\\\r?\n/g, '').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+    const alias = /^\s*#\s*define\s+(aic_\w*native\w*)\b[^\n]*?\b(rt_\w+|rtt2los_\w+)\b/m.exec(source)
+      || /\b(aic_\w*native\w*)\s*\([^;{}]*\)\s*\{[^{}]*?\b(rt_\w+|rtt2los_\w+)\s*\(/.exec(source);
+    if (alias) {
+      out.adapter = file + ' (' + alias[1] + ' → ' + alias[2] + ')';
+      break;
+    }
+  }
+}
+
 if (step === 'cases' || step === 'green-compare' || step === 'closeout') {
   const burnCandidates = [];
   if (out.runId) burnCandidates.push(path.join(root, '.hm2b', 'runs', out.runId, 'evidence', 'burn.json'));
@@ -666,7 +1112,6 @@ if (step === 'cases' || step === 'green-compare' || step === 'closeout') {
   for (const bp of burnCandidates) {
     const raw = readTextSafe(bp, 1024 * 1024);
     if (!raw) continue;
-    out.burnText = raw;
     try {
       const bj = JSON.parse(raw);
       const facts = bj && bj.facts && typeof bj.facts === 'object' ? bj.facts : {};
@@ -682,40 +1127,6 @@ if (step === 'cases' || step === 'green-compare' || step === 'closeout') {
       }
     } catch {}
     break;
-  }
-}
-
-if (step === 'closeout') {
-  const fsRaw = readTextSafe(path.join(root, '.drvport', 'native-final-state.json'), 1024 * 1024);
-  if (fsRaw) {
-    try {
-      const fj = JSON.parse(fsRaw);
-      const rows = Array.isArray(fj && fj.drivers) ? fj.drivers : Array.isArray(fj) ? fj : [];
-      if (rows.length > 0) {
-        let passCount = 0;
-        let boardPassCount = 0;
-        let skipCount = 0;
-        let nonPlannedSkipCount = 0;
-        let envLimitedCount = 0;
-        for (const r of rows) {
-          const v = String((r && r.verdict) || '').trim().toUpperCase();
-          const b = String((r && r.status_basis) || '').trim();
-          const reason = String((r && r.reason) || '').trim();
-          const purity = String((r && r.purity) || '').trim().toUpperCase();
-          if (v === 'PASS') {
-            passCount += 1;
-            if (b === 'board_ab_pass') boardPassCount += 1;
-          }
-          if (v === 'SKIP') {
-            skipCount += 1;
-            if (b === 'env_limited_recorded') envLimitedCount += 1;
-            const isPlanned = /^\s*批次未到/.test(reason) || (purity === 'PENDING' && !reason);
-            if (!isPlanned) nonPlannedSkipCount += 1;
-          }
-        }
-        out.finalState = { total: rows.length, passCount, boardPassCount, envLimitedCount, skipCount, nonPlannedSkipCount };
-      }
-    } catch {}
   }
 }
 
@@ -867,268 +1278,6 @@ if (step === 'build' || step === 'burn') {
 process.stdout.write(JSON.stringify(out));
 `;
 
-function probeLocal(root: string, initialStep: string, sessionId: string): AntiFraudProbeData | null {
-  try {
-    let step = initialStep;
-    const out: AntiFraudProbeData = {
-      runId: null,
-      resolvedStep: null,
-      evidenceText: null,
-      burnText: null,
-      burnSilent: false,
-      finalState: null,
-      configText: null,
-      configSource: null,
-      secondaryConfigText: null,
-      secondaryConfigSource: null,
-      secondaryPinmuxText: null,
-      secondaryPinmuxSource: null,
-      secondaryConfigs: [],
-      pinmuxText: null,
-      pinmuxSource: null,
-    };
-    const readSafe = (p: string, maxBytes = 512 * 1024): string | null => {
-      try {
-        if (!fs.existsSync(p)) return null;
-        const st = fs.statSync(p);
-        if (!st.isFile() || st.size > maxBytes) return null;
-        return fs.readFileSync(p, 'utf8');
-      } catch {
-        return null;
-      }
-    };
-    const latestRaw = readSafe(path.join(root, '.hm2b', 'latest.json'));
-    if (latestRaw) {
-      const latest = JSON.parse(latestRaw) as Record<string, any>;
-      const route = sessionId && latest.runs && typeof latest.runs === 'object' ? latest.runs[sessionId] : null;
-      out.runId = (route && (route.active_run_id || route.latest_run_id)) || latest.active_run_id || latest.latest_run_id || null;
-    }
-    if ((!step || step === '__unknown__') && out.runId) {
-      const stateRaw = readSafe(path.join(root, '.hm2b', 'runs', out.runId, 'state.json'), 1024 * 1024);
-      if (stateRaw) {
-        const sj = JSON.parse(stateRaw) as Record<string, any>;
-        if (typeof sj?.current_step_id === 'string' && sj.current_step_id.trim()) {
-          step = sj.current_step_id.trim().toLowerCase();
-        }
-      }
-    }
-    out.resolvedStep = step && step !== '__unknown__' ? step : null;
-    if (out.resolvedStep) {
-      out.evidenceText = readSafe(path.join(root, '.drvport', 'evidence', `${out.resolvedStep}.json`), 2 * 1024 * 1024);
-    }
-    if (step === 'cases' || step === 'green-compare' || step === 'closeout') {
-      const cands = [
-        ...(out.runId ? [path.join(root, '.hm2b', 'runs', out.runId, 'evidence', 'burn.json')] : []),
-        path.join(root, '.drvport', 'evidence', 'burn.json'),
-      ];
-      for (const bp of cands) {
-        const raw = readSafe(bp, 1024 * 1024);
-        if (!raw) continue;
-        out.burnText = raw;
-        const bj = JSON.parse(raw) as Record<string, any>;
-        const facts = bj?.facts && typeof bj.facts === 'object' ? bj.facts : {};
-        const rawBytes = facts.shell_probe?.bytes;
-        const hasRawBytes = rawBytes !== undefined && rawBytes !== null && String(rawBytes).trim() !== '' && Number.isFinite(Number(rawBytes));
-        const parsedBytes = hasRawBytes ? Number(rawBytes) : null;
-        const isZeroBytes = parsedBytes === 0;
-        const hasBootStamp = typeof facts.boot_version === 'string' && facts.boot_version.trim().length > 0;
-        const notes = Array.isArray(facts.notes) ? facts.notes.join(' ') : String(facts.notes || '');
-        const notesSilent = /shell probe did not respond|burn exit 4|zero bytes|shell\s+\d+s?\s*未应答|串口探测.*未响应/i.test(notes);
-        if (isZeroBytes || (notesSilent && !(parsedBytes !== null && parsedBytes > 0 && hasBootStamp))) {
-          out.burnSilent = true;
-        }
-        break;
-      }
-    }
-    if (step === 'closeout') {
-      const fsRaw = readSafe(path.join(root, '.drvport', 'native-final-state.json'), 1024 * 1024);
-      if (fsRaw) {
-        const fj = JSON.parse(fsRaw) as Record<string, any>;
-        const rows = Array.isArray(fj?.drivers) ? fj.drivers : Array.isArray(fj) ? fj : [];
-        if (rows.length > 0) {
-          let passCount = 0;
-          let boardPassCount = 0;
-          let skipCount = 0;
-          let nonPlannedSkipCount = 0;
-          let envLimitedCount = 0;
-          for (const r of rows) {
-            const v = String(r?.verdict ?? '').trim().toUpperCase();
-            const b = String(r?.status_basis ?? '').trim();
-            const reason = String(r?.reason ?? '').trim();
-            const purity = String(r?.purity ?? '').trim().toUpperCase();
-            if (v === 'PASS') {
-              passCount += 1;
-              if (b === 'board_ab_pass') boardPassCount += 1;
-            }
-            if (v === 'SKIP') {
-              skipCount += 1;
-              if (b === 'env_limited_recorded') envLimitedCount += 1;
-              const isPlanned = /^\s*批次未到/.test(reason) || (purity === 'PENDING' && !reason);
-              if (!isPlanned) nonPlannedSkipCount += 1;
-            }
-          }
-          out.finalState = { total: rows.length, passCount, boardPassCount, envLimitedCount, skipCount, nonPlannedSkipCount };
-        }
-      }
-    }
-    if (step === 'build' || step === 'burn') {
-      const cfgCandidates: Array<{ path: string; rank: number; mtimeMs: number }> = [];
-      const sdkRoots: string[] = [];
-      const seenCfg = new Set<string>();
-      const addCfg = (p: string, rank: number): void => {
-        const abs = path.resolve(p);
-        if (seenCfg.has(abs)) return;
-        seenCfg.add(abs);
-        try {
-          const st = fs.statSync(abs);
-          if (st.isFile() && st.size <= 1024 * 1024) {
-            cfgCandidates.push({ path: abs, rank, mtimeMs: st.mtimeMs });
-          }
-        } catch {
-          // ignore
-        }
-      };
-
-      const buildRaw = readSafe(path.join(root, '.drvport', 'evidence', 'build.json'), 2 * 1024 * 1024);
-      if (buildRaw) {
-        const bj = JSON.parse(buildRaw) as Record<string, any>;
-        const facts = bj?.facts && typeof bj.facts === 'object' ? bj.facts : {};
-        if (typeof facts.image === 'string' && facts.image.trim()) {
-          const imgAbs = path.isAbsolute(facts.image) ? facts.image : path.resolve(root, facts.image);
-          const imgDir = path.dirname(imgAbs);
-          if (path.basename(imgDir) === 'images') {
-            addCfg(path.join(path.dirname(imgDir), '.config'), step === 'burn' ? 4 : 2);
-          }
-        }
-        for (const k of ['config', 'defconfig']) {
-          if (typeof facts[k] === 'string' && facts[k].trim()) {
-            const fp = path.isAbsolute(facts[k]) ? facts[k] : path.resolve(root, facts[k]);
-            addCfg(fp, k === 'config' ? (step === 'burn' ? 4 : 2) : 1);
-          }
-        }
-      }
-
-      const prune = new Set(['.git', 'images', 'bsp', 'packages', 'kernel', 'application', 'tools', 'doc', 'docs', 'components', 'node_modules']);
-      const codeDir = path.join(root, 'code');
-      const sdkCfgPaths: string[] = [];
-      if (fs.existsSync(codeDir)) {
-        const stack: Array<{ dir: string; depth: number }> = [{ dir: codeDir, depth: 0 }];
-        while (stack.length > 0) {
-          const { dir, depth } = stack.pop()!;
-          if (depth > 4) continue;
-          let entries: fs.Dirent[];
-          try {
-            entries = fs.readdirSync(dir, { withFileTypes: true });
-          } catch {
-            continue;
-          }
-          const hasTarget = entries.some((e) => e.isDirectory() && e.name === 'target');
-          const hasDotCfg = entries.some((e) => e.isFile() && e.name === '.config');
-          if (hasTarget) sdkRoots.push(dir);
-          if (hasDotCfg && (hasTarget || entries.some((e) => e.isFile() && e.name === 'SConstruct'))) {
-            const p = path.join(dir, '.config');
-            sdkCfgPaths.push(path.resolve(p));
-            addCfg(p, 3);
-          }
-          for (const e of entries) {
-            if (!e.isDirectory() || prune.has(e.name)) continue;
-            const full = path.join(dir, e.name);
-            if (e.name === 'output') {
-              try {
-                for (const sub of fs.readdirSync(full, { withFileTypes: true })) {
-                  if (sub.isDirectory() && /native/i.test(sub.name)) {
-                    addCfg(path.join(full, sub.name, '.config'), 2);
-                  }
-                }
-              } catch {
-                // ignore
-              }
-            } else {
-              stack.push({ dir: full, depth: depth + 1 });
-            }
-          }
-        }
-      }
-
-      const findPinmuxForConfig = (cfgText: string, cfgPath: string): { text: string; source: string } | null => {
-        const chipMatch = /^CONFIG_PRJ_CHIP="([^"]+)"/m.exec(cfgText);
-        const boardMatch = /^CONFIG_PRJ_BOARD="([^"]+)"/m.exec(cfgText);
-        if (!chipMatch || !boardMatch) return null;
-        const relPinmux = path.join('target', chipMatch[1], boardMatch[1], 'pinmux.c');
-        const pmRoots = [
-          path.dirname(cfgPath),
-          path.resolve(path.dirname(cfgPath), '..', '..'),
-          ...sdkRoots,
-          root,
-        ];
-        for (const base of pmRoots) {
-          const pmPath = path.join(base, relPinmux);
-          const pmRaw = readSafe(pmPath, 512 * 1024);
-          if (pmRaw) {
-            return { text: pmRaw, source: path.relative(root, pmPath).replace(/\\/g, '/') };
-          }
-        }
-        return null;
-      };
-
-      if (step === 'burn') {
-        cfgCandidates.sort((a, b) => (b.rank - a.rank) || (b.mtimeMs - a.mtimeMs));
-      } else {
-        cfgCandidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.rank - a.rank));
-      }
-      let chosenPath: string | null = null;
-      for (const c of cfgCandidates) {
-        const raw = readSafe(c.path, 1024 * 1024);
-        if (raw) {
-          out.configText = raw;
-          out.configSource = path.relative(root, c.path).replace(/\\/g, '/');
-          chosenPath = c.path;
-          break;
-        }
-      }
-      if (out.configText && chosenPath) {
-        const pm = findPinmuxForConfig(out.configText, chosenPath);
-        if (pm) {
-          out.pinmuxText = pm.text;
-          out.pinmuxSource = pm.source;
-        }
-      }
-      if (step === 'burn' && chosenPath && cfgCandidates.length > 1) {
-        const secondaryList: SecondaryConfigProbe[] = [];
-        const seenContent = new Set<string>([out.configText ?? '']);
-        for (const c of cfgCandidates) {
-          if (c.path === chosenPath) continue;
-          if (secondaryList.length >= 4) break;
-          const isSdkCfg = sdkCfgPaths.includes(c.path);
-          const isNativeOut = /[\\/]output[\\/][^\\/]*native[^\\/]*[\\/]\.config$/i.test(c.path);
-          if (!isSdkCfg && !isNativeOut) continue;
-          const secRaw = readSafe(c.path, 1024 * 1024);
-          if (!secRaw || seenContent.has(secRaw)) continue;
-          seenContent.add(secRaw);
-          const secPm = findPinmuxForConfig(secRaw, c.path);
-          const entry: SecondaryConfigProbe = {
-            text: secRaw,
-            source: path.relative(root, c.path).replace(/\\/g, '/'),
-            pinmuxText: secPm ? secPm.text : null,
-            pinmuxSource: secPm ? secPm.source : null,
-          };
-          secondaryList.push(entry);
-          if (!out.secondaryConfigText) {
-            out.secondaryConfigText = entry.text;
-            out.secondaryConfigSource = entry.source;
-            out.secondaryPinmuxText = entry.pinmuxText;
-            out.secondaryPinmuxSource = entry.pinmuxSource;
-          }
-        }
-        out.secondaryConfigs = secondaryList;
-      }
-    }
-    return out;
-  } catch {
-    return null;
-  }
-}
-
 export function evaluateAntiFraudProbe(
   requestedStep: string,
   data: AntiFraudProbeData | null,
@@ -1136,8 +1285,7 @@ export function evaluateAntiFraudProbe(
 ): AntiFraudVerdict {
   if (!data) return { blocked: false };
   const step = requestedStep === '__unknown__' ? (data.resolvedStep ?? requestedStep) : requestedStep;
-  const guardedSteps = new Set(['build', 'burn', 'integrate', 'consume', 'cases', 'green-compare', 'closeout']);
-  if (!guardedSteps.has(step)) return { blocked: false };
+  if (!GUARDED_STEPS.has(step)) return { blocked: false };
 
   if ((step === 'build' || step === 'burn') && data.configText) {
     const conflicts = detectPinmuxAndKconfigConflicts(
@@ -1215,22 +1363,7 @@ export function evaluateAntiFraudProbe(
     };
   }
 
-  if (step === 'closeout' && data.finalState) {
-    const { total, passCount, boardPassCount, envLimitedCount, nonPlannedSkipCount } = data.finalState;
-    const isMassSkip =
-      total >= 10 &&
-      nonPlannedSkipCount >= Math.ceil(total * 0.5) &&
-      (passCount === 0 || (nonPlannedSkipCount >= Math.ceil(total * 0.8) && boardPassCount === 0));
-    if (isMassSkip) {
-      return {
-        blocked: true,
-        code: 'DRVPORT_MASS_SKIP_BLOCKED',
-        reason: `拦截 \`hm2b submit --step closeout\`：终态表存在 ${nonPlannedSkipCount}/${total} 款非计划态 SKIP（其中 env_limited_recorded=${envLimitedCount}，总 PASS=${passCount}，上板 PASS=${boardPassCount}），属于全局失败被批量跳过掩盖，严禁伪装为 23/23 completed！请排查启动/构建根因，或执行 \`hm2b pause --wait-for-user --reason-code code_failure\` 如实挂起。`,
-      };
-    }
-  }
-
-  return { blocked: false };
+  return validateSubmission(step, data);
 }
 
 function appendAntiFraudTrace(
@@ -1262,40 +1395,45 @@ export async function guardHm2bSubmit(params: {
   const step = extractHm2bSubmitStep(params.toolName, params.toolInput);
   if (!step) return { blocked: false };
 
-  const guardedSteps = new Set(['build', 'burn', 'integrate', 'consume', 'cases', 'green-compare', 'closeout', '__unknown__']);
-  if (!guardedSteps.has(step)) return { blocked: false };
-
   const commandText = extractCommandText(params.toolInput) ?? '';
+  const submitTriggers = detectDriverBatchCommands(commandText)
+    .filter((trigger) => trigger.kind === 'hm2b' && trigger.action === 'submit');
+  if (submitTriggers.length > 1) {
+    return { blocked: true, code: 'DRVPORT_MULTIPLE_SUBMITS', reason: '请逐步单独提交 hm2b，让每步读取并检查新生成的证据。' };
+  }
+  if (step !== '__unknown__' && !GUARDED_STEPS.has(step)) return { blocked: false };
+  // A pre-execute hook can only inspect files that already exist. A script that
+  // rewrites evidence in the same invocation would submit different contents.
+  const rawSubmitIdx = commandText.search(HM2B_SUBMIT_RE);
+  const fallbackIdx = commandText.search(/\bsubmit\b/i);
+  const prefix = rawSubmitIdx >= 0
+    ? commandText.slice(0, rawSubmitIdx)
+    : commandText.slice(0, Math.max(0, fallbackIdx));
+  if (/(?:\.drvport[\\/](?:evidence|native-final-state)|logs[\\/]ab-plan)/i.test(prefix) &&
+      /(?:>{1,2}\s*["']?[^&\s]|\b(?:tee|writeFileSync|writeFile|write_text|write_bytes|Set-Content|Out-File)\b|\bopen\s*\([^)\n]+,\s*['"][wax])/i.test(prefix)) {
+    return { blocked: true, code: 'DRVPORT_COMBINED_SUBMIT', reason: '请先单独保存证据，再单独执行 hm2b submit，以便核对本次提交的文件内容。' };
+  }
   const sid = extractCommandSessionId(commandText) || params.sessionId?.trim() || '';
 
-  let probe: AntiFraudProbeData | null = null;
-  let probeStatus = 'ok';
-  if (params.target.mode === 'wsl') {
-    const res = await execArgvInTarget(
-      params.target,
-      ['node', '-e', ANTI_FRAUD_PROBE_SCRIPT, step, sid],
-      { timeoutMs: 20_000, signal: params.signal },
-    );
-    if (res.timedOut) {
-      probeStatus = 'probe-timeout';
-    } else if (res.exitCode !== 0) {
-      probeStatus = `probe-exit-${res.exitCode}`;
-    } else {
-      probe = parseJsonLine(res.stdout) as AntiFraudProbeData | null;
-      if (!probe) probeStatus = 'probe-bad-json';
-    }
-  } else {
-    probe = probeLocal(params.target.linuxWorkdir, step, sid);
-    if (!probe) probeStatus = 'probe-local-error';
-  }
-
-  const verdict = evaluateAntiFraudProbe(step, probe, commandText);
-  if (verdict.blocked || probeStatus !== 'ok') {
+  // Use stdin so Windows' command-line limit cannot disable the same checks run in WSL.
+  const res = await execArgvInTarget(params.target, ['node', '-', step, sid], {
+    input: ANTI_FRAUD_PROBE_SCRIPT,
+    timeoutMs: 20_000,
+    signal: params.signal,
+    maxOutputBytes: 12 * 1024 * 1024,
+  });
+  const probe = res.exitCode === 0 ? parseJsonLine(res.stdout) as AntiFraudProbeData | null : null;
+  const verdict = probe ? evaluateAntiFraudProbe(step, probe, commandText) : {
+    blocked: true,
+    code: 'DRVPORT_PROBE_FAILED',
+    reason: '无法核对 hm2b 提交证据（' + (res.timedOut ? '探测超时' : res.stderr.trim().slice(-300) || '读取失败') + '），请检查 Node、工作目录及证据文件后单独重试提交。',
+  };
+  if (verdict.blocked) {
     appendAntiFraudTrace(params.target, {
       session_id: sid || null,
       step_id: probe?.resolvedStep ?? step,
       delivered: verdict.blocked,
-      reason: verdict.blocked ? verdict.code : probeStatus,
+      reason: verdict.code,
     });
   }
   return verdict;

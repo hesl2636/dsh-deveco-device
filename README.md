@@ -147,11 +147,134 @@ Windows 下不配置也会自动探测默认 WSL 发行版并在 Linux ext4 目�
 | 标签页 | 核心功能 |
 | --- | --- |
 | **23 步流水线** | `analysis` / `migration` / `validation` 三阶段进度条、23 步状态、21 道门禁通过/拒签详情、当前步骤任务卡摘要与人工等待原因 |
+| **驱动矩阵** | 按批次和验证层展示每款驱动的状态。可筛选「待补验」查看缺项，悬停查看原始覆盖缺口说明 |
 | **控制与证据** | 表单式启动 `/hm2b-run`、暂停 / 恢复 / 重试 / 二次确认取消、**并发子代理实时监控与中止**、Hook 轨迹与工作区证据清单 |
 | **WSL 环境** | WSL 发行版切换、Linux 工作目录绑定、能力包一键校验/安装、Node / Git / Python / SCons / `hm2b platform check d21x` 一键自检 |
 | **串口与烧录** | Windows 宿主机 COM 串口列表（与设备管理器同源，含设备名与 `VID:PID`）、一键刷新、最近 `.img` 镜像与串口日志 |
 
 > 在无 GUI 的 TUI 环境下执行 `/hm2b-ui` 时，插件会自动启动带随机 Token 鉴权的本地环回仪表盘页面供浏览器查看。
+
+### 如何核对验收结果
+
+`23/23` 表示流水线步骤已结束。驱动矩阵单列静态检查和构建进度，「已通过」只统计上板通过与非上板终态通过。L1、L2、L3 分别按驱动去重，同一款的快照和事件可来自不同场景。旧记录中的 `batch incomplete` 和 `batch-coverage-gap` 归为待补验，原始文件保持不变。
+
+DSH 在执行 `hm2b submit` 前核对已落盘的证据。先保存文件，再单独提交当前步骤。指定 `--drivers` 时只要求本批驱动交接计划。
+
+| 步骤 | 缺项处理 |
+| --- | --- |
+| `driver-port` | 逐款写 `logs/ab-plan/<驱动>.md`，记录双侧命令、参数、判据、快照点、事件或该层的替代验证方法。硬件或源码阻塞要逐款留证 |
+| `build` / `integrate` / `consume` | 核对同一镜像中的 A/B 命令和 H-06 注册符号，从真实注册结果导出注册表。检查兼容头是否将原生调用转发到 `rt_*` |
+| `cases` / `green-compare` | 按场景核对 A/B 日志与快照，补测缺失场景。T1 需有 L1 输出、L2 快照和 L3 行为事件 |
+| `closeout` | T2 核对构建、启动和 HAL 审查，T3 在终态表中指明 mini-native 与启动链证据。诊断失败或证据不足时按报告复验 |
+
+### 逐款自动执行器（`driver-batch` v2）
+
+一次启动后，插件把逐款迁移、编译、板测、比对、失败修复与续测串成一个队列。执行器随当前 run 安装到
+`logs/hm2b/<run_id>/driver-batch/`（不改动 611 文件能力包；`hm2b.js run/resume/submit` 后由钩子自动触发，
+`/hm2b-resume` 或跨会话恢复会重装同一份资产）。主控只需按每次输出末尾的 `[DSH_NEXT]` 工作单写源码/探针，
+再执行返回的 `main.mjs --compile`；完成一款后自动继续下一款。
+
+| 模式 | 作用 |
+| --- | --- |
+| 默认 / `--auto` | 分析全部驱动 → 自动增量编译所有就绪款 → 重新分析 → 写台账 → 输出下一工作单（不写源码） |
+| `--compile` | 主控完成源码/回调/登记后调用；与 `--auto` 相同地自动编译并继续下一款 |
+| `--review` | 只读复核（不编译、不改源码/证据；不抢锁），供 turn-stopping 续推与人工检查 |
+| `--status [--json]` | 查看 `ledger.json` 摘要或原始 JSON |
+| `--requeue <driver>` | 清零 attempts 并把被延后/误判的驱动重新入队 |
+| `--prepare` | 提交前自动跑推进循环，合并 `driver-port` 的 purity/hal_seq 或 `build` 的 `ab_coexist` 字段；未完成时非零退出并拒绝提交 |
+| `--mini-native <artifactDir>` | 记录独立 mini-native 变体构建/启动归属，生成 `mini-native/variant.json`（用于 T3） |
+
+关键文件：`plan.json`（按当前 run 的 38 款清单与 `--drivers` 生成）、`plans/<driver>.md`（工作单）、
+`static/<driver>/map.txt`（原版引用/映射）、`migration.json`（逐款结构化问题）、`ledger.json`（持久台账）、
+`compile-<driver>.log`、`progress.json`（案件/场景采集断点）、`native-final-state` 草稿等。
+`ledger.json` 记录每款 `status`（`verified|needs_author|needs_compile|compile_failed|deferred|hardware_blocked`）、
+`attempts/max_attempts`、`failure_class/codes/issues`、`source_sig`、产物指针与 `next` 工作单：
+
+- **不卡在首个缺件**：同一 `source_sig` 连续 `max_attempts`（默认 3，可用 `--max-attempts N` 或
+  `DSH_BATCH_MAX_ATTEMPTS` 调整）无进展 → `deferred`，队列轮到下一款；源码/登记/计划变化会自动重新入队。
+- **已完成款保留**：`verified` 且 `source_sig` 未变不重复编译；`--review` 不递增 attempts。
+- **并发保护**：`.drive.lock` 防止 hook 与手动 `--compile` 重复推进；台账原子落盘。
+- `ledger.verified` 仅表示**当前步骤的源码/静态/编译/纯度等检查通过**，不等于上板验收；`cases/green-compare`
+  与 `build`/`burn` 的真实证据另行门禁，驱动矩阵明确区分「执行器在途」与「已验收」。
+
+> 本轮真实数据上的边界说明：接管时 16/38 已过 T2 源级检查；加入 5 款 T1 legacy 登记与 3 条结构化硬件限制后，
+> 合成 run 达到 23 verified（16 T2 + 5 T1 + qspi/spinand 源级）+ 12 needs_author + 3 hardware_blocked。
+> 12 款 T1 仍需真实探针/配置（见 [`docs/REAL-PILOT.md`](./docs/REAL-PILOT.md)），T3 仍须独立变体 + 真板启动链。
+> 审计与修复清单见 [`docs/D21X-38-REAL-AUDIT.md`](./docs/D21X-38-REAL-AUDIT.md)。
+
+#### 显式命令登记（旧 CLI / 别名 / 多场景）
+
+默认 `DSH_AB_EXPORT(driver, probe_original, probe_native)` 生成 `ab_<driver>_a/b`。已有可用 CLI 时可不改测试源码，
+用显式登记复用（优先级：run 内 `registrations.json` > 项目 `.drvport/native-ab-registrations.json` >
+`logs/ab-plan/<driver>.md` 中 ```` ```dsh-ab ```` 代码块 > `DSH_AB_EXPORT` 推导 > 默认 `ab_<x>_a/b`）：
+
+```json
+{
+  "schema": "dsh.driver-ab-registrations/v1",
+  "drivers": {
+    "dma": { "probes": [{
+      "name": "dma_memcpy", "scenario": "readback-event", "protocol": "legacy",
+      "a_cmd": "test_dma_memcpy 4096", "b_cmd": "test_dma_native memcpy 4096",
+      "a_readback": "len (\\d+)/\\d+", "b_readback": "len (\\d+)/\\d+",
+      "a_event": "^DMA complete, callback", "b_event": "^DMA complete, callback",
+      "ignore_patterns": ["^rtt2los: .*$"], "volatile_patterns": ["^DMA memcpy test:.*$"]
+    }] }
+  }
+}
+```
+
+- 命令首 token 必须不同且都在本轮 ELF 的 `__fsym_*` 中；命令只按空白分词、禁止 shell 元字符；串口只发送计划内命令。
+- `protocol:"dsh"`（默认）仍要求真实 `DSH_RESULT/DSH_SNAP/DSH_EVENT` 标记；`protocol:"legacy"` 从真实回显提取：
+  readback 正则恰好 1 个捕获组且只匹配一次；event 正则 0 组=**匹配次数**（推荐的真实行为事件计数），1 组=唯一正整数捕获；
+  `post_prompt_ms`（≤15000）可等待提示符后的异步事件（如 RTC 闹钟回调）。
+- 探针静态审查会拒绝：缺回调、签名不符、两侧函数体归一化后相同、只调同一 API、只填常量、缺读回/事件；
+  审查问题进入 `registration` 失败码，`cases` 发布前还会再次拦截。
+- 事件计数必须是真实行为事件（回调/中断/样本/应答），不得拿时钟、行号、传输长度或带宽值充数。
+  完整示例与 5 款真实日志验证见 [`docs/real-migration/native-ab-registrations.json`](./docs/real-migration/native-ab-registrations.json)。
+
+#### 硬件限制 vs 软件缺口
+
+`blocked_drivers` 只有在 **硬件类** 且 **有可回查 evidence 文件** 时才隔离：`kind` 为
+`hardware_missing | board_variant | unsupported_in_sdk`，reason 不得含 `占位/残余/部分/未完成/需重写/placeholder/stub/...`。
+覆盖缺口（`batch incomplete`、`batch-coverage-gap`）永远不是硬件限制；旧历史数据没有 `kind` 时按保守规则推断，
+`display`（残余改写）、`dce`（旧理由含占位）、`spinor`（旧理由含需重写）会**重新入队**。真源复核后的新 run 建议：
+
+- `dce` → `kind:"unsupported_in_sdk"`（D21x SDK/硬件无 DCE：`AIC_DCE_DRV`、DCE 时钟/复位仅 d12x）；
+- `spinor` → `kind:"board_variant"`（本板 NAND-only，QSPI0=SPINAND，无 d211 NOR 板型）；
+- `spi` → `kind:"board_variant"`（仅 QSPI1-4 且 BUS_SPI 才注册 SPI 总线，本板未启）；
+- `display` → 软件缺口，不得登记硬件限制。
+
+结构化 JSON 建议与证据见 [`docs/real-migration/blocked-drivers.json`](./docs/real-migration/blocked-drivers.json) 与
+[`docs/audit/blocked-drivers.suggested.json`](./docs/audit/blocked-drivers.suggested.json)。
+
+#### T3 独立 mini-native 变体
+
+T3 不再凭主镜像启动日志中的一行 `DSH_CHAIN` 通过。`closeout` 对 T3 强制校验 `mini-native/variant.json`：
+独立 defconfig/镜像/ELF/map 摘要且不同于主构建、唯一 `boot_version`、`DSH_MINI_NATIVE_BOOT <variant_id> <boot_version>`
+启动标记、变体 ELF 内 `__fsym_dsh_t3_chain_<driver>` 与格式串、每款唯一正字节 `DSH_CHAIN <driver> mini-native <N>`
+读回、捕获日志摘要/归属与串口端口一致；模拟（`simulated:true`）记录默认拒绝。真板未验证时只能构建级校验，
+不得宣称 T3 通过。构建配方、schema 与真板流程见 [`docs/T3-MINI-NATIVE.md`](./docs/T3-MINI-NATIVE.md) 与
+[`docs/t3-producer/`](./docs/t3-producer/)。
+
+#### 失败修复与恢复边界
+
+- `cases` 在发布前即对每对 A/B 重新判定 L1/L2/L3；失败对自动定向重测一次，仍失败则不发布并保留断点；
+  因此真实 `hm2b` 无需重开已完成的 `cases` 步骤即可修复比对失败。
+- 真实 `hm2b 0.3.0` 没有 reopen/rollback：gate 拒绝时当前步骤仍 active，修好证据后直接再 `submit` 即可；
+  `resume --retry` 只用于 paused 且当前步骤 failed 的场景；已完成步骤不可重开，必要时
+  `/hm2b-run --reuse-baseline <run-id>` 新建 run 或 `/hm2b-run --new`，**不得直接改 `.hm2b` 状态或手写事件**。
+- 串口：租约到期/心跳短暂为空/`live.log` 轮转/serialhub 重启（烧录后新 pid）、超时、SIGINT/SIGTERM/Abort
+  均有清理与重连处理；命令队列、claim 与锁不会泄漏；失败对从 A 重跑、完好对校验摘要后复用。
+- `--reuse-baseline`/复制项目：`native-inventory.json` 中绝对 `drv_dir` 会按当前项目重定位；`tmp/bin/scons`
+  的硬编码 ROOT 若不属于当前项目则改用当前 SDK 的 SCons；旧版执行器写过的
+  `aic_drv_dsh_ab_native.h` 会在备份后升级（仅工具生成的旧版本）。
+
+#### 共享判定与面板
+
+`src/drvport/coverage.ts` 统一导出 `classifyBlocker` / `isHardwareBlocker` / `looksLikeHardwareReason`，被
+`submission.ts`、`anti-fraud.ts`、驱动矩阵与执行器镜像使用。面板在驱动矩阵上叠加 `ledger` 在途状态
+（当前工作单、attempt、失败分类、deferred、hardware_blocked、更新时间），不改变原有基于证据的
+verified/incomplete/skipped 统计，也不把在途显示当作验收。
 
 ---
 
@@ -161,7 +284,7 @@ Windows 下不配置也会自动探测默认 WSL 发行版并在 Linux ext4 目�
 
 - **分片适用范围**
   - **只读分析（`readonly`）**：推荐用于 `survey`、`osapi-scan`、`osapi-map`；
-  - **独占写域（`scoped_write`）**：仅允许用于 `driver-port`、`integrate`、`consume`、`cases`，每波次最多 16 个分片，派发前强制校验驱动不重复、写域路径两两不相交；
+  - **独占写域（`scoped_write`）**：仅允许用于 `driver-port`、`consume`，每波次最多 16 个分片，派发前强制校验驱动不重复、写域路径两两不相交。`integrate` 与 `cases` 由主控串行执行。
   - **硬件与全局构建独占步**（`fetch` / `flash-gate` / `kernel-port` / `baseline-build` / `build` / `serial` / `burn` / `closeout` 等）：严禁并发写。
 - **代码级安全护栏（`tools/pre-execute` + 目标端路径校验）**
   - 分片子代理仅能通过 `oh_wsl_fs`（`write`/`edit`）操作自身声明的 `write_paths`，自动拒绝符号链接/硬链接、越界路径、`.hm2b/`、`.drvport/evidence/`、`workflows/`、`.git/` 与跨发行版覆盖；

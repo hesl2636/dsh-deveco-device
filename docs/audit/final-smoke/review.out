@@ -1,0 +1,9 @@
+=== final integrated --review ===
+源码和构建复核 24/38（只读，未写入文件）
+只读复核 逐款队列（driver-port）：已核验 23/38 · 待实现 12 · 待编译 0 · 编译失败 0 · 延后 0 · 硬件受限 3
+下一项 ve（attempt 1/3，action=author，failure_class=registration，已完成 23/38）
+  代码：missing_callbacks, registration
+  问题：补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T030000Z-lead01/driver-batch/plans/ve.md；probe_audit: ve 缺回调函数 probe_original；probe_audit: ve 缺回调函数 probe_native
+  文件：code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ve/aic_drv_ve.c、code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-ve/test_ve_native.c、code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_ve_native.h、logs/hm2b/R20261224T030000Z-lead01/driver-batch/plans/ve.md、logs/hm2b/R20261224T030000Z-lead01/driver-batch/static/ve/map.txt
+  动作：读 logs/hm2b/R20261224T030000Z-lead01/driver-batch/plans/ve.md、logs/hm2b/R20261224T030000Z-lead01/driver-batch/static/ve/map.txt 与 logs/ab-plan/ve.md，按映射完成真实原生实现、登记与测量回调后执行 node "logs/hm2b/R20261224T030000Z-lead01/driver-batch/main.mjs" --compile，按输出继续下一款。
+[DSH_NEXT] {"driver":"ve","action":"author","attempt":1,"max_attempts":3,"failure_class":"registration","issues":["补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T030000Z-lead01/driver-batch/plans/ve.md","probe_audit: ve 缺回调函数 probe_original","probe_audit: ve 缺回调函数 probe_native"],"files":["code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ve/aic_drv_ve.c","code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-ve/test_ve_native.c","code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_ve_native.h","logs/hm2b/R20261224T030000Z-lead01/driver-batch/plans/ve.md","logs/hm2b/R20261224T030000Z-lead01/driver-batch/static/ve/map.txt"],"codes":["missing_callbacks","registration"]}

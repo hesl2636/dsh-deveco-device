@@ -1,0 +1,6 @@
+/* Generated for the T3 mini-native variant build (DSH task-6). */
+#ifndef DSH_T3_VARIANT_H
+#define DSH_T3_VARIANT_H
+#define DSH_T3_VARIANT_ID "@VARIANT_ID@"
+#define DSH_T3_BOOT_VERSION "@BOOT_VERSION@"
+#endif

@@ -1,0 +1,200 @@
+{
+  "purity": [
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/adcim/drv_adcim.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/adcim/purity.nm",
+      "verdict": "PASS",
+      "exempt_symbols": [
+        "rt_kprintf"
+      ],
+      "exempted_rt_symbols": []
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/efuse/drv_efuse.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/efuse/purity.nm",
+      "verdict": "PASS",
+      "exempt_symbols": [
+        "rt_kprintf"
+      ],
+      "exempted_rt_symbols": [
+        "rt_kprintf"
+      ]
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/spienc/drv_spienc.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spienc/purity.nm",
+      "verdict": "PASS",
+      "exempt_symbols": [
+        "rt_kprintf"
+      ],
+      "exempted_rt_symbols": []
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/syscfg/drv_syscfg.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/syscfg/purity.nm",
+      "verdict": "PASS",
+      "exempt_symbols": [
+        "rt_kprintf"
+      ],
+      "exempted_rt_symbols": []
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/dvp/drv_dvp_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dvp/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/gpio/drv_gpio_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpio/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/hrtimer/drv_hrtimer_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/hrtimer/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/mac/drv_mac_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mac/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/qep/drv_qep_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qep/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/can/drv_can_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/can/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/ce/drv_ce_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ce/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/cir/drv_cir_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cir/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/epwm/drv_epwm_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/epwm/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/gpai/drv_gpai_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpai/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/rtp/drv_rtp_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtp/purity.nm",
+      "verdict": "PASS"
+    },
+    {
+      "obj": "code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/bsp/artinchip/drv/pm/drv_pm_native.o",
+      "nm_output": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pm/purity.nm",
+      "verdict": "PASS"
+    }
+  ],
+  "hal_seq": [
+    {
+      "driver": "dvp",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dvp/drv_dvp.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dvp/drv_dvp_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dvp/hal.json"
+    },
+    {
+      "driver": "gpio",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpio/aic_drv_gpio.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpio/drv_gpio_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpio/hal.json"
+    },
+    {
+      "driver": "hrtimer",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/hrtimer/drv_hrtimer.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/hrtimer/drv_hrtimer_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/hrtimer/hal.json"
+    },
+    {
+      "driver": "mac",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/mac/drv_mac.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/mac/drv_mac_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mac/hal.json"
+    },
+    {
+      "driver": "qep",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/qep/drv_qep.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/qep/drv_qep_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qep/hal.json"
+    },
+    {
+      "driver": "can",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/can/drv_can.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/can/drv_can_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/can/hal.json"
+    },
+    {
+      "driver": "ce",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ce/drv_ce.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ce/drv_ce_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ce/hal.json"
+    },
+    {
+      "driver": "cir",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/cir/drv_cir.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/cir/drv_cir_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cir/hal.json"
+    },
+    {
+      "driver": "epwm",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/epwm/drv_epwm.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/epwm/drv_epwm_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/epwm/hal.json"
+    },
+    {
+      "driver": "gpai",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpai/drv_gpai.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpai/drv_gpai_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpai/hal.json"
+    },
+    {
+      "driver": "rtp",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/rtp/drv_rtp.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/rtp/drv_rtp_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtp/hal.json"
+    },
+    {
+      "driver": "pm",
+      "orig": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/pm/drv_pm_v10.c",
+      "native": "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/pm/drv_pm_native.c",
+      "mode": "exact",
+      "verdict": "PASS",
+      "judge_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pm/hal.json"
+    }
+  ]
+}
