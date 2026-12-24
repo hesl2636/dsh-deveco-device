@@ -26,6 +26,7 @@ import {
   MAX_TIMEOUT_SEC,
   RECOMMENDED_PARALLEL_STEPS,
 } from './parallel.js';
+import { parseJsonLine } from './status.js';
 import {
   installDrvportPackInTarget,
   isDrvportInstalledInTarget,
@@ -86,10 +87,12 @@ function formatTargetHint(target: DrvportExecutionTarget): string[] {
   if (target.mode === 'wsl') {
     return [
       `执行环境：**Windows → WSL 透明桥接**（发行版：\`${target.distro}\`，Linux 工作目录：\`${target.linuxWorkdir}\`，来源：${target.source}）`,
-      '工具使用约定：',
-      '- 所有 `node .hm2b/bin/hm2b.js ...` 命令、源码拉取、交叉编译与 21 道 Linux 门禁统一使用工具 `oh_wsl_exec` 在 WSL 内执行；',
+      '工具与路径约定（严格区分 L1 drvport 与 L0 工具）：',
+      '- 所有 `node .hm2b/bin/hm2b.js ...` 命令、源码拉取、交叉编译、`d211-flash-auto.sh` 与 21 道 Linux 门禁统一使用工具 `oh_wsl_exec` 在 WSL 内执行；',
+      '- 启动后台常驻进程（如 `serialhub` / `uart_web.py`）时必须重定向 `</dev/null >/dev/null 2>&1`，避免 `oh_wsl_exec` 等待管道 EOF 超时并杀掉子进程；',
       '- Linux 源码阅读/编辑/检索统一使用工具 `oh_wsl_fs`（自动受写保护门禁约束）；',
-      '- Windows 宿主机串口读取、AiBurn 烧录等宿主机动作继续使用本地工具（如 `oh_serial` / 本地命令）。',
+      `- 28 个 drvport 技能的 \`scripts/\`、\`references/\`、\`templates/\` 一律位于 \`${target.linuxWorkdir}/skills/<skill-name>/...\`，切勿把 Windows 路径传给 \`oh_wsl_exec\`；`,
+      '- 串口/烧录/构建/验证一律按 `skills/d21x-*`（`d21x-serial-link` / `d21x-image-burn` / `d21x-image-build`）执行，**不要误用 L0 工具**（`oh_compile` / `oh_verify` / `oh_flash_device` / `oh_serial`）。',
     ];
   }
   return [`执行环境：本地目录 \`${target.linuxWorkdir}\``];
@@ -149,11 +152,19 @@ export function registerDrvportCommands(
       // Auto-open native Right Sidebar panel when configured
       if (getActiveConfig().autoOpenSidebarPanel !== false && agent?.id) {
         try {
-          options?.onOpenPanel?.(String(agent.id), 'hm2b-run');
+          void Promise.resolve(options?.onOpenPanel?.(String(agent.id), 'hm2b-run')).catch(() => {});
         } catch {
           // non-fatal
         }
       }
+
+      const parallelSettings = drvportParallelManager.getSettings(
+        agent?.id ? String(agent.id) : undefined,
+        target.hostWorkspaceDir,
+      );
+      const parallelOverrideNotice = parallelSettings.enabled
+        ? `（注意：检测到已持久化开启并发加速模式：maxConcurrency=${parallelSettings.maxConcurrency}, timeout=${formatParallelTimeout(parallelSettings.timeoutSec)}；如需恢复默认 OpenCode 单代理逐款验收模式，请执行 \`/hm2b-parallel off\`。）`
+        : '';
 
       return wakeAgent(agent, {
         displayLine: `/hm2b-run ${argsText}`,
@@ -163,6 +174,7 @@ export function registerDrvportCommands(
           '',
           `请加载角色 skill "oh-role-drvport-architect"，按 23 步驱动迁移流水线（analysis → migration → validation）执行本次调用。`,
           installNotice,
+          parallelOverrideNotice,
           '',
           ...formatTargetHint(target),
           '',
@@ -175,11 +187,11 @@ export function registerDrvportCommands(
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',
           '5. 启动成功后，由 DSH drvport 自动续推钩子接管步骤推进：每步严格按 runner 下发的任务书执行，完成后执行 `node .hm2b/bin/hm2b.js submit --step <id>`，直至 validation 阶段收尾。',
-          '6. **批内强制并发调度与 Plan A 全批次无人值守闭环（覆盖旧单代理任务书 `tasks/migrate-driver-port.md` 串行限制）**：批间严格保持 `C0 → C1 → C2 → C3` 阶梯顺序（同一波次不得跨批混派）；进入 `survey` / `osapi-scan` / `osapi-map`（`mode="readonly"`）或 `driver-port` / `consume`（`mode="scoped_write"`，`write_paths` 须带 `.drvport/evidence/fetch.json` 实际 SDK 前缀）且待处理驱动/模块数 ≥ 2、并发未关闭时，**必须优先调用工具 `oh_drvport_parallel`** 并发执行（`cases` 与 `integrate` 保持主控串行）。在 `driver-port` 步内依次完成 C0→C1→C2→C3 全部批次：单个驱动遇硬件缺失或厂商源码固有缺陷硬阻塞时立即隔离回滚该款并留痕记为后续 `SKIP`、保留推进其余正常驱动（勿调用全局 `hm2b pause`），整步全部批次收束后再统一合入共享文件并提交一次 `hm2b submit`。收尾若存在合法 `SKIP` 驱动，切勿提交 `facts.final: true`（设 `false` 或省略并提供非空 `trim_note`/`trim_switch`，对齐 `verification_plan.mode="batch"`）。',
+          '6. **默认忠实原版逐款验收流程（`tasks/migrate-driver-port.md`），并发为可选加速**：默认由主控（带完整 Shell）按 `C0 → C1 → C2 → C3` 批次逐款推进并完成 `nm -u`、`hal-seq` diff、`node .drvport/platforms/<平台>/tools/native-static-check.mjs` 与增量 `.o` 编译验证（**一款 ④ 全过再开下一款**），切勿把几十款未验证驱动直接堆进 `build`。仅当用户显式开启 `/hm2b-parallel on` 时才可调用 `oh_drvport_parallel` 批内拆片加速（`write_paths` 须带 `.drvport/evidence/fetch.json` 实际 SDK 前缀，且每波次返回后主控仍须逐款补跑上述静态与编译验证）。单驱动遇硬件缺失或厂商源码固有缺陷硬阻塞时立即隔离回滚该款并留痕记为后续 `SKIP`、保留推进其余正常驱动（勿调用全局 `hm2b pause`）。收尾若存在合法 `SKIP` 驱动，切勿提交 `facts.final: true`（设 `false` 或省略并提供非空 `trim_note`/`trim_switch`，对齐 `verification_plan.mode="batch"`）。',
         ]
           .filter(Boolean)
           .join('\n'),
-        receiptText: `已启动 /hm2b-run（${target.mode === 'wsl' ? `WSL:${target.distro} ${target.linuxWorkdir}` : target.linuxWorkdir}），已交由 drvport-architect 执行。`,
+        receiptText: `已启动 /hm2b-run（${target.mode === 'wsl' ? `WSL:${target.distro} ${target.linuxWorkdir}` : target.linuxWorkdir}），已交由 drvport-architect 执行。${parallelSettings.enabled ? `（当前已持久化开启并发 max=${parallelSettings.maxConcurrency}；用 \`/hm2b-parallel off\` 可切换为默认单代理）` : ''}`,
       });
     },
   });
@@ -344,19 +356,31 @@ export function registerDrvportCommands(
       }
 
       const lines: string[] = [];
+      const terminalNotRunningMatch = /run is not running:\s*(paused|completed|cancelled|canceled)/i.exec(combined);
       if (pauseRes.exitCode === 0) {
         let summary = `${prefix} 已立即暂停当前驱动迁移 run。`;
-        try {
-          const env = JSON.parse(stdout) as { run_id?: string; step?: string | null; data?: { status?: string; current_step_id?: string | null } };
+        const env = parseJsonLine(stdout) as {
+          run_id?: string;
+          step?: string | null;
+          data?: { status?: string; current_step_id?: string | null };
+        } | null;
+        if (env) {
           const statusLabel = env.data?.status ?? 'paused';
           const stepLabel = env.data?.current_step_id ?? env.step ?? undefined;
           summary = `${prefix} 已立即暂停 run${env.run_id ? ` \`${env.run_id}\`` : ''}（状态：\`${statusLabel}\`${stepLabel ? `，当前步骤：\`${stepLabel}\`` : ''}）。`;
-        } catch {
-          if (combined) summary = `${prefix} 已暂停：\n${combined}`;
+        } else if (combined) {
+          summary = `${prefix} 已暂停：\n${combined}`;
         }
         lines.push(summary);
       } else if (/no active run/i.test(combined)) {
         lines.push(`${prefix} 当前会话暂无运行中的驱动迁移 run。`);
+      } else if (terminalNotRunningMatch) {
+        const stateLabel = terminalNotRunningMatch[1].toLowerCase();
+        lines.push(
+          stateLabel === 'paused'
+            ? `${prefix} 当前 run 已处于 \`paused\` 状态。`
+            : `${prefix} 当前 run 已结束（状态：\`${stateLabel}\`），无需暂停。`,
+        );
       } else {
         lines.push(`${prefix} 执行 \`hm2b pause\` 失败（exit=${pauseRes.exitCode}）：${combined || '无输出'}`);
       }
@@ -368,7 +392,10 @@ export function registerDrvportCommands(
         lines.push('- 已立即中断当前阻塞的主控轮次（状态已落盘，后续可执行 `/hm2b-resume` 恢复）。');
       }
 
-      const isOk = pauseRes.exitCode === 0 || /no active run/i.test(combined);
+      const isOk =
+        pauseRes.exitCode === 0 ||
+        /no active run/i.test(combined) ||
+        Boolean(terminalNotRunningMatch);
       return {
         kind: isOk ? 'success' : 'error',
         text: lines.join('\n'),
@@ -710,7 +737,7 @@ export function registerDrvportCommands(
           .map(([k, m]) => `\`${k}\`(${m})`)
           .join('、');
         const lines = [
-          `drvport 步骤内并发子代理：**${state.enabled ? '已开启' : '已关闭'}**`,
+          `drvport 步骤内并发子代理：**${state.enabled ? '已开启（可选加速模式）' : '已关闭（默认忠实单代理逐款验收模式）'}**`,
           `- 并发上限：\`${state.maxConcurrency}\`（DSH 宿主上限 \`${state.hostMaxConcurrency}\`，实际生效 \`${state.effectiveMaxConcurrency}\`）`,
           `- 单分片超时：\`${formatParallelTimeout(state.timeoutSec)}\` | 局部失败策略：\`collect_all\``,
           `- DSH 子代理运行时：${state.subagentsAvailable ? `就绪（provider: \`${state.providerName}\`）` : '未检测到活跃 provider'}`,

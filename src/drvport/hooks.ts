@@ -38,7 +38,11 @@ import {
 } from '../wsl/target.js';
 import { drvportParallelManager, RECOMMENDED_PARALLEL_STEPS } from './parallel.js';
 import {
+  extractCommandCdDir,
+  extractCommandProjectRoot,
+  extractCommandText,
   extractHm2bSubmitStep,
+  guardAiBurnRestartCommand,
   guardHm2bSubmit,
   guardPowerCycleCommand,
   resetPowerCycleGuard,
@@ -63,7 +67,7 @@ export const MAX_ERROR_RETRIES = 3;
 
 const HM2B_DIR = '.hm2b';
 const DEFAULT_SHIM_RETRY_DELAYS_MS = [400, 1000];
-const DEFAULT_ERROR_RETRY_DELAYS_MS = [2_000, 5_000, 12_000];
+const DEFAULT_ERROR_RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
 const NEGATIVE_INSTALL_CACHE_TTL_MS = 10_000;
 
 /** Targets previously confirmed to have `.hm2b/` installed (enables async fallback after transient UNC glitches). */
@@ -100,6 +104,7 @@ export interface TurnStoppingResult {
   runId: string | null;
   stepId: string | null;
   text?: string;
+  autoPaused?: boolean;
 }
 
 export interface AgentErrorRecoveryResult {
@@ -251,10 +256,17 @@ export function createIdleState(): DrvportIdleState {
 /**
  * Record observable forward progress for a session (tool executions, parallel waves,
  * file writes) so healthy multi-batch steps reset their consecutive stall counter.
+ * Does NOT wipe `errorRetries` by default so repeated read/grep + API-error loops
+ * cannot retry indefinitely overnight.
  */
-export function markSessionProgress(state: DrvportIdleState): void {
+export function markSessionProgress(
+  state: DrvportIdleState,
+  options?: { resetErrorRetries?: boolean },
+): void {
   state.progressCount += 1;
-  state.errorRetries.clear();
+  if (options?.resetErrorRetries) {
+    state.errorRetries.clear();
+  }
 }
 
 export function parseStepId(text: unknown): string | null {
@@ -379,12 +391,33 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
   const recMode = RECOMMENDED_PARALLEL_STEPS[stepId];
   if (parallelSettings.enabled && recMode) {
     hints.push(
-      `[DSH 并发调度指令：当前步骤 \`${stepId}\` 属于重负载多对象步骤，覆盖旧版单代理任务书（如 \`tasks/migrate-driver-port.md\`）中的串行约束。若待处理驱动/模块数 ≥ 2，必须优先调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，当前上限 ${parallelSettings.maxConcurrency}）按 C0→C1→C2→C3 批次内拆片并发执行（禁止同波跨批混派；\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）。单驱动遇硬件/厂商源码硬阻塞时仅隔离跳过该款并留痕、勿调用全局 pause，全部批次收束后再统一合入并提交一次 submit。]`,
+      `[DSH 可选并发加速提示：当前会话已显式开启并发模式（上限 ${parallelSettings.maxConcurrency}）。在 \`${stepId}\` 批内如有多款驱动/模块可调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）拆片加速，复杂驱动仍建议主控串行；因分片无 Shell 权限，每波返回后主控**必须**逐款补跑 \`nm -u\`、\`hal-seq\`、\`native-static-check.mjs\` 与增量 \`.o\` 编译验证再开下一批。单驱动遇硬件/厂商源码硬阻塞时仅隔离跳过该款并留痕、勿调用全局 pause。]`,
     );
   }
-  if (stepId === 'burn') {
+  if (stepId === 'driver-port' && !parallelSettings.enabled) {
     hints.push(
-      '[DSH 无人值守烧录提示：烧录前请先续期或申请较长 `--ttl`（如 1800s–3600s）的 `bench-lock`；在无人值守模式下且 `flash-gate` 已通过时可直接执行烧录，切勿因等待 `burn_approval` 停摆。]',
+      '[DSH 默认单代理逐款验收提示：按 `C0 → C1 → C2 → C3` 逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；遇硬件/厂商缺陷隔离留痕记后续 `SKIP`，切勿全局 pause。]',
+    );
+  }
+  if (stepId === 'build') {
+    hints.push(
+      '[DSH 构建前提示：编译前核查最新 `$SDK/.config` 对照板级 `pinmux.c` 无引脚冲突，且未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。]',
+    );
+  } else if (stepId === 'integrate') {
+    hints.push(
+      '[DSH 集成提示：确保 H-06 `aic_native_dev.c` / `aic_native_init.c` 已实际参与编译链接并由 `nm` 验证强符号，禁止静态空壳。]',
+    );
+  } else if (stepId === 'consume') {
+    hints.push(
+      '[DSH 消费面提示：须完成全部消费面迁移并清零 `consumerForbid` 禁用符号，严禁仅拿干净样本文件冒充完成。]',
+    );
+  } else if (stepId === 'burn') {
+    hints.push(
+      '[DSH 无人值守烧录提示：烧录前先续期 `--ttl`（如 1800s–3600s）的 `bench-lock`，并核查 `output/<variant>/.config` 与最新 `$SDK/.config` 对照 `pinmux.c` 无冲突；`flash-gate` 通过时直接烧录，`d211-flash-auto.sh` 默认 `RELOAD_MODE=ini` 会重启 AiBurn 且烧完不会自动重拉 `serialhub`（镜像已加载加 `--skip-reload`，已在 BROM 加 `--no-serial`，等 BROM 超时先查 `upgcmd -l` 与 AiBurn 日志是否已连接，烧完须手动重拉 `serialhub` 且重定向 `</dev/null >/dev/null 2>&1`）；串口停滞先查/重拉 `serialhub`（禁反复断电 `COM5` 或重开 `AiBurn`），0 字节按 `C3→C2→C1→C0` 二分定位。]',
+    );
+  } else if (stepId === 'cases') {
+    hints.push(
+      '[DSH 用例验收提示：`cases` 为单板串口独占实测，请严格区分单边 native FAIL（需修复重编重测）与双边均受限/无硬件（留痕记 `SKIP`），严禁占位 fixture；对可能持续刷屏不返回的 CLI（如 `cir` / `qep` / 原版 `test_i2s_loopback`）务必限时采集并及时 `reboot` 恢复，避免卡死串口。]',
     );
   } else if (stepId === 'closeout') {
     hints.push(
@@ -461,6 +494,39 @@ export async function handleTurnStopping(params: {
     return consecutiveStalls.get(key) ?? 0;
   };
 
+  const autoPauseOnCap = async (
+    runId: string,
+    stepId: string,
+    reason: 'step-capped' | 'step-total-capped' | 'capped',
+    detail: string,
+  ): Promise<boolean> => {
+    try {
+      const pauseArgs = [
+        'pause',
+        ...(sessionId?.trim() ? ['--session-id', sessionId.trim()] : []),
+        '--wait-for-user',
+        '--reason-code',
+        'code_failure',
+        '--note',
+        detail,
+      ];
+      const pauseRes = await runHm2bInTarget(
+        runtime.target,
+        pauseArgs,
+        { timeoutMs: 12_000, signal },
+      );
+      if (pauseRes.exitCode === 0) return true;
+      const combined = `${pauseRes.stdout}\n${pauseRes.stderr}`;
+      return /run is not running:\s*paused/i.test(combined);
+    } catch {
+      return false;
+    } finally {
+      void runId;
+      void stepId;
+      void reason;
+    }
+  };
+
   try {
     if (signal?.aborted) {
       return { injected: false, reason: 'aborted', runId: null, stepId: null };
@@ -490,6 +556,12 @@ export async function handleTurnStopping(params: {
         return { injected: false, reason: 'duplicate', runId: before.runId, stepId: before.stepId };
       }
       if (effectiveStallCount(key) >= perStepCap) {
+        const autoPaused = await autoPauseOnCap(
+          before.runId,
+          before.stepId,
+          'step-capped',
+          `步骤 ${before.stepId} 连续 ${perStepCap} 次无进展停滞，已自动暂停以避免整夜空转（请检查后 /hm2b-resume）。`,
+        );
         appendTrace(runtime, {
           hook: 'idle',
           session_id: sessionId,
@@ -498,10 +570,17 @@ export async function handleTurnStopping(params: {
           delivered: false,
           reason: 'step-capped',
           per_step_cap: perStepCap,
+          auto_paused: autoPaused,
         });
-        return { injected: false, reason: 'step-capped', runId: before.runId, stepId: before.stepId };
+        return { injected: false, reason: 'step-capped', runId: before.runId, stepId: before.stepId, autoPaused };
       }
       if ((stepInjections.get(key) ?? 0) >= perStepTotalCap) {
+        const autoPaused = await autoPauseOnCap(
+          before.runId,
+          before.stepId,
+          'step-total-capped',
+          `步骤 ${before.stepId} 达到单步续推上限（${perStepTotalCap} 次），已自动暂停（请检查进度后 /hm2b-resume）。`,
+        );
         appendTrace(runtime, {
           hook: 'idle',
           session_id: sessionId,
@@ -510,10 +589,17 @@ export async function handleTurnStopping(params: {
           delivered: false,
           reason: 'step-total-capped',
           per_step_total_cap: perStepTotalCap,
+          auto_paused: autoPaused,
         });
-        return { injected: false, reason: 'step-total-capped', runId: before.runId, stepId: before.stepId };
+        return { injected: false, reason: 'step-total-capped', runId: before.runId, stepId: before.stepId, autoPaused };
       }
       if ((state.injections.get(before.runId) ?? 0) >= cap) {
+        const autoPaused = await autoPauseOnCap(
+          before.runId,
+          before.stepId,
+          'capped',
+          `Run ${before.runId} 达到总续推上限（${cap} 次），已自动暂停（请检查后 /hm2b-resume）。`,
+        );
         appendTrace(runtime, {
           hook: 'idle',
           session_id: sessionId,
@@ -522,8 +608,9 @@ export async function handleTurnStopping(params: {
           delivered: false,
           reason: 'capped',
           cap,
+          auto_paused: autoPaused,
         });
-        return { injected: false, reason: 'capped', runId: before.runId, stepId: before.stepId };
+        return { injected: false, reason: 'capped', runId: before.runId, stepId: before.stepId, autoPaused };
       }
     }
 
@@ -586,6 +673,12 @@ export async function handleTurnStopping(params: {
 
     const stallCount = effectiveStallCount(key);
     if (stallCount >= perStepCap) {
+      const autoPaused = await autoPauseOnCap(
+        runId,
+        stepId,
+        'step-capped',
+        `步骤 ${stepId} 连续 ${perStepCap} 次无进展停滞，已自动暂停以避免整夜空转（请检查后 /hm2b-resume）。`,
+      );
       appendTrace(runtime, {
         hook: 'idle',
         session_id: sessionId,
@@ -594,12 +687,19 @@ export async function handleTurnStopping(params: {
         delivered: false,
         reason: 'step-capped',
         per_step_cap: perStepCap,
+        auto_paused: autoPaused,
       });
-      return { injected: false, reason: 'step-capped', runId, stepId, text };
+      return { injected: false, reason: 'step-capped', runId, stepId, text, autoPaused };
     }
 
     const stepTotal = stepInjections.get(key) ?? 0;
     if (stepTotal >= perStepTotalCap) {
+      const autoPaused = await autoPauseOnCap(
+        runId,
+        stepId,
+        'step-total-capped',
+        `步骤 ${stepId} 达到单步续推上限（${perStepTotalCap} 次），已自动暂停（请检查进度后 /hm2b-resume）。`,
+      );
       appendTrace(runtime, {
         hook: 'idle',
         session_id: sessionId,
@@ -608,12 +708,19 @@ export async function handleTurnStopping(params: {
         delivered: false,
         reason: 'step-total-capped',
         per_step_total_cap: perStepTotalCap,
+        auto_paused: autoPaused,
       });
-      return { injected: false, reason: 'step-total-capped', runId, stepId, text };
+      return { injected: false, reason: 'step-total-capped', runId, stepId, text, autoPaused };
     }
 
     const count = state.injections.get(runId) ?? 0;
     if (count >= cap) {
+      const autoPaused = await autoPauseOnCap(
+        runId,
+        stepId,
+        'capped',
+        `Run ${runId} 达到总续推上限（${cap} 次），已自动暂停（请检查后 /hm2b-resume）。`,
+      );
       appendTrace(runtime, {
         hook: 'idle',
         session_id: sessionId,
@@ -622,8 +729,9 @@ export async function handleTurnStopping(params: {
         delivered: false,
         reason: 'capped',
         cap,
+        auto_paused: autoPaused,
       });
-      return { injected: false, reason: 'capped', runId, stepId, text };
+      return { injected: false, reason: 'capped', runId, stepId, text, autoPaused };
     }
 
     if (signal?.aborted) {
@@ -656,7 +764,7 @@ export async function handleTurnStopping(params: {
     state.injections.set(runId, count + 1);
     stepInjections.set(key, stepTotal + 1);
     consecutiveStalls.set(key, stallCount + 1);
-    errorRetries.delete(key);
+    void errorRetries;
 
     appendTrace(runtime, {
       hook: 'idle',
@@ -700,18 +808,30 @@ export function classifyAgentError(error: unknown): 'cancelled' | 'permanent' | 
         : String(error ?? '');
   const combined = `${name} ${code} ${message}`;
 
-  if (
+  const isAbortWord =
     name === 'AbortError' ||
-    /\b(aborted|cancelled|canceled|user[_ ]?cancel|disposed)\b/i.test(combined)
-  ) {
+    /\b(aborted|cancelled|canceled|user[_ ]?cancel|disposed)\b/i.test(combined);
+  if (isAbortWord) {
+    // Provider/HTTP timeouts and dropped connections often surface as AbortError
+    // ("Request aborted due to timeout", "stream aborted", "connection aborted").
+    // Treat those as retryable transient errors so overnight runs self-heal.
+    const isNetworkOrTimeoutAbort =
+      /\b(timeout|timed[\s_-]?out|deadline|econnaborted|socket|stream|connection|server|upstream|gateway|network|fetch)\b/i.test(
+        combined,
+      ) && !/\buser[_ ]?cancel/i.test(combined);
+    if (isNetworkOrTimeoutAbort) {
+      return 'transient';
+    }
     return 'cancelled';
   }
   if (
     status === 401 ||
     status === 402 ||
     status === 403 ||
-    /\b(401|402|403)\b/.test(combined) ||
-    /invalid[_ ]?api[_ ]?key|authentication|unauthorized|forbidden|insufficient[_ ]?(balance|quota|funds)|billing|account.*suspended|model[_ ]?not[_ ]?found/i.test(
+    /(?:\b(?:http|status|statuscode|code|error)\b[^\d\n]{0,8}(?:401|402|403)\b|\b(?:401|402|403)\s+(?:unauthorized|payment\s+required|forbidden)\b)/i.test(
+      combined,
+    ) ||
+    /invalid[_ ]?api[_ ]?key|authentication|unauthorized|forbidden|insufficient[_ ]?(balance|quota|funds)|billing|account.*suspended|model[_ ]?not[_ ]?found|context[_ ]?length[_ ]?exceeded|maximum context length|prompt is too long/i.test(
       combined,
     )
   ) {
@@ -738,6 +858,7 @@ export async function handleAgentError(params: {
   maxRetries?: number;
   retryDelaysMs?: number[];
   signal?: AbortSignal;
+  onPermanentPause?: () => Promise<void> | void;
 }): Promise<AgentErrorRecoveryResult> {
   const {
     sessionId,
@@ -750,6 +871,7 @@ export async function handleAgentError(params: {
     maxRetries = MAX_ERROR_RETRIES,
     retryDelaysMs = DEFAULT_ERROR_RETRY_DELAYS_MS,
     signal,
+    onPermanentPause,
   } = params;
 
   const errMsg = error instanceof Error ? error.message : String(error ?? 'unknown error');
@@ -849,6 +971,11 @@ export async function handleAgentError(params: {
 
     // Permanent error or transient retries exhausted: cleanly pause run so it is never silently wedged
     state.activeRecovery?.abort();
+    try {
+      await onPermanentPause?.();
+    } catch {
+      // best-effort worker cancellation before pausing run
+    }
     const pauseNote =
       kind === 'permanent'
         ? `DSH 模型/接口不可恢复错误，已自动暂停：${shortErr}`
@@ -994,9 +1121,55 @@ export function needsWriteGuard(toolName: string, toolInput: unknown): boolean {
 }
 
 /**
+ * Mirrors `hm2b/engine/src/hook.js` + `manifest.js` (`workflows/*.yaml`, `.hm2b/runs/**`,
+ * `.hm2b/usage/**`, `.hm2b/latest.json`) to avoid spawning ~900 cold `wsl.exe` processes for
+ * ordinary source edits while keeping `hook.mjs` authoritative for any protected candidate.
+ */
+const PROTECTED_CANDIDATE_RE = /(?:^|[\\/])(?:\.hm2b|workflows)(?:$|[\\/])|\.ya?ml$|^\.\.$|[\\/]\.\.(?:[\\/]|$)/i;
+
+function mayTouchProtectedSurface(toolName: string, toolInput: unknown): boolean {
+  const isShell = SHELL_TOOL_RE.test(toolName);
+  const paths: string[] = [];
+  let sawPatchHeader = false;
+
+  const inspect = (val: unknown, depth: number): void => {
+    if (depth > 4 || val === null || val === undefined) return;
+    if (typeof val === 'string') {
+      if (!isShell && PATCH_HEADER_RE.test(val)) sawPatchHeader = true;
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) inspect(item, depth + 1);
+      return;
+    }
+    if (typeof val === 'object') {
+      const obj = val as Record<string, unknown>;
+      for (const field of PATH_FIELDS) {
+        const v = obj[field];
+        if (typeof v === 'string' && v.trim() !== '') paths.push(v.trim());
+      }
+      if (Array.isArray(obj.edits)) {
+        for (const e of obj.edits) inspect(e, depth + 1);
+      }
+      if (!isShell) {
+        for (const field of PATCH_FIELDS) {
+          const v = obj[field];
+          if (typeof v === 'string' && PATCH_HEADER_RE.test(v)) sawPatchHeader = true;
+        }
+      }
+    }
+  };
+
+  inspect(toolInput, 0);
+  if (sawPatchHeader || paths.length === 0) return true;
+  return paths.some((p) => PROTECTED_CANDIDATE_RE.test(p.replace(/\\/g, '/')));
+}
+
+/**
  * DSH `tools/pre-execute` guard: forwards file-mutating tool call metadata to `.hm2b/shims/hook.mjs pre-tool-use`.
- * Fast-paths read-only tools, shell tools without path fields, and pathless non-file tools
- * (eliminating ~95% unnecessary WSL cold starts while preserving exact `hm2b` guard semantics).
+ * Fast-paths read-only tools, pathless tools, shell tools without path fields, and concrete non-protected
+ * source file paths (eliminating ~95% unnecessary WSL cold starts while keeping `hook.mjs` authoritative for
+ * `.hm2b/**`, `workflows/**`, `*.yaml`, `..`, and patch headers).
  */
 export async function guardToolCall(params: {
   toolName: string;
@@ -1013,11 +1186,15 @@ export async function guardToolCall(params: {
     return { blocked: false };
   }
 
+  const normalizedInput = normalizeToolInputForTarget(toolName, toolInput, runtime.target);
+  if (!mayTouchProtectedSurface(toolName, normalizedInput)) {
+    return { blocked: false };
+  }
+
   if (!isDrvportProject(runtime.target)) {
     return { blocked: false };
   }
 
-  const normalizedInput = normalizeToolInputForTarget(toolName, toolInput, runtime.target);
   const payload = {
     session_id: sessionId,
     cwd: runtime.projectRoot,
@@ -1037,7 +1214,7 @@ export async function guardToolCall(params: {
     '--agent-id',
     'dsh',
     '--dialect',
-    'opencode',
+    'dsh',
     '--event',
     'pre-tool-use',
     '--format',
@@ -1117,6 +1294,7 @@ function readLastStepStartSeq(ctx: Context, agent: Agent): number | null {
 export function registerDrvportHooks(ctx: Context): () => void {
   const disposers: Array<() => void> = [];
   const idleStates = new Map<string, DrvportIdleState>();
+  const disposeControllers = new Map<string, AbortController>();
 
   const anyCtx = ctx as unknown as {
     on?: (event: string, listener: (...args: any[]) => any) => (() => void) | undefined;
@@ -1135,24 +1313,25 @@ export function registerDrvportHooks(ctx: Context): () => void {
     return state;
   };
 
-  const markProgressForSession = (sessionId: string): void => {
+  const markProgressForSession = (sessionId: string, resetErrorRetries = false): void => {
     if (!sessionId) return;
     const suffix = `::${sessionId}`;
     for (const [key, st] of idleStates.entries()) {
       if (key.endsWith(suffix)) {
-        markSessionProgress(st);
+        markSessionProgress(st, resetErrorRetries ? { resetErrorRetries: true } : undefined);
       }
     }
   };
 
-  // Track parallel wave progress (wave finish / worker writes) as forward progress for the Lead session
+  // Track parallel wave progress (wave finish / worker writes) as forward progress for the Lead session.
+  // Only `wave-finished:` resets transient error retry budgets.
   disposers.push(
     drvportParallelManager.onChange((sessionId, reason) => {
-      if (
-        sessionId &&
-        (reason.startsWith('wave-finished:') || reason.startsWith('worker-write:') || reason.startsWith('wave-started:'))
-      ) {
-        markProgressForSession(sessionId);
+      if (!sessionId) return;
+      if (reason.startsWith('wave-finished:')) {
+        markProgressForSession(sessionId, true);
+      } else if (reason.startsWith('worker-write:') || reason.startsWith('wave-started:')) {
+        markProgressForSession(sessionId, false);
       }
     }),
   );
@@ -1242,13 +1421,18 @@ export function registerDrvportHooks(ctx: Context): () => void {
       const agent = payload?.agent;
       if (!agent || typeof agent.followup !== 'function') return;
       const sessionId = String(agent.id ?? '');
-      if (!sessionId || drvportParallelManager.isManagedWorker(sessionId)) return;
+      if (!sessionId || drvportParallelManager.isKnownWorker(sessionId)) return;
       if (classifyAgentError(payload.error) === 'cancelled') return;
       const hostDir = resolveSessionDirectory(ctx, agent);
       const target = resolveDrvportTarget(hostDir);
       const targetKey = targetCacheKey(target);
       const state = getIdleState(targetKey, sessionId);
       const runtime = defaultRuntime({ target });
+      let disposeAc = disposeControllers.get(sessionId);
+      if (!disposeAc) {
+        disposeAc = new AbortController();
+        disposeControllers.set(sessionId, disposeAc);
+      }
 
       void handleAgentError({
         sessionId,
@@ -1260,6 +1444,10 @@ export function registerDrvportHooks(ctx: Context): () => void {
         getStatus: () => (agent as unknown as { status?: string }).status,
         state,
         runtime,
+        signal: disposeAc.signal,
+        onPermanentPause: async () => {
+          await drvportParallelManager.cancelWaveOrWorker(ctx, sessionId);
+        },
       });
     },
   );
@@ -1318,7 +1506,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
         }
       }
 
-      // 1c. Prevent mindless repeated COM5 relay power-cycling (requires checking serialhub first)
+      // 1c. Prevent mindless repeated COM5 relay power-cycling or direct AiBurn restart loops
       const powerVerdict = guardPowerCycleCommand(workerAgentId || null, exec.name, exec.arguments);
       if (powerVerdict.blocked) {
         const reason = powerVerdict.reason ?? 'denied repeated power-cycle command';
@@ -1332,13 +1520,56 @@ export function registerDrvportHooks(ctx: Context): () => void {
           },
         };
       }
+      const aiBurnVerdict = guardAiBurnRestartCommand(workerAgentId || null, exec.name, exec.arguments);
+      if (aiBurnVerdict.blocked) {
+        const reason = aiBurnVerdict.reason ?? 'denied repeated AiBurn restart command';
+        return {
+          kind: 'deny',
+          reason,
+          info: {
+            name: 'DrvportAntiFraudError',
+            code: aiBurnVerdict.code ?? 'DRVPORT_AIBURN_RESTART_SPAM',
+            reason,
+          },
+        };
+      }
 
       // 1d. Zero-trust anti-fraud & pinmux safety guard on `hm2b submit`
       //     (blocks fake fixture logs, silent-board burn bypass, incomplete consume,
-      //      mass-SKIP closeout, and d21x UART0/SPIENC config conflicts before runner executes).
+      //      mass-SKIP closeout, and d21x UART0/SPIENC/pinmux config conflicts before runner executes).
       if (extractHm2bSubmitStep(exec.name, exec.arguments)) {
+        const argObj =
+          exec.arguments && typeof exec.arguments === 'object'
+            ? (exec.arguments as Record<string, unknown>)
+            : null;
+        const cmdText = extractCommandText(exec.arguments) ?? '';
+        const argDistro = typeof argObj?.distro === 'string' && argObj.distro.trim() ? argObj.distro.trim() : undefined;
+        const argCwd = typeof argObj?.cwd === 'string' && argObj.cwd.trim() ? argObj.cwd.trim() : undefined;
+        const cmdProjRoot = extractCommandProjectRoot(cmdText) ?? undefined;
+        const cmdCdDir = extractCommandCdDir(cmdText) ?? undefined;
         const submitHostDir = exec?.host?.cwd || resolveSessionDirectory(ctx, exec?.agent);
-        const submitTarget = resolveDrvportTarget(submitHostDir);
+        const baseTarget = resolveDrvportTarget(submitHostDir, {
+          ...(argDistro ? { distroOverride: argDistro } : {}),
+        });
+        const resolveOverride = (raw: string | undefined, baseDir: string): string | undefined => {
+          if (!raw) return undefined;
+          if (raw.startsWith('/') || raw.startsWith('~') || /^[a-zA-Z]:[\\/]/.test(raw)) {
+            return raw;
+          }
+          if (baseTarget.mode === 'wsl') {
+            return path.posix.resolve(baseDir, raw);
+          }
+          return path.resolve(baseDir, raw);
+        };
+        const effectiveCwd = resolveOverride(argCwd, baseTarget.linuxWorkdir) ?? baseTarget.linuxWorkdir;
+        const effectiveDir =
+          resolveOverride(cmdProjRoot, effectiveCwd) ??
+          resolveOverride(cmdCdDir, effectiveCwd) ??
+          resolveOverride(argCwd, baseTarget.linuxWorkdir);
+        const submitTarget = resolveDrvportTarget(submitHostDir, {
+          ...(argDistro ? { distroOverride: argDistro } : {}),
+          ...(effectiveDir ? { linuxWorkdirOverride: effectiveDir } : {}),
+        });
         const fraudVerdict = await guardHm2bSubmit({
           target: submitTarget,
           sessionId: workerAgentId || null,
@@ -1406,6 +1637,8 @@ export function registerDrvportHooks(ctx: Context): () => void {
     if (!disposedId) return;
     drvportParallelManager.releaseSession(disposedId);
     resetPowerCycleGuard(disposedId);
+    disposeControllers.get(disposedId)?.abort();
+    disposeControllers.delete(disposedId);
     const suffix = `::${disposedId}`;
     for (const [key, st] of idleStates.entries()) {
       if (key.endsWith(suffix)) {
@@ -1417,6 +1650,10 @@ export function registerDrvportHooks(ctx: Context): () => void {
   if (typeof disposeAgentCleanup === 'function') disposers.push(disposeAgentCleanup);
 
   return () => {
+    for (const ac of disposeControllers.values()) {
+      ac.abort();
+    }
+    disposeControllers.clear();
     for (const st of idleStates.values()) {
       st.activeRecovery?.abort();
     }

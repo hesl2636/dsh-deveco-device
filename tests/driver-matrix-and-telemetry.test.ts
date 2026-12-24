@@ -217,6 +217,7 @@ describe('PR #2 Review Regressions: 38-driver matrix, telemetry, parallel hints,
     expect(h1).toContain('step_id="driver-port"');
     expect(h1).toContain('mode="scoped_write"');
     expect(h1).toContain('tasks/migrate-driver-port.md');
+    expect(h1).toContain('native-static-check.mjs');
 
     // Real hm2b 0.3.0 `resume` plain text output shape: `run/<id> running step/<step>`
     const h2 = buildInlineParallelTriggerHint(

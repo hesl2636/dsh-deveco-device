@@ -313,21 +313,60 @@ export function resolveDrvportTarget(
   const cfg = getActiveConfig();
 
   if (options?.forceLocal || process.platform !== 'win32' || cfg.enableWslBridge === false) {
+    const rawOverride = options?.linuxWorkdirOverride?.trim();
+    const useOverride = Boolean(
+      rawOverride &&
+        (process.platform !== 'win32'
+          ? path.isAbsolute(rawOverride)
+          : /^[a-zA-Z]:[\\/]/.test(rawOverride)),
+    );
+    const linuxWorkdir = useOverride ? path.resolve(rawOverride!) : resolvedHost;
     return {
       mode: 'local',
-      linuxWorkdir: resolvedHost,
+      linuxWorkdir,
       hostWorkspaceDir: resolvedHost,
       source: 'local',
     };
   }
 
-  // Tier 0: explicit per-call override
-  if (options?.distroOverride?.trim()) {
-    const distro = options.distroOverride.trim();
-    const linuxWorkdir = expandWslPath(
+  const distroOverride = options?.distroOverride?.trim() || undefined;
+  const rawWorkdirOverride = options?.linuxWorkdirOverride?.trim() || undefined;
+
+  const applyOverrides = (base: Extract<DrvportExecutionTarget, { mode: 'wsl' }>): DrvportExecutionTarget => {
+    if (!distroOverride && !rawWorkdirOverride) return base;
+    const distro = distroOverride ?? base.distro;
+    const linuxWorkdir = rawWorkdirOverride
+      ? expandWslPath(distro, rawWorkdirOverride)
+      : base.linuxWorkdir;
+    return {
+      mode: 'wsl',
       distro,
-      options.linuxWorkdirOverride?.trim() || `~/dsh-drvport/${sanitizeWorkspaceSlug(resolvedHost)}`,
-    );
+      linuxWorkdir,
+      uncPath: toWslUncPath(distro, linuxWorkdir),
+      hostWorkspaceDir: resolvedHost,
+      source: 'binding',
+    };
+  };
+
+  // Tier 1: Workspace itself is a `\\wsl.localhost\<distro>\...` UNC path
+  const unc = parseWslUncPath(hostWorkspaceDir);
+  if (unc) {
+    return applyOverrides({
+      mode: 'wsl',
+      distro: unc.distro,
+      linuxWorkdir: unc.linuxPath,
+      uncPath: toWslUncPath(unc.distro, unc.linuxPath),
+      hostWorkspaceDir: resolvedHost,
+      source: 'unc-workspace',
+    });
+  }
+
+  // Tier 2a: Persisted binding for this workspace (or global `*` binding)
+  const bindings = loadWslBindings();
+  const bound = bindings[normalizeBindingKey(resolvedHost)] ?? bindings['*'];
+  if (bound?.distro && bound?.linuxWorkdir) {
+    const distro = distroOverride ?? bound.distro;
+    const linuxWorkdir = expandWslPath(distro, rawWorkdirOverride ?? bound.linuxWorkdir);
     return {
       mode: 'wsl',
       distro,
@@ -338,43 +377,15 @@ export function resolveDrvportTarget(
     };
   }
 
-  // Tier 1: Workspace itself is a `\\wsl.localhost\<distro>\...` UNC path
-  const unc = parseWslUncPath(hostWorkspaceDir);
-  if (unc) {
-    return {
-      mode: 'wsl',
-      distro: unc.distro,
-      linuxWorkdir: unc.linuxPath,
-      uncPath: toWslUncPath(unc.distro, unc.linuxPath),
-      hostWorkspaceDir: resolvedHost,
-      source: 'unc-workspace',
-    };
-  }
-
-  // Tier 2a: Persisted binding for this workspace (or global `*` binding)
-  const bindings = loadWslBindings();
-  const bound = bindings[normalizeBindingKey(resolvedHost)] ?? bindings['*'];
-  if (bound?.distro && bound?.linuxWorkdir) {
-    const linuxWorkdir = expandWslPath(bound.distro, bound.linuxWorkdir);
-    return {
-      mode: 'wsl',
-      distro: bound.distro,
-      linuxWorkdir,
-      uncPath: toWslUncPath(bound.distro, linuxWorkdir),
-      hostWorkspaceDir: resolvedHost,
-      source: 'binding',
-    };
-  }
-
   // Tier 2b: Plugin config (`wslDistro` / `wslWorkdir`)
   const cfgDistro = cfg.wslDistro?.trim();
   const cfgWorkdir = cfg.wslWorkdir?.trim();
   if (cfgDistro || cfgWorkdir) {
-    const distro = cfgDistro || pickDefaultWslDistro();
+    const distro = distroOverride ?? cfgDistro ?? pickDefaultWslDistro();
     if (distro) {
       const linuxWorkdir = expandWslPath(
         distro,
-        cfgWorkdir || `~/dsh-drvport/${sanitizeWorkspaceSlug(resolvedHost)}`,
+        rawWorkdirOverride ?? cfgWorkdir ?? `~/dsh-drvport/${sanitizeWorkspaceSlug(resolvedHost)}`,
       );
       return {
         mode: 'wsl',
@@ -382,22 +393,41 @@ export function resolveDrvportTarget(
         linuxWorkdir,
         uncPath: toWslUncPath(distro, linuxWorkdir),
         hostWorkspaceDir: resolvedHost,
-        source: 'config',
+        source: distroOverride || rawWorkdirOverride ? 'binding' : 'config',
       };
     }
+  }
+
+  // Tier 0 fallback when no binding/config matched, but explicit distro override was provided
+  if (distroOverride) {
+    const linuxWorkdir = expandWslPath(
+      distroOverride,
+      rawWorkdirOverride ?? `~/dsh-drvport/${sanitizeWorkspaceSlug(resolvedHost)}`,
+    );
+    return {
+      mode: 'wsl',
+      distro: distroOverride,
+      linuxWorkdir,
+      uncPath: toWslUncPath(distroOverride, linuxWorkdir),
+      hostWorkspaceDir: resolvedHost,
+      source: 'binding',
+    };
   }
 
   // Tier 3: Auto-detect default WSL distro and default to ext4 `~/dsh-drvport/<slug>`
   const autoDistro = pickDefaultWslDistro();
   if (autoDistro) {
-    const linuxWorkdir = expandWslPath(autoDistro, `~/dsh-drvport/${sanitizeWorkspaceSlug(resolvedHost)}`);
+    const linuxWorkdir = expandWslPath(
+      autoDistro,
+      rawWorkdirOverride ?? `~/dsh-drvport/${sanitizeWorkspaceSlug(resolvedHost)}`,
+    );
     return {
       mode: 'wsl',
       distro: autoDistro,
       linuxWorkdir,
       uncPath: toWslUncPath(autoDistro, linuxWorkdir),
       hostWorkspaceDir: resolvedHost,
-      source: 'auto-default',
+      source: rawWorkdirOverride ? 'binding' : 'auto-default',
     };
   }
 
