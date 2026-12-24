@@ -103,11 +103,14 @@ echo "CONFIG_NATIVE=$(grep -c 'CONFIG_PRJ_DEFCONFIG_FILENAME=.*native' "$SDK/.co
 echo "DRV_DIR=$(python3 -c "import json;print(json.load(open('.drvport/native-inventory.json')).get('drv_dir',''))" 2>/dev/null)"
 echo "REGISTRATIONS=$([ -s .drvport/native-ab-registrations.json ] && echo present || echo missing)"
 echo "OLD_HEADER=$([ -f "$SDK/bsp/artinchip/include/drv/aic_drv_dsh_ab_native.h" ] && wc -c < "$SDK/bsp/artinchip/include/drv/aic_drv_dsh_ab_native.h" || echo missing)"
+echo "OLD_HEADER_SHA=$([ -f "$SDK/bsp/artinchip/include/drv/aic_drv_dsh_ab_native.h" ] && sha256sum "$SDK/bsp/artinchip/include/drv/aic_drv_dsh_ab_native.h" | awk '{print $1}' || echo missing)"
 echo "AB_PLAN=$(ls logs/ab-plan/*.md 2>/dev/null | wc -l | tr -d ' ')"
 echo "SDK_DIRTY=$(git -C "$SDK" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
 echo "SDK_HEAD=$(git -C "$SDK" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 LATEST=$(cat .hm2b/latest.json 2>/dev/null)
 echo "ACTIVE_RUN=$(python3 -c "import json;d=json.load(open('.hm2b/latest.json'));print(d.get('active_run_id') or '')" 2>/dev/null)"
+echo "ACTIVE_STATUS=$(python3 -c "import json;d=json.load(open('.hm2b/latest.json'));a=d.get('active_run_id');print(json.load(open('.hm2b/runs/%s/state.json'%a)).get('status') if a else '')" 2>/dev/null)"
+echo "ACTIVE_STEP=$(python3 -c "import json;d=json.load(open('.hm2b/latest.json'));a=d.get('active_run_id');print(json.load(open('.hm2b/runs/%s/state.json'%a)).get('current_step_id') if a else '')" 2>/dev/null)"
 echo "LATEST_RUN=$(python3 -c "import json;d=json.load(open('.hm2b/latest.json'));print(d.get('latest_run_id') or '')" 2>/dev/null)"
 echo "OLD_RUN_STATUS=$(python3 -c "import json;d=json.load(open('.hm2b/runs/R20261222T121645Z-4092ef/state.json'));print(d.get('status'))" 2>/dev/null)"
 echo "OLD_RUN_STEPS_DONE=$(python3 -c "import json;d=json.load(open('.hm2b/runs/R20261222T121645Z-4092ef/state.json'));print(sum(1 for s in d['steps'] if s['status']=='completed'), '/', len(d['steps']))" 2>/dev/null)"
@@ -154,13 +157,16 @@ if ((W 'PROJECT') -ne 'present') {
   else { Add-Result 'project' 'blocker draft' 'WARN' '缺少 blocked-drivers.json（docs/real-migration 中可复制）' }
 
   $oldHdr = W 'OLD_HEADER'
+  $assetHdr = Join-Path $Repo 'assets\driver-batch\aic_drv_dsh_ab_native.h'
+  $assetHdrSha = ''
+  if (Test-Path $assetHdr) { $assetHdrSha = (Get-FileHash $assetHdr -Algorithm SHA256).Hash.ToLower() }
   if ($oldHdr -eq 'missing') { Add-Result 'project' 'v2 AB header' 'OK' '尚未生成（新 run driver-port 时安装）' }
-  elseif ($oldHdr -eq '2652') { Add-Result 'project' 'v2 AB header' 'OK' '2652 字节（v2）' }
+  elseif ($assetHdrSha -and (W 'OLD_HEADER_SHA') -eq $assetHdrSha) { Add-Result 'project' 'v2 AB header' 'OK' ("{0} 字节，与本插件资产 sha256 一致（v2）" -f $oldHdr) }
   elseif ($oldHdr -eq '1400') { Add-Result 'project' 'v2 AB header' 'WARN' '1400 字节旧版 v1 头；新执行器会备份并升级' }
   else { Add-Result 'project' 'v2 AB header' 'WARN' ("{0} 字节，与本插件头不同；执行器会保留并提示" -f $oldHdr) }
 
   $active = W 'ACTIVE_RUN'
-  if ($active) { Add-Result 'run' 'active run' 'WARN' ("当前活动 run={0}；若要新建请先完成/取消，或明确 --new" -f $active) }
+  if ($active) { Add-Result 'run' 'active run' 'OK' ("活动 run={0} status={1} step={2}（若为新 run 正在跑属正常；结束前勿再新建）" -f $active, (W 'ACTIVE_STATUS'), (W 'ACTIVE_STEP')) }
   else { Add-Result 'run' 'active run' 'OK' '无活动 run（可新建）' }
   $latest = W 'LATEST_RUN'
   $oldStatus = W 'OLD_RUN_STATUS'
@@ -168,9 +174,9 @@ if ((W 'PROJECT') -ne 'present') {
     $pm = W 'PLATFORM_MATCH'
     $arch = W 'OLD_ARCHIVE'
     if ($pm -eq 'true' -and $arch -eq 'present') {
-      Add-Result 'run' 'reuse baseline' 'OK' ("最新 run={0} completed；platform 哈希一致；archive 存在，可 --reuse-baseline" -f $latest)
+      Add-Result 'run' 'reuse baseline' 'OK' ("旧基线 run={0} completed；platform 哈希一致；archive 存在（可 --reuse-baseline；新 run 已启动则无需再建）" -f $OldRun)
     } else {
-      Add-Result 'run' 'reuse baseline' 'WARN' ("最新 run={0} completed 但 platformMatch={1} archive={2}；请检查后再复用" -f $latest, $pm, $arch)
+      Add-Result 'run' 'reuse baseline' 'WARN' ("旧基线 run={0} completed 但 platformMatch={1} archive={2}；请检查后再复用" -f $OldRun, $pm, $arch)
     }
   } elseif ($oldStatus) {
     Add-Result 'run' 'reuse baseline' 'WARN' ("旧 run {0} 状态={1}；--reuse-baseline 需 completed 前 12 步" -f $OldRun, $oldStatus)
