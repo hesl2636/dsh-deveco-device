@@ -174,6 +174,7 @@ export type DriverLifecycleStage =
   | 'built'
   | 'verified'
   | 'terminal_pass'
+  | 'incomplete'
   | 'skipped'
   | 'blocked';
 
@@ -195,6 +196,8 @@ export interface DriverMatrixItem {
   purityPass?: boolean;
   halSeqPass?: boolean;
   boardPass?: boolean;
+  /** Original explanation retained for auditing a misclassified terminal row. */
+  coverageReason?: string;
   /** Cumulative seconds spent across completed parallel waves (plus active wave). */
   durationSec?: number;
   /** True when duration includes a pro-rated share from a multi-driver shard. */
@@ -211,6 +214,8 @@ export interface DriverMatrixItem {
   activeShardId?: string;
   activeShardStatus?: ParallelWorkerStatus;
   activeShardPhase?: string;
+  /** Optional executor ledger overlay for this driver (in-flight status; never changes `stage`). */
+  batch?: DriverBatchDriverState;
   note?: string;
 }
 
@@ -226,9 +231,75 @@ export interface DriverBatchSummary {
   verified: number;
   /** Terminal PASS without board A/B evidence (T2/C0/no-CLI bases). */
   terminalPass: number;
+  incomplete: number;
   skipped: number;
   blocked: number;
   activeWorkers: number;
+}
+
+/**
+ * Per-driver executor status from the current run's migration ledger
+ * (`logs/hm2b/<run_id>/driver-batch/ledger.json`, schema `dsh.driver-batch-ledger/v1`).
+ * This is an in-flight overlay: it never changes the evidence-based `stage` of a matrix row.
+ */
+export type DriverBatchRunStatus =
+  | 'pending'
+  | 'needs_author'
+  | 'needs_compile'
+  | 'compile_failed'
+  | 'verified'
+  | 'deferred'
+  | 'hardware_blocked';
+
+export interface DriverBatchCounts {
+  total: number;
+  verified: number;
+  needs_author: number;
+  needs_compile: number;
+  compile_failed: number;
+  deferred: number;
+  hardware_blocked: number;
+  pending: number;
+}
+
+/** Next work order printed by the executor (`[DSH_NEXT]`), or `null` when the queue is drained. */
+export interface DriverBatchNextWork {
+  driver: string;
+  action: string;
+  attempt: number;
+  maxAttempts: number;
+  failureClass?: string;
+  issues: string[];
+  files: string[];
+  codes: string[];
+}
+
+export interface DriverBatchDriverState {
+  status: DriverBatchRunStatus;
+  attempts: number;
+  maxAttempts: number;
+  attemptsExhausted: boolean;
+  failureClass?: string;
+  codes?: string[];
+  issues?: string[];
+  wave?: string;
+  layer?: DriverVerifyLayer;
+  lastAttemptAt?: string;
+  lastProgressAt?: string;
+  updatedAt?: string;
+}
+
+/** Sanitized ledger summary bound strictly to the current run. Never counted as board acceptance. */
+export interface DriverBatchOverlay {
+  runId: string;
+  step?: string;
+  updatedAt?: string;
+  maxAttempts?: number;
+  counts: DriverBatchCounts;
+  next: DriverBatchNextWork | null;
+  deferred: string[];
+  hardwareBlocked: string[];
+  ledgerPath: string;
 }
 
 export interface DriverMatrixState {
@@ -240,11 +311,17 @@ export interface DriverMatrixState {
   inProgress: number;
   /** Terminal PASS without board A/B evidence (T2/C0/no-CLI bases). */
   terminalPass: number;
+  incomplete: number;
+  warnings: string[];
+  /** Distinct drivers with a measured result at each layer, independent of acceptance. */
+  levels: { l1: number; l2: number; l3: number };
   skipped: number;
   blocked: number;
   pending: number;
   batches: DriverBatchSummary[];
   drivers: DriverMatrixItem[];
+  /** Optional executor ledger overlay for the current run; absent when no valid ledger exists. */
+  batch?: DriverBatchOverlay;
 }
 
 export interface DashboardSnapshot {

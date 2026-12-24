@@ -1,0 +1,109 @@
+{
+  "schema": "dsh.driver-ab-registrations/v1",
+  "drivers": {
+    "dma": {
+      "probes": [
+        {
+          "name": "dma_memcpy",
+          "scenario": "readback-event",
+          "protocol": "legacy",
+          "a_cmd": "test_dma_memcpy 4096",
+          "b_cmd": "test_dma_native memcpy 4096",
+          "measure": "4096 字节 memcpy：L2 读回实际传输长度 4096；L3 事件计数为真实完成回调打印 `DMA complete, callback` 的出现次数（两侧各 1）；完成另由 L1 的 `DMA test succeed!` 约束。A 侧旧 rt 路径在中断里打印的 rtt2los 噪声由 ignore 声明，不参与判定。",
+          "a_readback": "DMA memcpy test:.*len (\\d+)/\\d+",
+          "b_readback": "DMA memcpy test:.*len (\\d+)/\\d+",
+          "a_event": "^DMA complete, callback",
+          "b_event": "^DMA complete, callback",
+          "ignore_patterns": [
+            "^rtt2los: .*$",
+            "^DMA memcpy 4096 bytes, speed .*$"
+          ],
+          "volatile_patterns": [
+            "^DMA memcpy test:.*$",
+            "^DMA complete, callback.*$"
+          ]
+        }
+      ]
+    },
+    "psadc": {
+      "probes": [
+        {
+          "name": "psadc_samples",
+          "scenario": "readback-event",
+          "protocol": "legacy",
+          "a_cmd": "test_psadc -n 3",
+          "b_cmd": "test_psadc_native -n 3",
+          "measure": "PSADC 3 次 IRQ 采样：L2 读回 eFuse 参考电压 3.0000 V（两侧均打印，实测稳定）；L3 事件计数为采样结果行 `^\\s*\\d+\\s+\\d+\\s+\\d+\\.\\d+ V\\s+\\d+$` 的匹配次数（3 个转换结果行；行内 ADC 值/耗时波动，整行标 volatile）。",
+          "a_readback": "Reference voltage: (\\d+\\.\\d+) V",
+          "b_readback": "Reference voltage: (\\d+\\.\\d+) V",
+          "a_event": "^\\s*\\d+\\s+\\d+\\s+\\d+\\.\\d+ V\\s+\\d+$",
+          "b_event": "^\\s*\\d+\\s+\\d+\\s+\\d+\\.\\d+ V\\s+\\d+$",
+          "ignore_patterns": [
+            "^\\[PSADC\\]\\[I\\] ArtInChip PSADC loaded$"
+          ],
+          "volatile_patterns": [
+            "^\\s*\\d+\\s+\\d+\\s+\\d+\\.\\d+ V\\s+\\d+$"
+          ]
+        }
+      ]
+    },
+    "tsen": {
+      "probes": [
+        {
+          "name": "tsen_single",
+          "scenario": "readback-event",
+          "protocol": "legacy",
+          "a_cmd": "test_tsen -m 0 -s 0",
+          "b_cmd": "test_tsen_native -m 0 -s 0",
+          "measure": "TSEN 单次模式读取 10 个样本：L2 读回真实启动行 `[temp_tsen_cpu] Starting single mode`（稳定字符串）；L3 事件计数为 `[n] temp:` 样本行出现次数（[0]..[9] 共 10 行；温度/时间戳逐行波动，行按归一化后 `^temp:.*$` 标 volatile）。",
+          "a_readback": "^\\[temp_tsen_cpu\\] (Starting single mode)$",
+          "b_readback": "^\\[temp_tsen_cpu\\] (Starting single mode)$",
+          "a_event": "^\\[\\d+\\] temp:",
+          "b_event": "^\\[\\d+\\] temp:",
+          "volatile_patterns": [
+            "^temp:.*$"
+          ]
+        }
+      ]
+    },
+    "i2c": {
+      "probes": [
+        {
+          "name": "i2c_scan",
+          "scenario": "readback-event",
+          "protocol": "legacy",
+          "a_cmd": "i2c scan i2c3",
+          "b_cmd": "test_i2c_native scan i2c3",
+          "measure": "i2c3 只读总线扫描：L2 读回 0x50 行应答地址 5D（GT911）；L3 事件计数为回显中 `5D` 的出现次数（1 个设备应答）。旧侧为 vendor i2c-tools 扫描表，新侧同表，不写设备。",
+          "a_readback": "^50:.* (5D) --",
+          "b_readback": "^50:.* (5D) --",
+          "a_event": "\\b5D\\b",
+          "b_event": "\\b5D\\b"
+        }
+      ]
+    },
+    "rtc": {
+      "probes": [
+        {
+          "name": "rtc_alarm",
+          "scenario": "readback-event",
+          "protocol": "legacy",
+          "a_cmd": "test_alarm 5",
+          "b_cmd": "test_alarm_native 5",
+          "measure": "5 秒一次性闹钟：L2 读回真实回调消息串 `Test alarm callback function.`（两侧相同）；L3 事件计数为该回调消息的出现次数（1 次真实闹钟回调）。回调在首个提示符之后约 5 秒异步打印，post_prompt_ms=6500 保持读取；A/B 回调行号不同（11/132）按 volatile 归一。不修改 RTC 时间。",
+          "a_readback": "test_alarm_callback\\(\\)\\d+ (Test alarm callback function\\.)",
+          "b_readback": "test_alarm_callback\\(\\)\\d+ (Test alarm callback function\\.)",
+          "a_event": "Test alarm callback function",
+          "b_event": "Test alarm callback function",
+          "ignore_patterns": [
+            "^\\[I\\] (?:hal_rtc_init|aic_rtc_native_init).*$"
+          ],
+          "volatile_patterns": [
+            "^aic /> \\[I\\] test_alarm_callback.*$"
+          ],
+          "post_prompt_ms": 6500
+        }
+      ]
+    }
+  }
+}

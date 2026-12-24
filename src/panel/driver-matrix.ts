@@ -9,7 +9,18 @@
  * 4. Current-run workspace artifacts (`logs/scan/<x>.txt`, `logs/map/*`, `logs/halseq/<x>.json`, `drv_<x>_native.*`)
  * 5. Live `ParallelPanelState` scoped strictly to the matching `runId` & `stepId`, matching edited files per driver
  */
+import {
+  HARDWARE_BLOCKER_KINDS, SOFTWARE_INCOMPLETE_RE, boardResults, classifyBlocker, coverageWarnings,
+  driverName, hasBootChainProof, inferDriverNameFromPath, isCoverageGap, isPlannedSkip,
+  looksLikeHardwareReason, mismatchedPairs, missingLevels, missingT2Proof, records,
+} from '../drvport/coverage.js';
+export { inferDriverNameFromPath } from '../drvport/coverage.js';
 import type {
+  DriverBatchCounts,
+  DriverBatchDriverState,
+  DriverBatchNextWork,
+  DriverBatchOverlay,
+  DriverBatchRunStatus,
   DriverBatchSummary,
   DriverClassId,
   DriverLifecycleStage,
@@ -25,8 +36,11 @@ export interface FinalStateRowProbe {
   verdict?: string;
   statusBasis?: string;
   reason?: string;
+  /** Structured blocker kind from the shared §5 classification (`hardware_missing`, `board_variant`, ...). */
+  kind?: string;
   purity?: string;
   equivalence?: string;
+  evidence?: string[];
   layer?: string;
 }
 
@@ -67,6 +81,13 @@ export interface DriverProbePayload {
   finalStates?: FinalStateRowProbe[];
   /** Persisted per-driver duration telemetry from `.hm2b/runs/.hooks/telemetry-<runId>.json`. */
   telemetry?: DriverTelemetryProbe | null;
+  /**
+   * Raw executor ledger read by the snapshot probe from the CURRENT run only
+   * (`logs/hm2b/<runId>/driver-batch[/<step>]/ledger.json`). Untrusted until sanitized here.
+   */
+  ledger?: unknown;
+  /** Workspace-relative path the probe read `ledger` from (for display/tooltip). */
+  ledgerPath?: string;
 }
 
 const STATUS_BASIS_LABELS: Record<string, string> = {
@@ -77,6 +98,220 @@ const STATUS_BASIS_LABELS: Record<string, string> = {
   no_cli_face: '无 CLI 测试面',
 };
 const STATUS_BASES = new Set(Object.keys(STATUS_BASIS_LABELS));
+
+const DRIVER_BATCH_SCHEMA = 'dsh.driver-batch-ledger/v1';
+const DRIVER_BATCH_STATUSES = new Set<DriverBatchRunStatus>([
+  'pending',
+  'needs_author',
+  'needs_compile',
+  'compile_failed',
+  'verified',
+  'deferred',
+  'hardware_blocked',
+]);
+const DRIVER_BATCH_DEFAULT_MAX_ATTEMPTS = 3;
+
+export interface NormalizedDriverBatchLedger {
+  overlay: DriverBatchOverlay;
+  /** Sanitized per-driver executor state keyed by lowercase driver name. */
+  drivers: Record<string, DriverBatchDriverState>;
+}
+
+function batchText(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLength ? `${trimmed.slice(0, maxLength)}…` : trimmed;
+}
+
+function batchInteger(value: unknown, min: number): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= min
+    ? value
+    : undefined;
+}
+
+function batchStringList(value: unknown, maxItems: number, maxLength: number): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    const text = batchText(item, maxLength);
+    if (text && !out.includes(text)) out.push(text);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function batchIso(value: unknown): string | undefined {
+  const text = batchText(value, 64);
+  if (!text || !Number.isFinite(Date.parse(text))) return undefined;
+  return text;
+}
+
+function sanitizeBatchNext(raw: unknown, fallbackMaxAttempts: number): DriverBatchNextWork | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  const driver = batchText(entry.driver, 80)?.toLowerCase();
+  if (!driver) return null;
+  const maxAttempts =
+    batchInteger(entry.max_attempts, 1) ?? batchInteger(entry.maxAttempts, 1) ?? fallbackMaxAttempts;
+  const failureClass = batchText(entry.failure_class, 80) ?? batchText(entry.failureClass, 80);
+  return {
+    driver,
+    action: batchText(entry.action, 40) ?? 'author',
+    attempt: batchInteger(entry.attempt, 0) ?? 1,
+    maxAttempts,
+    ...(failureClass ? { failureClass } : {}),
+    issues: batchStringList(entry.issues, 8, 300),
+    files: batchStringList(entry.files, 12, 240),
+    codes: batchStringList(entry.codes, 12, 80),
+  };
+}
+
+function sanitizeBatchDriver(raw: unknown, fallbackMaxAttempts: number): DriverBatchDriverState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entry = raw as Record<string, unknown>;
+  const status =
+    typeof entry.status === 'string' && DRIVER_BATCH_STATUSES.has(entry.status as DriverBatchRunStatus)
+      ? (entry.status as DriverBatchRunStatus)
+      : undefined;
+  if (!status) return undefined;
+  const attempts = batchInteger(entry.attempts, 0) ?? 0;
+  const maxAttempts =
+    batchInteger(entry.max_attempts, 1) ?? batchInteger(entry.maxAttempts, 1) ?? fallbackMaxAttempts;
+  const failureClass = batchText(entry.failure_class, 80) ?? batchText(entry.failureClass, 80);
+  const codes = batchStringList(entry.codes, 12, 80);
+  const issues = batchStringList(entry.issues, 8, 300);
+  const wave = batchText(entry.wave, 32);
+  const layerRaw = typeof entry.layer === 'string' ? entry.layer.trim().toUpperCase() : '';
+  const layer = layerRaw === 'T1' || layerRaw === 'T2' || layerRaw === 'T3' ? layerRaw : undefined;
+  const attemptsExhausted =
+    typeof entry.attempts_exhausted === 'boolean' ? entry.attempts_exhausted : status === 'deferred';
+  const lastAttemptAt = batchIso(entry.last_attempt_at);
+  const lastProgressAt = batchIso(entry.last_progress_at);
+  const updatedAt = batchIso(entry.updated_at);
+  return {
+    status,
+    attempts,
+    maxAttempts,
+    attemptsExhausted,
+    ...(failureClass ? { failureClass } : {}),
+    ...(codes.length > 0 ? { codes } : {}),
+    ...(issues.length > 0 ? { issues } : {}),
+    ...(wave ? { wave } : {}),
+    ...(layer ? { layer } : {}),
+    ...(lastAttemptAt ? { lastAttemptAt } : {}),
+    ...(lastProgressAt ? { lastProgressAt } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+/**
+ * Validate and normalize the executor ledger for display.
+ *
+ * Strictly run-bound: without a known current `runId`, or when the ledger's `run_id` differs
+ * (stale/historical file), the ledger is ignored. Schema mismatch, corrupt fields and unknown
+ * statuses are dropped rather than surfaced as verified progress. Counts are always re-derived
+ * from the sanitized per-driver rows so a torn/corrupt `counts` block can never inflate them.
+ */
+export function normalizeDriverBatchLedger(
+  raw: unknown,
+  expectedRunId: string | undefined,
+  ledgerPath?: string,
+): NormalizedDriverBatchLedger | undefined {
+  if (!expectedRunId) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  if (source.schema !== DRIVER_BATCH_SCHEMA) return undefined;
+  const runId = batchText(source.run_id, 120);
+  if (!runId || runId !== expectedRunId) return undefined;
+  const rawDrivers = source.drivers;
+  if (!rawDrivers || typeof rawDrivers !== 'object' || Array.isArray(rawDrivers)) return undefined;
+  const maxAttempts =
+    batchInteger(source.max_attempts, 1) ??
+    batchInteger(source.maxAttempts, 1) ??
+    DRIVER_BATCH_DEFAULT_MAX_ATTEMPTS;
+
+  const drivers: Record<string, DriverBatchDriverState> = {};
+  for (const [rawName, rawEntry] of Object.entries(rawDrivers as Record<string, unknown>)) {
+    const name = rawName.trim().toLowerCase();
+    if (!name || !/^[a-z0-9][a-z0-9_.-]*$/.test(name)) continue;
+    const state = sanitizeBatchDriver(rawEntry, maxAttempts);
+    if (state) drivers[name] = state;
+  }
+  const names = Object.keys(drivers);
+  if (names.length === 0) return undefined;
+
+  const counts: DriverBatchCounts = {
+    total: names.length,
+    verified: 0,
+    needs_author: 0,
+    needs_compile: 0,
+    compile_failed: 0,
+    deferred: 0,
+    hardware_blocked: 0,
+    pending: 0,
+  };
+  const deferred: string[] = [];
+  const hardwareBlocked: string[] = [];
+  for (const name of names) {
+    const state = drivers[name];
+    counts[state.status] += 1;
+    if (state.status === 'deferred') deferred.push(name);
+    if (state.status === 'hardware_blocked') hardwareBlocked.push(name);
+  }
+  // The executor writes these lists sorted; keep panel output deterministic regardless of key order.
+  deferred.sort();
+  hardwareBlocked.sort();
+
+  const step = batchText(source.step, 40);
+  const updatedAt = batchIso(source.updated_at);
+  const overlay: DriverBatchOverlay = {
+    runId,
+    ...(step ? { step } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+    maxAttempts,
+    counts,
+    next: sanitizeBatchNext(source.next, maxAttempts),
+    deferred,
+    hardwareBlocked,
+    ledgerPath: ledgerPath || `logs/hm2b/${runId}/driver-batch/ledger.json`,
+  };
+  return { overlay, drivers };
+}
+
+/**
+ * Whether a non-planned closeout SKIP row may be shown as a hardware-limited skip (§5).
+ *
+ * - Explicit `kind` rows use the shared `classifyBlocker` judgment. Hardware kinds stay hardware
+ *   even when the reason does not match the legacy `HARDWARE_REASON_RE` (e.g. new
+ *   `unsupported_in_sdk` / `board_variant` wording), as long as the reason is concrete and
+ *   carries no software/coverage-gap semantics. This also covers pure closeout tables that omit
+ *   evidence paths; when evidence exists the shared helper still applies its syntactic rules.
+ * - Historical rows without `kind` keep the legacy hardware-only reason semantics
+ *   (`looksLikeHardwareReason`), which stays compatible with old evidence tables that had no
+ *   evidence lists. Residual/placeholder/partial/需重写/未完成/coverage-gap wording is software.
+ * - The panel is pure matrix data (no project root), so evidence files cannot be stat-checked.
+ */
+function isHardwareLimitedSkip(
+  row: Pick<FinalStateRowProbe, 'kind' | 'reason' | 'evidence'>,
+  reason: string,
+): boolean {
+  if (!reason) return false;
+  const kind = typeof row.kind === 'string' ? row.kind.trim().toLowerCase().replace(/[-\s]+/g, '_') : '';
+  if (kind) {
+    const verdict = classifyBlocker(
+      { ...row, kind, reason, evidence: row.evidence ?? [] },
+      { checkEvidence: false },
+    );
+    if (verdict.hardware) return true;
+    return (
+      (HARDWARE_BLOCKER_KINDS as readonly string[]).includes(kind) &&
+      !SOFTWARE_INCOMPLETE_RE.test(reason) &&
+      !isCoverageGap(reason)
+    );
+  }
+  return looksLikeHardwareReason(reason);
+}
 
 export interface BuildDriverMatrixContext {
   runId?: string;
@@ -155,6 +390,7 @@ const STAGE_INDEX: Record<DriverLifecycleStage, number> = {
   verified: 6,
   // Non-board terminal PASS: first five stages are satisfied, board segment stays unfilled.
   terminal_pass: 5,
+  incomplete: 0, // resolved from the evidence for this driver
   skipped: 6,
   blocked: 3,
 };
@@ -169,20 +405,6 @@ function normalizeVerifyLayer(raw?: string): DriverVerifyLayer {
   const up = String(raw ?? '').trim().toUpperCase();
   if (up === 'T1' || up === 'T2' || up === 'T3') return up;
   return 'unknown';
-}
-
-export function inferDriverNameFromPath(filePath: string): string | null {
-  const norm = filePath.replace(/\\/g, '/');
-  const base = norm.split('/').pop() ?? '';
-  // Match drv_<name>_native.c, aic_drv_<name>_native.h, test_<name>_native.c, drv_<name>_native.o
-  const m1 = /^(?:aic_)?(?:drv|test)_([a-z0-9]+(?:_[a-z0-9]+)?)_native\.(?:c|h|o)$/i.exec(base);
-  if (m1) return m1[1].toLowerCase();
-  const m2 = /^drv_([a-z0-9]+)\.(?:c|h|o)$/i.exec(base);
-  if (m2) return m2[1].toLowerCase();
-  // Match .../drv/<name>/... or .../drv_native/<name>/...
-  const m3 = /(?:^|\/)drv(?:_native)?\/([a-z0-9_-]+)\//i.exec(norm);
-  if (m3) return m3[1].toLowerCase();
-  return null;
 }
 
 function extractDriversFromFactList(raw: unknown, knownDrivers: Set<string>): Set<string> {
@@ -229,6 +451,8 @@ export function buildDriverMatrix(
   const stepFacts = probe?.stepFacts ?? {};
   const finalStates = Array.isArray(probe?.finalStates) ? probe.finalStates : [];
   const telemetryDrivers = sanitizeTelemetryDrivers(probe?.telemetry, runCtx?.runId);
+  const normalizedBatch = normalizeDriverBatchLedger(probe?.ledger, runCtx?.runId, probe?.ledgerPath);
+  const batchDrivers = normalizedBatch?.drivers;
 
   // Strictly count ONLY genuinely `done` steps — NEVER `skipped`!
   const stepStrictlyDone = new Set(
@@ -258,6 +482,8 @@ export function buildDriverMatrix(
       statusBasis?: string;
       statusBasisLabel?: string;
       skipReason?: string;
+      coverageReason?: string;
+      missingProof?: string;
       note?: string;
     }
   >();
@@ -292,6 +518,13 @@ export function buildDriverMatrix(
     if (typeof row.files === 'number') rec.files = row.files;
     if (typeof row.loc === 'number') rec.loc = row.loc;
     if (typeof row.rtRefs === 'number') rec.rtRefs = row.rtRefs;
+  }
+
+  // Register executor-ledger drivers (current run only) so in-flight rows are not lost
+  // when the inventory/master data does not (yet) list them. Merely registering them
+  // leaves them at the evidence-derived `pending` stage.
+  if (batchDrivers) {
+    for (const name of Object.keys(batchDrivers)) ensureDriver(name);
   }
 
   const knownDrivers = new Set(driverMap.keys());
@@ -397,7 +630,7 @@ export function buildDriverMatrix(
   const builtEvidenceDrivers = new Set<string>();
   if (buildStrictlyDone) {
     if (buildFacts && typeof buildFacts === 'object') {
-      for (const key of ['drivers', 'native_files', 'objects', 'batch', 'built_drivers']) {
+      for (const key of ['drivers', 'native_files', 'objects', 'purity_objects', 'batch', 'built_drivers']) {
         for (const d of extractDriversFromFactList((buildFacts as Record<string, unknown>)[key], knownDrivers)) {
           builtEvidenceDrivers.add(d);
         }
@@ -426,35 +659,34 @@ export function buildDriverMatrix(
 
   // Merge validated archived `green-compare` evidence (ONLY when `green-compare` is strictly `done`)
   const gcFacts = stepStrictlyDone.has('green-compare') ? stepFacts['green-compare'] : undefined;
-  if (gcFacts && typeof gcFacts === 'object') {
-    const eq = (gcFacts as { equivalence?: unknown }).equivalence;
-    if (Array.isArray(eq)) {
-      const byDrv = new Map<string, { anyFail: boolean; anyPass: boolean }>();
-      for (const row of eq) {
-        if (!row || typeof row !== 'object') continue;
-        const r = row as { driver?: unknown; l1?: unknown; l2?: unknown; l3?: unknown };
-        if (typeof r.driver !== 'string') continue;
-        const drv = r.driver.toLowerCase();
-        const cur = byDrv.get(drv) ?? { anyFail: false, anyPass: false };
-        for (const lv of [r.l1, r.l2, r.l3]) {
-          const s =
-            typeof lv === 'string'
-              ? lv.toLowerCase()
-              : typeof (lv as { verdict?: unknown })?.verdict === 'string'
-                ? String((lv as { verdict: string }).verdict).toLowerCase()
-                : '';
-          if (s === 'fail') cur.anyFail = true;
-          else if (s === 'pass') cur.anyPass = true;
-        }
-        byDrv.set(drv, cur);
-      }
-      for (const [drv, st] of byDrv) {
-        if (!driverMap.has(drv)) continue;
-        const rec = driverMap.get(drv)!;
-        if (st.anyFail) rec.boardFail = true;
-        else if (st.anyPass) rec.boardPass = true;
-      }
+  const results = boardResults(gcFacts?.equivalence);
+  const closeoutStrictlyDone = stepStrictlyDone.has('closeout');
+  const bootChain = new Set(closeoutStrictlyDone ? finalStates
+    .filter((row) => row?.verdict?.toUpperCase() === 'PASS' && row.purity?.toUpperCase() === 'PASS' &&
+      STATUS_BASES.has(row.statusBasis ?? '') && hasBootChainProof(row.equivalence, row.evidence))
+    .map((row) => row.driver.trim().toLowerCase()) : []);
+  const levels = { l1: 0, l2: 0, l3: 0 };
+  const cases = stepStrictlyDone.has('cases') ? stepFacts.cases : undefined;
+  const unmatched = cases && gcFacts ? mismatchedPairs(cases.ab_runs, gcFacts.equivalence) : new Set<string>();
+  for (const drv of unmatched) {
+    const rec = driverMap.get(drv);
+    if (rec) rec.missingProof = '需核对 cases 与 green-compare 中的场景、双侧日志和快照';
+  }
+  for (const [drv, result] of results) {
+    const rec = driverMap.get(drv);
+    if (!rec) continue;
+    if (result.failed) {
+      rec.boardFail = true;
+      continue;
     }
+    if (rec.missingProof) continue;
+    for (const key of ['l1', 'l2', 'l3'] as const) {
+      if (result.passed.has(key.toUpperCase())) levels[key]++;
+    }
+    const missing = missingLevels(rec.verifyLayer, result);
+    if (missing.length) rec.missingProof = '需补测 ' + missing.join('、');
+    else if (rec.verifyLayer === 'T3' && !bootChain.has(drv)) rec.missingProof = '需补 mini-native 与启动链验证';
+    else rec.boardPass = true;
   }
 
   // Merge contract-valid final-state rows only after closeout truly passed.
@@ -462,7 +694,7 @@ export function buildDriverMatrix(
   //   they are a planned state, NOT a hardware/source-limited skip.
   // - Only a terminal PASS whose status_basis is `board_ab_pass` (or real green-compare
   //   board evidence) counts as "上板 PASS"; T2/C0/no-CLI PASS go to `terminal_pass`.
-  const closeoutStrictlyDone = stepStrictlyDone.has('closeout');
+  const portBlockers = new Map(records(dpFacts?.blocked_drivers).map((row) => [driverName(row), row.reason]));
   if (closeoutStrictlyDone) {
     for (const row of finalStates) {
       const drv = typeof row?.driver === 'string' ? row.driver.trim().toLowerCase() : '';
@@ -478,21 +710,47 @@ export function buildDriverMatrix(
 
       const rec = driverMap.get(drv)!;
       if (verdict === 'SKIP') {
-        // Only treat "批次未到…" (or a blank-reason pending row) as a planned unreached item;
-        // real hardware/source-limited rows (e.g. dce `no_cli_face` with purity="pending" and a
-        // concrete reason) MUST render as `skipped` (`受限跳过`).
-        const isPlannedUnreached = /^\s*批次未到/.test(reason) || (purity === 'PENDING' && !reason);
+        // Only treat "批次未到…" (or a blank-reason pending row) as a planned unreached item.
+        // Any other SKIP must be a hardware-only limitation to render as `skipped` (`受限跳过`);
+        // residual/placeholder/partial/需重写/未完成/weak/coverage-gap rows are software gaps.
+        const isPlannedUnreached = isPlannedSkip(reason, purity);
         if (isPlannedUnreached) {
           const plannedNote = `终态表：${reason || '批次未到（计划态）'}`;
           rec.note = rec.note ? `${rec.note} · ${plannedNote}` : plannedNote;
           continue;
         }
         if (!reason) continue; // contract: SKIP must carry a reason
+        // Contract §5: only a hardware-only limitation (shared classifier / legacy hardware
+        // wording) may be isolated as a limited skip. Everything else is a software gap that
+        // stays incomplete and goes back to the queue.
+        if (!isHardwareLimitedSkip(row, reason)) {
+          rec.coverageReason = reason;
+          const portBlocker = portBlockers.get(drv);
+          if (typeof portBlocker === 'string' && portBlocker.trim()) rec.note = '移植记录：' + portBlocker.trim();
+          rec.missingProof = rec.verifyLayer === 'T2'
+            ? '需核对构建、启动与 HAL 序列审查记录'
+            : rec.verifyLayer === 'T3' ? '需补 mini-native 与启动链验证' : '需按场景计划补测 A/B 和分层判据';
+          continue;
+        }
         rec.finalVerdict = 'SKIP';
         rec.statusBasis = basis;
         rec.statusBasisLabel = STATUS_BASIS_LABELS[basis];
         rec.skipReason = reason;
       } else {
+        // A closeout label cannot override missing levels or an absent pair in
+        // a run with archived comparison evidence. Older runs may only have a table.
+        if (stepStrictlyDone.has('green-compare') && !results.has(drv) &&
+            (basis === 'board_ab_pass' || rec.verifyLayer === 'T1')) {
+          rec.missingProof = '缺少本轮 green-compare 的 A/B 判定';
+        }
+        if (rec.verifyLayer === 'T2') {
+          const missing = missingT2Proof(rec.name, rec.driverClass, buildFacts, dpFacts,
+            stepStrictlyDone.has('burn') ? stepFacts.burn : undefined);
+          if (missing.length) rec.missingProof = '需补 ' + missing.join('、');
+        }
+        if (rec.verifyLayer === 'T3' && !bootChain.has(drv)) {
+          rec.missingProof ??= '需补 mini-native 与启动链验证';
+        }
         rec.finalVerdict = 'PASS';
         rec.statusBasis = basis;
         rec.statusBasisLabel = STATUS_BASIS_LABELS[basis];
@@ -603,6 +861,8 @@ export function buildDriverMatrix(
       }
     } else if (hasHardFail) {
       stage = 'blocked';
+    } else if (rec.missingProof) {
+      stage = 'incomplete';
     } else if (rec.boardPass || (rec.finalVerdict === 'PASS' && rec.statusBasis === 'board_ab_pass')) {
       stage = 'verified';
     } else if (rec.finalVerdict === 'PASS') {
@@ -643,6 +903,11 @@ export function buildDriverMatrix(
         : undefined);
 
     const noteParts: string[] = [];
+    if (stage === 'incomplete') {
+      const passed = results.get(rec.name)?.passed;
+      if (passed?.size && !unmatched.has(rec.name)) noteParts.push([...passed].join('、') + ' 已通过');
+      if (rec.missingProof) noteParts.push(rec.missingProof);
+    }
     if (rec.note) noteParts.push(rec.note);
     if (rec.halSeqPass && !rec.purityPass && stage !== 'skipped') {
       noteParts.push('HAL 序列✓（待纯度门禁）');
@@ -658,18 +923,21 @@ export function buildDriverMatrix(
       batchOrder: meta.order,
       batchLabel: meta.label,
       stage,
-      stageIndex: STAGE_INDEX[stage],
+      stageIndex: stage === 'incomplete'
+        ? purityVerified ? (rec.builtEvidence ? 5 : 4) : hasNativeFiles ? 3 : 0
+        : STAGE_INDEX[stage],
       ...(rec.files !== undefined ? { files: rec.files } : {}),
       ...(rec.loc !== undefined ? { loc: rec.loc } : {}),
       ...(rec.rtRefs !== undefined ? { rtRefs: rec.rtRefs } : {}),
       ...(rec.nativeFiles.size > 0 ? { nativeFiles: [...rec.nativeFiles].slice(0, 6) } : {}),
       ...(rec.purityPass !== undefined ? { purityPass: rec.purityPass } : {}),
       ...(rec.halSeqPass !== undefined ? { halSeqPass: rec.halSeqPass } : {}),
-      ...(rec.boardPass !== undefined ? { boardPass: rec.boardPass } : {}),
+      ...(rec.boardPass && stage === 'verified' ? { boardPass: true } : {}),
+      ...(rec.coverageReason ? { coverageReason: rec.coverageReason } : {}),
       ...(totalDurationSec > 0 ? { durationSec: totalDurationSec, durationApprox } : {}),
       ...(durationByStep ? { durationByStep } : {}),
-      ...(rec.statusBasis ? { statusBasis: rec.statusBasis } : {}),
-      ...(rec.statusBasisLabel ? { statusBasisLabel: rec.statusBasisLabel } : {}),
+      ...(rec.statusBasis && stage !== 'incomplete' ? { statusBasis: rec.statusBasis } : {}),
+      ...(rec.statusBasisLabel && stage !== 'incomplete' ? { statusBasisLabel: rec.statusBasisLabel } : {}),
       ...(rec.skipReason ? { skipReason: rec.skipReason } : {}),
       ...(blockerSummary ? { blockerSummary } : {}),
       ...(liveWorker
@@ -679,6 +947,7 @@ export function buildDriverMatrix(
             ...(liveWorker.phaseLabel ? { activeShardPhase: liveWorker.phaseLabel } : {}),
           }
         : {}),
+      ...(batchDrivers?.[rec.name] ? { batch: batchDrivers[rec.name] } : {}),
       ...(noteParts.length > 0 ? { note: noteParts.join(' · ') } : {}),
     });
   }
@@ -709,6 +978,7 @@ export function buildDriverMatrix(
         built: list.filter((d) => d.stage === 'built').length,
         verified: list.filter((d) => d.stage === 'verified').length,
         terminalPass: list.filter((d) => d.stage === 'terminal_pass').length,
+        incomplete: list.filter((d) => d.stage === 'incomplete').length,
         skipped: list.filter((d) => d.stage === 'skipped').length,
         blocked: list.filter((d) => d.stage === 'blocked').length,
         activeWorkers: list.filter((d) => d.activeShardStatus === 'running').length,
@@ -726,10 +996,14 @@ export function buildDriverMatrix(
     staticPassed: items.filter((d) => d.stage === 'verify_static').length,
     inProgress: items.filter((d) => d.stage === 'scan' || d.stage === 'map' || d.stage === 'rewrite').length,
     terminalPass: items.filter((d) => d.stage === 'terminal_pass').length,
+    incomplete: items.filter((d) => d.stage === 'incomplete').length,
+    warnings: coverageWarnings(Object.fromEntries(Object.entries(stepFacts).filter(([id]) => stepStrictlyDone.has(id)))),
+    levels,
     skipped: items.filter((d) => d.stage === 'skipped').length,
     blocked: items.filter((d) => d.stage === 'blocked').length,
     pending: items.filter((d) => d.stage === 'pending').length,
     batches,
     drivers: items,
+    ...(normalizedBatch ? { batch: normalizedBatch.overlay } : {}),
   };
 }

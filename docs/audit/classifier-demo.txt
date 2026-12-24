@@ -1,0 +1,34 @@
+# 旧 blocked_drivers 在真实副本上的分类实测（autoloop，2026-12-24）
+
+命令（cwd=/root/work/d21x-autoloop，使用 10:33 执行器快照 common.mjs 的 classifyBlocker / hardwareBlockers）：
+
+    node -e "import('./logs/hm2b/R20261224T023800Z-audit2/driver-batch/common.mjs').then(m=>{ ... 旧 driver-port.facts.blocked_drivers 原样输入 ... })"
+
+实际输出：
+```
+hardwareBlockers => [ [ 'spi', { driver:'spi', reason:'源码 rewrite 与编译/纯度通过；目标板无 QSPI1-4 BUS_SPI 硬件，T3 实板不可测（硬件缺失，供后续 SKIP 判定）', evidence:'logs/purity/spi.json, logs/halseq/spi.json' } ] ]
+dce     => {"hardware":false,"kind":null,"code":"software_gap","reason":"D21x 无 DCE Kconfig/硬件定义；drv_dce.c 仅占位；原生实现不存在","detail":"历史原因含软件未完成/占位/残余语义"}
+spinor  => {"hardware":false,"kind":null,"code":"software_gap","reason":"D21x 目标板无 SPI NOR；原厂仅 spinor_sfud.c/spinor_fal.c 的 RT-SFUD/FAL 注册胶水，无 HAL 序列可 1:1，需重写更大消费面","detail":"历史原因含软件未完成/占位/残余语义"}
+spi     => {"hardware":true,"kind":"hardware_missing","code":"hardware_blocker","reason":"源码 rewrite 与编译/纯度通过；目标板无 QSPI1-4 BUS_SPI 硬件，T3 实板不可测（硬件缺失，供后续 SKIP 判定）"}
+display => {"hardware":false,"kind":null,"code":"software_gap","reason":"已完成 DE core/UI 层 8 次 hal 序列 1:1 的部分 native 实现；FB/panel/DSI/RGB/LVDS/视频层仍 residual，未声称全量 PASS","detail":"历史原因未命中硬件缺失语义"}
+```
+
+插件侧同一规则的实现（供核对）：
+- `src/drvport/coverage.ts:63-64` HARDWARE_BLOCKER_KINDS / SOFTWARE_BLOCKER_KINDS
+- `src/drvport/coverage.ts:67-87` HARDWARE_REASON_RE
+- `src/drvport/coverage.ts:89-91` SOFTWARE_INCOMPLETE_RE（占位|placeholder|stub|residual|残余|部分|未完成|需重写|待实现|待补|incomplete|partial|TODO 等）
+- `src/drvport/coverage.ts:173-...` classifyBlocker
+- 执行器侧 `assets/driver-batch/common.mjs:115-158` classifyBlocker / isHardwareBlocker / hardwareBlockers
+
+解释：旧数据只有 `spi` 能用“硬件缺失”语义通过；`dce`/`spinor`/`display` 因为旧 reason 带“占位/需重写/residual/部分”而被判 software_gap。这是安全默认（不能把可修复项当硬件）。新 run 应按 `docs/audit/blocked-drivers.suggested.json` 用结构化 `kind` 重新声明：dce=unsupported_in_sdk、spinor=board_variant、spi=board_variant，且 reason 去掉软件词、evidence 指向真实文件。
+
+## 建议 JSON 的实测校验（插件 TS 分类器）
+
+用 Node 24 直接导入 `src/drvport/coverage.ts` 的 `classifyBlocker`，对 `docs/audit/blocked-drivers.suggested.json` 的三条（`checkEvidence:false`）实测：
+```
+dce    {"hardware":true,"kind":"unsupported_in_sdk","code":"hardware_blocked"}
+spinor {"hardware":true,"kind":"board_variant","code":"hardware_blocked"}
+spi    {"hardware":true,"kind":"board_variant","code":"hardware_blocked"}
+```
+同时逐条用 `fs` 校验：三条 evidence 候选路径（各 5 个，项目根相对）在 `/root/work/d21x-clean-test` 全部存在（missing=[]）。因此新 run `facts.blocked_drivers` 采用该数组可通过插件分类器并回查证据；执行器 `common.mjs` 的 `hardwareBlockers` 使用相同三 kind 常量与软件词规则（`common.mjs:115-158`）。
+

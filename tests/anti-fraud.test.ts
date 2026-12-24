@@ -214,7 +214,7 @@ describe('anti-fraud & pinmux safety guardrails on hm2b submit', () => {
     }
   });
 
-  it('renders dce (no_cli_face + purity=pending + concrete reason) as skipped while keeping planned 批次未到 rows pending', () => {
+  it('renders dce placeholder SKIP as an incomplete software gap (§5) while keeping planned 批次未到 rows pending', () => {
     const closeoutDone: PipelineStepItem[] = [
       { id: 'closeout', title: 'closeout', stage: 'validation', status: 'done', gateStatus: 'pass' },
     ];
@@ -244,10 +244,16 @@ describe('anti-fraud & pinmux safety guardrails on hm2b submit', () => {
       closeoutDone,
     );
     const byName = Object.fromEntries(dm.drivers.map((d) => [d.name, d]));
-    expect(byName.dce.stage).toBe('skipped');
-    expect(byName.dce.statusBasisLabel).toBe('无 CLI 测试面');
+    // §5: dce's reason carries placeholder semantics ("仅占位"), so it is a software gap that
+    // must go back to the queue, NOT a hardware-limited skip.
+    expect(byName.dce.stage).toBe('incomplete');
+    expect(byName.dce.statusBasisLabel).toBeUndefined();
+    expect(byName.dce.coverageReason).toContain('占位');
+    expect(byName.dce.skipReason).toBeUndefined();
+    expect(byName.dce.note).toContain('需核对构建、启动与 HAL 序列审查记录');
     expect(byName.spi.stage).toBe('pending');
-    expect(dm.skipped).toBe(1);
+    expect(dm.incomplete).toBe(1);
+    expect(dm.skipped).toBe(0);
     expect(dm.pending).toBe(1);
   });
 

@@ -1,0 +1,1444 @@
+{
+  "schema": "dsh.driver-batch-ledger/v1",
+  "run_id": "R20261224T023800Z-audit2",
+  "step": "driver-port",
+  "plan_sha256": "43b734a0318bbf7198a34b325573dd7c0b2d8444867e55833c0eef523f8ff99b",
+  "updated_at": "2026-12-24T02:39:22Z",
+  "max_attempts": 3,
+  "counts": {
+    "total": 38,
+    "verified": 16,
+    "needs_author": 20,
+    "needs_compile": 0,
+    "compile_failed": 0,
+    "deferred": 2,
+    "hardware_blocked": 0
+  },
+  "next": {
+    "driver": "audio",
+    "action": "author",
+    "attempt": 1,
+    "max_attempts": 3,
+    "failure_class": "registration",
+    "issues": [
+      "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/audio.md",
+      "probe_audit: audio 缺回调函数 probe_original",
+      "probe_audit: audio 缺回调函数 probe_native"
+    ],
+    "files": [
+      "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/audio/drv_audio.c",
+      "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/audio/drv_audio_native.c",
+      "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-audio/test_audio_native.c",
+      "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_audio_native.h",
+      "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/audio.md",
+      "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/audio/map.txt"
+    ],
+    "codes": [
+      "missing_callbacks",
+      "registration"
+    ]
+  },
+  "drivers": {
+    "adcim": {
+      "driver": "adcim",
+      "wave": "C0",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:7fd8bf169818d1972297c73bdcbde5e4db37430319b566216d6bb774a9d299af",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/adcim/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/adcim/purity.nm",
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/adcim/drv_adcim.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-adcim/test_adcim_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_adcim_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/adcim.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/adcim/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "dce": {
+      "driver": "dce",
+      "wave": "C0",
+      "layer": "T2",
+      "status": "deferred",
+      "attempts": 3,
+      "max_attempts": 3,
+      "attempts_exhausted": true,
+      "failure_class": "missing_files",
+      "codes": [
+        "compile_missing",
+        "missing_files"
+      ],
+      "issues": [
+        "补编原版对象并扫描",
+        "按计划实现 test_dce_native.c aic_drv_dce_native.h"
+      ],
+      "source_sig": "sha256:825a292da6474f392dd06a3a4b2ff2264e941cb2102c66875cfc36aeb15bacb0",
+      "artifacts": {
+        "compile_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/compile-dce.log",
+        "static": null,
+        "purity_nm": null,
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dce/drv_dce.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-dce/test_dce_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_dce_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/dce.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dce/map.txt"
+      ],
+      "missing": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-dce/test_dce_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_dce_native.h"
+      ],
+      "blocker": null,
+      "next_action": "requeue",
+      "last_attempt_at": "2026-12-24T02:39:04Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "dma": {
+      "driver": "dma",
+      "wave": "C0",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 2,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/dma.md",
+        "probe_audit: dma 缺回调函数 probe_original",
+        "probe_audit: dma 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:0dfc0f777ae0c8d40335e8d972d3813a2bbed209a435b009f069edd78a95b164",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dma/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dma/purity.nm",
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dma/drv_dma.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-dma/test_dma_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_dma_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/dma.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dma/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:40Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "efuse": {
+      "driver": "efuse",
+      "wave": "C0",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:c0fe0ee96ce401dd4a8933d88b89d101db17ac5e8553f3c0c7e93218ac8d9145",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/efuse/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/efuse/purity.nm",
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/efuse/drv_efuse.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-efuse/test_efuse_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_efuse_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/efuse.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/efuse/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "spienc": {
+      "driver": "spienc",
+      "wave": "C0",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:2ca6677dcecc89b2bc90142d59a30570c0c9d90b0fd97686dc0df831c9a6c303",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spienc/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spienc/purity.nm",
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spienc/drv_spienc.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-spienc/test_spienc_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_spienc_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/spienc.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spienc/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "syscfg": {
+      "driver": "syscfg",
+      "wave": "C0",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:92a0ed9d7c68f26e4525174f601fdecc3c11a0f9f751cfbe9826a097b2b57f17",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/syscfg/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/syscfg/purity.nm",
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/syscfg/drv_syscfg.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-syscfg/test_syscfg_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_syscfg_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/syscfg.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/syscfg/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "ve": {
+      "driver": "ve",
+      "wave": "C0",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 2,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/ve.md",
+        "probe_audit: ve 缺回调函数 probe_original",
+        "probe_audit: ve 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:ab42baa112d6325a84f864eb4b1b715f4bb9cc9a392b68d951d1f40fdf3037fd",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ve/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ve/purity.nm",
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ve/aic_drv_ve.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-ve/test_ve_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_ve_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/ve.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ve/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:39:04Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "wri": {
+      "driver": "wri",
+      "wave": "C0",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 2,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/wri.md",
+        "probe_audit: wri 缺回调函数 probe_original",
+        "probe_audit: wri 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:e16796d0a4246a6e2a1fd542b7149af9f1b7a4a24d3863c89958a273904c0395",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/wri/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/wri/purity.nm",
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/wri/drv_wri.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-wri/test_wri_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_wri_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/wri.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/wri/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:39:04Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "cap": {
+      "driver": "cap",
+      "wave": "C1",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 2,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/cap.md",
+        "probe_audit: cap 缺回调函数 probe_original",
+        "probe_audit: cap 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:6614db09acd25d26b37e7e885f391b115e62614862c8090251d118bf025f198c",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cap/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cap/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cap/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/cap/drv_cap.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/cap/drv_cap_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-cap/test_cap_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_cap_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/cap.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cap/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:39:05Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "dvp": {
+      "driver": "dvp",
+      "wave": "C1",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:b1b5da4d27266b9f2131a9cf0dc22aeb247b795a7498b6e0247dbff087d6e43e",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dvp/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dvp/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dvp/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dvp/drv_dvp.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/dvp/drv_dvp_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-dvp/test_dvp_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_dvp_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/dvp.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/dvp/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "gpio": {
+      "driver": "gpio",
+      "wave": "C1",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:8ccb3c97744d12225a08da3118b0abca5f814725f3b841392e1459c3ce0228a0",
+      "artifacts": {
+        "compile_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/compile-gpio.log",
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpio/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpio/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpio/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpio/aic_drv_gpio.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpio/drv_gpio_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-gpio/test_gpio_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_gpio_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/gpio.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpio/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:39:22Z",
+      "last_progress_at": "2026-12-24T02:39:22Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "hrtimer": {
+      "driver": "hrtimer",
+      "wave": "C1",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:89e65d39ffd182f8dfadde33df31fb12467a55f615636831f3b9d5cdd6e964bc",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/hrtimer/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/hrtimer/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/hrtimer/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/hrtimer/drv_hrtimer.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/hrtimer/drv_hrtimer_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-hrtimer/test_hrtimer_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_hrtimer_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/hrtimer.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/hrtimer/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "mac": {
+      "driver": "mac",
+      "wave": "C1",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:2298d42777d84f1c84603bd20ebf7e4246f41b2c03f600f6a70d126c6a475532",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mac/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mac/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mac/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/mac/drv_mac.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/mac/drv_mac_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-mac/test_mac_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_mac_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/mac.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mac/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "psadc": {
+      "driver": "psadc",
+      "wave": "C1",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 2,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/psadc.md",
+        "probe_audit: psadc 缺回调函数 probe_original",
+        "probe_audit: psadc 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:094d01b7ac76b4850b5e5d7d78d86d1e985060f6b39160838c23255a1d8fe834",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/psadc/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/psadc/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/psadc/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/psadc/drv_psadc.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/psadc/drv_psadc_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-psadc/test_psadc_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_psadc_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/psadc.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/psadc/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:39:05Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "qep": {
+      "driver": "qep",
+      "wave": "C1",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:f11a9f7c1bc80be365f76f32b34f45d65b87e0dc3f091cc9bd6ccd89c2969c01",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qep/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qep/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qep/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/qep/drv_qep.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/qep/drv_qep_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-qep/test_qep_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_qep_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/qep.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qep/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "rtc": {
+      "driver": "rtc",
+      "wave": "C1",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 2,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/rtc.md",
+        "probe_audit: rtc 缺回调函数 probe_original",
+        "probe_audit: rtc 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:01ab675d090e4dcad056fec608aa6394be4d80f8ef7b12c4dc7d0a623bc06ad7",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtc/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtc/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtc/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/rtc/drv_rtc.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/rtc/drv_rtc_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-rtc/test_rtc_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_rtc_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/rtc.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtc/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:39:05Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "spinor": {
+      "driver": "spinor",
+      "wave": "C1",
+      "layer": "T3",
+      "status": "deferred",
+      "attempts": 3,
+      "max_attempts": 3,
+      "attempts_exhausted": true,
+      "failure_class": "missing_files",
+      "codes": [
+        "compile_missing",
+        "missing_files"
+      ],
+      "issues": [
+        "补编原版对象并扫描",
+        "按计划实现 drv_spinor_native.c test_spinor_native.c aic_drv_spinor_native.h"
+      ],
+      "source_sig": "sha256:76fc8c59413077f166e186c9f0f5ff8b0735f5516ab6fe440c09eb3470872345",
+      "artifacts": {
+        "compile_log": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/compile-spinor.log",
+        "static": null,
+        "purity_nm": null,
+        "hal": null
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spinor/spinor_sfud.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spinor/drv_spinor_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-spinor/test_spinor_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_spinor_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/spinor.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spinor/map.txt"
+      ],
+      "missing": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spinor/drv_spinor_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-spinor/test_spinor_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_spinor_native.h"
+      ],
+      "blocker": null,
+      "next_action": "requeue",
+      "last_attempt_at": "2026-12-24T02:39:04Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "tsen": {
+      "driver": "tsen",
+      "wave": "C1",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 2,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/tsen.md",
+        "probe_audit: tsen 缺回调函数 probe_original",
+        "probe_audit: tsen 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:f7fea0b736d0b4037a9acad475adfec77c6da7000d99bfe3865cd8d5de90eb45",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/tsen/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/tsen/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/tsen/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/tsen/drv_tsen.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/tsen/drv_tsen_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-tsen/test_tsen_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_tsen_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/tsen.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/tsen/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:39:22Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "audio": {
+      "driver": "audio",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/audio.md",
+        "probe_audit: audio 缺回调函数 probe_original",
+        "probe_audit: audio 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:d84d78b4a704bd3961152af78781d132593539ec632216e64baa02f50b8e9135",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/audio/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/audio/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/audio/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/audio/drv_audio.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/audio/drv_audio_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-audio/test_audio_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_audio_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/audio.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/audio/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "can": {
+      "driver": "can",
+      "wave": "C2",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:004a4bb9d1e95442001ec82d5e3c881b3bcf1d10d8742fd1f2ee5b88e5b87b83",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/can/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/can/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/can/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/can/drv_can.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/can/drv_can_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-can/test_can_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_can_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/can.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/can/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "ce": {
+      "driver": "ce",
+      "wave": "C2",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:d036723d4ebb7b99f32bbf1b3b1beadaff2bb0cfaeed19cd2beddfc442950c9e",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ce/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ce/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ce/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ce/drv_ce.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ce/drv_ce_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-ce/test_ce_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_ce_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/ce.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ce/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "cir": {
+      "driver": "cir",
+      "wave": "C2",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:da623628a17d63cfc780bd0a1e4e806244e520c27b8920de8f6c531b6663c1b1",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cir/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cir/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cir/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/cir/drv_cir.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/cir/drv_cir_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-cir/test_cir_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_cir_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/cir.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/cir/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "epwm": {
+      "driver": "epwm",
+      "wave": "C2",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:c0e71ec30a58ae4d9fb0beaaa0d3fae50691601884f60b6769a42b12fdc74f22",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/epwm/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/epwm/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/epwm/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/epwm/drv_epwm.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/epwm/drv_epwm_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-epwm/test_epwm_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_epwm_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/epwm.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/epwm/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "ge": {
+      "driver": "ge",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/ge.md",
+        "probe_audit: ge 缺回调函数 probe_original",
+        "probe_audit: ge 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:25e7a1a4962900a29d51d889ba55255eba8f3e12d148e21c5c2b4a2d788a92cd",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ge/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ge/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ge/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ge/aic_drv_ge.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ge/drv_ge_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-ge/test_ge_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_ge_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/ge.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/ge/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "gpai": {
+      "driver": "gpai",
+      "wave": "C2",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:288094150fc1c26b0f2511b11b23a6df184b614ff065518a297c6eee84195ba1",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpai/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpai/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpai/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpai/drv_gpai.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/gpai/drv_gpai_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-gpai/test_gpai_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_gpai_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/gpai.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/gpai/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "i2c": {
+      "driver": "i2c",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/i2c.md",
+        "probe_audit: i2c 缺回调函数 probe_original",
+        "probe_audit: i2c 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:deaf25d84fb43b245c4713cda44379c61783fa259d3b4577e0099510614e47ec",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2c/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2c/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2c/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/i2c/drv_i2c.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/i2c/drv_i2c_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-i2c/test_i2c_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_i2c_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/i2c.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2c/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "i2s": {
+      "driver": "i2s",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/i2s.md",
+        "probe_audit: i2s 缺回调函数 probe_original",
+        "probe_audit: i2s 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:9442ce5c1d78cd6efa6c60622330ec087f857daed1ae5af7deae2885f98e91ca",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2s/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2s/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2s/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/i2s/drv_i2s_sound.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/i2s/drv_i2s_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-i2s/test_i2s_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_i2s_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/i2s.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/i2s/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "mtop": {
+      "driver": "mtop",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/mtop.md",
+        "probe_audit: mtop 缺回调函数 probe_original",
+        "probe_audit: mtop 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:73abbd2a5377a8e9b24c916132f50a16c2734a09690107a66ba58feb323ad86f",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mtop/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mtop/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mtop/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/mtop/drv_mtop.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/mtop/drv_mtop_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-mtop/test_mtop_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_mtop_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/mtop.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/mtop/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "pwm": {
+      "driver": "pwm",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/pwm.md",
+        "probe_audit: pwm 缺回调函数 probe_original",
+        "probe_audit: pwm 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:508d897aeb88b2131468cc3c20cbde9bb63d483f4b27cc5ada9ef7792446fd5a",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pwm/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pwm/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pwm/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/pwm/drv_pwm.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/pwm/drv_pwm_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-pwm/test_pwm_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_pwm_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/pwm.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pwm/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "rtp": {
+      "driver": "rtp",
+      "wave": "C2",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:cd38e219fc92d19192a846083936d7d7a08cc4bae1c258132c65805583bfc50d",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtp/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtp/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtp/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/rtp/drv_rtp.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/rtp/drv_rtp_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-rtp/test_rtp_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_rtp_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/rtp.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/rtp/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "sdmc": {
+      "driver": "sdmc",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/sdmc.md",
+        "probe_audit: sdmc 缺回调函数 probe_original",
+        "probe_audit: sdmc 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:ffb2355b4874abf6487ec30765cc3c572a222d024aab7c16ccb89d922b69912f",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/sdmc/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/sdmc/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/sdmc/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/sdmc/drv_sdmc.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/sdmc/drv_sdmc_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-sdmc/test_sdmc_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_sdmc_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/sdmc.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/sdmc/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "wdt": {
+      "driver": "wdt",
+      "wave": "C2",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/wdt.md",
+        "probe_audit: wdt 缺回调函数 probe_original",
+        "probe_audit: wdt 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:9b9262832704ce77b2f585eb1216023e6cf6c56a79fe646432e4fb3863d8f10d",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/wdt/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/wdt/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/wdt/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/wdt/drv_wdt.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/wdt/drv_wdt_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-wdt/test_wdt_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_wdt_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/wdt.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/wdt/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "display": {
+      "driver": "display",
+      "wave": "C3",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/display.md",
+        "probe_audit: display 缺回调函数 probe_original",
+        "probe_audit: display 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:f7553d480a5e0d8f980d0aaa17334ccdfae3faa8b738e1bc64be04685e2e31b2",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/display/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/display/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/display/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/display/drv_de_core.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/display/drv_display_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-display/test_display_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_display_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/display.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/display/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "pm": {
+      "driver": "pm",
+      "wave": "C3",
+      "layer": "T2",
+      "status": "verified",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": null,
+      "codes": [],
+      "issues": [],
+      "source_sig": "sha256:1d0db62ec83df9dfe95277aa8a4ae59cf9aad934b5a314f15c267e4759f04a87",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pm/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pm/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pm/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/pm/drv_pm_v10.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/pm/drv_pm_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-pm/test_pm_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_pm_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/pm.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/pm/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "none",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "qspi": {
+      "driver": "qspi",
+      "wave": "C3",
+      "layer": "T3",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "missing_chain",
+      "codes": [
+        "missing_chain"
+      ],
+      "issues": [
+        "接入 mini-native 启动读回并输出 DSH_CHAIN qspi mini-native"
+      ],
+      "source_sig": "sha256:0ff5a2390d3f3b2da17b363a8fe1331a72d735119e5f91582b619eb710d333c2",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qspi/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qspi/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qspi/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/qspi/drv_qspi.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/qspi/drv_qspi_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-qspi/test_qspi_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_qspi_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/qspi.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/qspi/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "spi": {
+      "driver": "spi",
+      "wave": "C3",
+      "layer": "T3",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "missing_chain",
+      "codes": [
+        "missing_chain"
+      ],
+      "issues": [
+        "接入 mini-native 启动读回并输出 DSH_CHAIN spi mini-native"
+      ],
+      "source_sig": "sha256:0c7ec7ed5fc18694038d33cf41128b78b6f5fdb3bbd36b7dfb992dfa0aed9ca9",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spi/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spi/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spi/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spi/drv_spi.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spi/drv_spi_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-spi/test_spi_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_spi_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/spi.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spi/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "spinand": {
+      "driver": "spinand",
+      "wave": "C3",
+      "layer": "T3",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "missing_chain",
+      "codes": [
+        "missing_chain"
+      ],
+      "issues": [
+        "接入 mini-native 启动读回并输出 DSH_CHAIN spinand mini-native"
+      ],
+      "source_sig": "sha256:295a8aac234b4525bcec4cf0612e4d222060af6536c18b5e5f8d39d4f1a7ed77",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spinand/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spinand/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spinand/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spinand/spinand_port.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/spinand/drv_spinand_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-spinand/test_spinand_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_spinand_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/spinand.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/spinand/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    },
+    "uart": {
+      "driver": "uart",
+      "wave": "C3",
+      "layer": "T1",
+      "status": "needs_author",
+      "attempts": 1,
+      "max_attempts": 3,
+      "attempts_exhausted": false,
+      "failure_class": "registration",
+      "codes": [
+        "missing_callbacks",
+        "registration"
+      ],
+      "issues": [
+        "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/uart.md",
+        "probe_audit: uart 缺回调函数 probe_original",
+        "probe_audit: uart 缺回调函数 probe_native"
+      ],
+      "source_sig": "sha256:70070bf935e82a95649d5b93578cf843273c547d853c14a21b06f8974c3db51b",
+      "artifacts": {
+        "compile_log": null,
+        "static": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/uart/static.json",
+        "purity_nm": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/uart/purity.nm",
+        "hal": "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/uart/hal.json"
+      },
+      "files": [
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/uart/aic_drv_uart.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/uart/drv_uart_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-uart/test_uart_native.c",
+        "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_uart_native.h",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/plans/uart.md",
+        "logs/hm2b/R20261224T023800Z-audit2/driver-batch/static/uart/map.txt"
+      ],
+      "missing": [],
+      "blocker": null,
+      "next_action": "author",
+      "last_attempt_at": "2026-12-24T02:37:30Z",
+      "last_progress_at": "2026-12-24T02:37:30Z",
+      "updated_at": "2026-12-24T02:39:22Z"
+    }
+  },
+  "deferred": [
+    "dce",
+    "spinor"
+  ],
+  "hardware_blocked": []
+}

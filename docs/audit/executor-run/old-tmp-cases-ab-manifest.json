@@ -1,0 +1,12 @@
+[
+ {"driver":"dma","scenario":"memcpy4096","a":"test_dma_memcpy 4096","b":"test_dma_native memcpy 4096","timeout":20,"after":0.5},
+ {"driver":"psadc","scenario":"n3","a":"test_psadc -n 3","b":"test_psadc_native -n 3","timeout":20,"after":1},
+ {"driver":"tsen","scenario":"single","a":"test_tsen -m 0 -s 0","b":"test_tsen_native -m 0 -s 0","timeout":30,"after":0.5},
+ {"driver":"rtc","scenario":"alarm5","a":"test_alarm 5","b":"test_alarm_native 5","timeout":20,"after":7},
+ {"driver":"efuse","scenario":"dump0_16","a":"efuse dump 0 16","b":"test_efuse_native dump 0 16","timeout":15,"after":1},
+ {"driver":"epwm","scenario":"status","a":"epwm_status","b":"test_epwm_native status","timeout":15,"after":1},
+ {"driver":"pwm","scenario":"status","a":"pwm_status","b":"test_pwm_native status","timeout":15,"after":1},
+ {"driver":"spinand","scenario":"nid","a":"nid","b":"test_spinand_native nid","timeout":15,"after":1},
+ {"driver":"i2c","scenario":"scan-i2c3","a":"i2c scan i2c3","b":"test_i2c_native scan i2c3","timeout":20,"after":1},
+ {"driver":"can","scenario":"loopback","a":"test_can can0 1a3#11.22.9a.88.ef.00","b":"test_can_native can0 1a3#11.22.9a.88.ef.00","timeout":20,"after":2}
+]

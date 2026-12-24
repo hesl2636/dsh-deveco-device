@@ -4,9 +4,13 @@
  * - `oh_wsl_fs`:   Read, write, edit, list, glob, and grep files inside WSL
  * - `oh_wsl_env`:  Inspect/switch WSL distro bindings and probe Linux build/hm2b readiness
  */
+import path from 'node:path';
 import { drvportParallelManager, formatParallelTimeout, RECOMMENDED_PARALLEL_STEPS } from '../drvport/parallel.js';
 import { WORKER_PATH_GUARD_SCRIPT } from '../drvport/parallel-policy.js';
 import { parseJsonLine } from '../drvport/status.js';
+import { COVERAGE_HINTS } from '../drvport/coverage.js';
+import { runDriverBatch } from '../drvport/driver-batch.js';
+import { detectDriverBatchCommand, extractCommandCdDir } from '../drvport/anti-fraud.js';
 import { toContent, type V2ToolContext } from '../tools/shared/result.js';
 import {
   execArgvInTarget,
@@ -20,6 +24,7 @@ import {
   listWslDistrosAsync,
   resolveDrvportTarget,
   saveWslBinding,
+  toWslUncPath,
 } from './target.js';
 
 interface WslExecArgs {
@@ -30,7 +35,8 @@ interface WslExecArgs {
 }
 
 function extractNextHm2bStepId(command: string, stdout: string): string | null {
-  if (!/\bhm2b\.js\b/.test(command) || !/\b(run|submit|resume)\b/.test(command)) {
+  const trigger = detectDriverBatchCommand(command);
+  if (!trigger || trigger.kind !== 'hm2b' || !['run', 'submit', 'resume'].includes(trigger.action)) {
     return null;
   }
 
@@ -121,6 +127,10 @@ export function buildInlineParallelTriggerHint(
 export function buildInlineStepContractHint(command: string, stdout: string): string | null {
   const nextStepId = extractNextHm2bStepId(command, stdout);
   if (!nextStepId) return null;
+  return [stepReminder(nextStepId), COVERAGE_HINTS[nextStepId]].filter(Boolean).join('\n') || null;
+}
+
+function stepReminder(nextStepId: string): string | null {
   if (nextStepId === 'driver-port') {
     return '[DSH 步骤契约提示 — `driver-port`] 默认按 `C0 → C1 → C2 → C3` 单代理逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；个别驱动确属硬件/厂商源码缺陷硬阻塞时隔离回滚该款并留痕记后续 `SKIP`，勿调用全局 `hm2b pause`。';
   }
@@ -202,7 +212,34 @@ export function createWslExecTool(location: string) {
           : null;
       const stepContractHint =
         res.exitCode === 0 ? buildInlineStepContractHint(args.command, res.stdout) : null;
-      const body = [res.stdout.trimEnd(), res.stderr.trimEnd(), parallelHint, stepContractHint]
+      // Only a real runner execution may start board work. `echo`/`grep`/heredoc
+      // examples, `cd &&`/env/`bash -lc`/npx wrappers, and quoted or absolute paths
+      // are resolved by the shared trigger parser. An explicit
+      // `driver-batch/main.mjs --compile|--auto` invocation drives the loop itself,
+      // so it must NOT be re-invoked here; its stdout (incl. [DSH_NEXT]) passes through.
+      const trigger = detectDriverBatchCommand(args.command);
+      const transition = trigger?.kind === 'hm2b';
+      let batch: string | null = null;
+      if (res.exitCode === 0 && transition) {
+        // Respect an explicit `cd <project> &&` so the companion is staged in the
+        // project the runner actually advanced, not only the bound workdir.
+        let batchCwd = effectiveCwd;
+        const cdDir = extractCommandCdDir(args.command);
+        if (cdDir) {
+          if (target.mode === 'wsl') {
+            batchCwd = cdDir.startsWith('/')
+              ? cdDir
+              : `${effectiveCwd.replace(/\/+$/, '')}/${cdDir.replace(/^\.?\//, '')}`;
+          } else {
+            batchCwd = path.isAbsolute(cdDir) ? cdDir : path.resolve(effectiveCwd, cdDir);
+          }
+        }
+        const batchTarget = target.mode === 'wsl'
+          ? { ...target, linuxWorkdir: batchCwd, uncPath: toWslUncPath(target.distro, batchCwd) }
+          : { ...target, linuxWorkdir: batchCwd };
+        batch = await runDriverBatch(batchTarget, toolCtx?.sessionID, toolCtx?.signal);
+      }
+      const body = [res.stdout.trimEnd(), res.stderr.trimEnd(), parallelHint, stepContractHint, batch]
         .filter(Boolean)
         .join('\n\n');
 

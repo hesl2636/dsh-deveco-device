@@ -1,0 +1,405 @@
+{
+  "schema": "dsh.real-migration.executor-runs/v1",
+  "project": "/root/work/d21x-real",
+  "copy_of": "/root/work/d21x-clean-test (read-only original)",
+  "note": "两个合成 run 只做 driver-port 只读/自动分析；未烧录、未向串口发送任何命令。run2 的 blocked_drivers 为按 lead 裁决构造的结构化硬件 blocker 草稿，用于验证分类器，不是本轮板上实测。",
+  "run1": {
+    "run_id": "R20261224T060000Z-real01",
+    "description": "完整 manifest（5 款 legacy）+ 当前执行器 --auto；写入 plan/handoff/ledger",
+    "summary": {
+      "counts": {
+        "total": 38,
+        "verified": 24,
+        "needs_author": 14,
+        "needs_compile": 0,
+        "compile_failed": 0,
+        "deferred": 0,
+        "hardware_blocked": 0
+      },
+      "by_status": {
+        "needs_author": [
+          "audio",
+          "cap",
+          "dce",
+          "display",
+          "ge",
+          "i2s",
+          "mtop",
+          "pwm",
+          "sdmc",
+          "spinor",
+          "uart",
+          "ve",
+          "wdt",
+          "wri"
+        ],
+        "verified": [
+          "adcim",
+          "can",
+          "ce",
+          "cir",
+          "dma",
+          "dvp",
+          "efuse",
+          "epwm",
+          "gpai",
+          "gpio",
+          "hrtimer",
+          "i2c",
+          "mac",
+          "pm",
+          "psadc",
+          "qep",
+          "qspi",
+          "rtc",
+          "rtp",
+          "spi",
+          "spienc",
+          "spinand",
+          "syscfg",
+          "tsen"
+        ]
+      },
+      "next": {
+        "driver": "ve",
+        "action": "author",
+        "attempt": 1,
+        "max_attempts": 3,
+        "failure_class": "registration",
+        "issues": [
+          "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T060000Z-real01/driver-batch/plans/ve.md",
+          "probe_audit: ve 缺回调函数 probe_original",
+          "probe_audit: ve 缺回调函数 probe_native"
+        ],
+        "files": [
+          "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ve/aic_drv_ve.c",
+          "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-ve/test_ve_native.c",
+          "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_ve_native.h",
+          "logs/hm2b/R20261224T060000Z-real01/driver-batch/plans/ve.md",
+          "logs/hm2b/R20261224T060000Z-real01/driver-batch/static/ve/map.txt"
+        ],
+        "codes": [
+          "missing_callbacks",
+          "registration"
+        ]
+      },
+      "hardware_blocked": [],
+      "deferred": []
+    },
+    "t1_registration": [
+      {
+        "driver": "dma",
+        "source": ".drvport/native-ab-registrations.json",
+        "requires_export_macro": false,
+        "issues": [],
+        "probe": "dma_memcpy",
+        "protocol": "legacy",
+        "post_prompt_ms": null,
+        "a": "test_dma_memcpy 4096",
+        "b": "test_dma_native memcpy 4096"
+      },
+      {
+        "driver": "ve",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: ve 缺回调函数 probe_original",
+          "probe_audit: ve 缺回调函数 probe_native"
+        ],
+        "probe": "ve",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_ve_a",
+        "b": "ab_ve_b"
+      },
+      {
+        "driver": "wri",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: wri 缺回调函数 probe_original",
+          "probe_audit: wri 缺回调函数 probe_native"
+        ],
+        "probe": "wri",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_wri_a",
+        "b": "ab_wri_b"
+      },
+      {
+        "driver": "cap",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: cap 缺回调函数 probe_original",
+          "probe_audit: cap 缺回调函数 probe_native"
+        ],
+        "probe": "cap",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_cap_a",
+        "b": "ab_cap_b"
+      },
+      {
+        "driver": "psadc",
+        "source": ".drvport/native-ab-registrations.json",
+        "requires_export_macro": false,
+        "issues": [],
+        "probe": "psadc_samples",
+        "protocol": "legacy",
+        "post_prompt_ms": null,
+        "a": "test_psadc -n 3",
+        "b": "test_psadc_native -n 3"
+      },
+      {
+        "driver": "rtc",
+        "source": ".drvport/native-ab-registrations.json",
+        "requires_export_macro": false,
+        "issues": [],
+        "probe": "rtc_alarm",
+        "protocol": "legacy",
+        "post_prompt_ms": 6500,
+        "a": "test_alarm 5",
+        "b": "test_alarm_native 5"
+      },
+      {
+        "driver": "tsen",
+        "source": ".drvport/native-ab-registrations.json",
+        "requires_export_macro": false,
+        "issues": [],
+        "probe": "tsen_single",
+        "protocol": "legacy",
+        "post_prompt_ms": null,
+        "a": "test_tsen -m 0 -s 0",
+        "b": "test_tsen_native -m 0 -s 0"
+      },
+      {
+        "driver": "audio",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: audio 缺回调函数 probe_original",
+          "probe_audit: audio 缺回调函数 probe_native"
+        ],
+        "probe": "audio",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_audio_a",
+        "b": "ab_audio_b"
+      },
+      {
+        "driver": "ge",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: ge 缺回调函数 probe_original",
+          "probe_audit: ge 缺回调函数 probe_native"
+        ],
+        "probe": "ge",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_ge_a",
+        "b": "ab_ge_b"
+      },
+      {
+        "driver": "i2c",
+        "source": ".drvport/native-ab-registrations.json",
+        "requires_export_macro": false,
+        "issues": [],
+        "probe": "i2c_scan",
+        "protocol": "legacy",
+        "post_prompt_ms": null,
+        "a": "i2c scan i2c3",
+        "b": "test_i2c_native scan i2c3"
+      },
+      {
+        "driver": "i2s",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: i2s 缺回调函数 probe_original",
+          "probe_audit: i2s 缺回调函数 probe_native"
+        ],
+        "probe": "i2s",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_i2s_a",
+        "b": "ab_i2s_b"
+      },
+      {
+        "driver": "mtop",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: mtop 缺回调函数 probe_original",
+          "probe_audit: mtop 缺回调函数 probe_native"
+        ],
+        "probe": "mtop",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_mtop_a",
+        "b": "ab_mtop_b"
+      },
+      {
+        "driver": "pwm",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: pwm 缺回调函数 probe_original",
+          "probe_audit: pwm 缺回调函数 probe_native"
+        ],
+        "probe": "pwm",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_pwm_a",
+        "b": "ab_pwm_b"
+      },
+      {
+        "driver": "sdmc",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: sdmc 缺回调函数 probe_original",
+          "probe_audit: sdmc 缺回调函数 probe_native"
+        ],
+        "probe": "sdmc",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_sdmc_a",
+        "b": "ab_sdmc_b"
+      },
+      {
+        "driver": "wdt",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: wdt 缺回调函数 probe_original",
+          "probe_audit: wdt 缺回调函数 probe_native"
+        ],
+        "probe": "wdt",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_wdt_a",
+        "b": "ab_wdt_b"
+      },
+      {
+        "driver": "display",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: display 缺回调函数 probe_original",
+          "probe_audit: display 缺回调函数 probe_native"
+        ],
+        "probe": "display",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_display_a",
+        "b": "ab_display_b"
+      },
+      {
+        "driver": "uart",
+        "source": "default",
+        "requires_export_macro": true,
+        "issues": [
+          "probe_audit: uart 缺回调函数 probe_original",
+          "probe_audit: uart 缺回调函数 probe_native"
+        ],
+        "probe": "uart",
+        "protocol": "dsh",
+        "post_prompt_ms": null,
+        "a": "ab_uart_a",
+        "b": "ab_uart_b"
+      }
+    ]
+  },
+  "run2": {
+    "run_id": "R20261224T070000Z-real02",
+    "description": "同 manifest + 结构化 blocked_drivers 草稿（dce/spinor/spi）--review 只读验证",
+    "summary": {
+      "counts": {
+        "total": 38,
+        "verified": 23,
+        "needs_author": 12,
+        "needs_compile": 0,
+        "compile_failed": 0,
+        "deferred": 0,
+        "hardware_blocked": 3
+      },
+      "by_status": {
+        "hardware_blocked": [
+          "dce",
+          "spi",
+          "spinor"
+        ],
+        "needs_author": [
+          "audio",
+          "cap",
+          "display",
+          "ge",
+          "i2s",
+          "mtop",
+          "pwm",
+          "sdmc",
+          "uart",
+          "ve",
+          "wdt",
+          "wri"
+        ],
+        "verified": [
+          "adcim",
+          "can",
+          "ce",
+          "cir",
+          "dma",
+          "dvp",
+          "efuse",
+          "epwm",
+          "gpai",
+          "gpio",
+          "hrtimer",
+          "i2c",
+          "mac",
+          "pm",
+          "psadc",
+          "qep",
+          "qspi",
+          "rtc",
+          "rtp",
+          "spienc",
+          "spinand",
+          "syscfg",
+          "tsen"
+        ]
+      },
+      "next": {
+        "driver": "ve",
+        "action": "author",
+        "attempt": 1,
+        "max_attempts": 3,
+        "failure_class": "registration",
+        "issues": [
+          "补两个实际测量回调和 DSH_AB_EXPORT，见 logs/hm2b/R20261224T070000Z-real02/driver-batch/plans/ve.md",
+          "probe_audit: ve 缺回调函数 probe_original",
+          "probe_audit: ve 缺回调函数 probe_native"
+        ],
+        "files": [
+          "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/drv/ve/aic_drv_ve.c",
+          "code/luban-lite-d21x/luban/luban-lite/bsp/examples/test-ve/test_ve_native.c",
+          "code/luban-lite-d21x/luban/luban-lite/bsp/artinchip/include/drv/aic_drv_ve_native.h",
+          "logs/hm2b/R20261224T070000Z-real02/driver-batch/plans/ve.md",
+          "logs/hm2b/R20261224T070000Z-real02/driver-batch/static/ve/map.txt"
+        ],
+        "codes": [
+          "missing_callbacks",
+          "registration"
+        ]
+      },
+      "hardware_blocked": [
+        "dce",
+        "spi",
+        "spinor"
+      ],
+      "deferred": []
+    }
+  }
+}
