@@ -1463,7 +1463,7 @@ const current = parse(out.evidenceText);
 out.facts[step] = current.facts || {};
 function previous(id) {
   const paths = ['.drvport/evidence/' + id + '.json'];
-  if (out.runId) paths.push('.hm2b/runs/' + out.runId + '/evidence/' + id + '.json');
+  if (out.runId) paths.unshift('.hm2b/runs/' + out.runId + '/evidence/' + id + '.json');
   for (const file of paths) {
     const ev = parse(artifact(file, 2 * 1024 * 1024));
     if (!ev.facts || (ev.step && ev.step !== id)) continue;

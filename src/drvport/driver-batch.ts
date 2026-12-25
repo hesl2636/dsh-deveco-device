@@ -7,7 +7,7 @@ import type { DrvportExecutionTarget } from '../wsl/target.js';
 // Keep the verbatim hm2b pack intact. Stage the companion in the active run's
 // log directory so the same command works inside WSL, locally and after resume.
 const MINIMUM_BATCH_ASSETS = [
-  'probe-recipes.mjs', 'probe-i2s-driver.h', 'port-i2s.c', 'port-sdmc.c',
+  'rebuild.mjs', 'run-proof.mjs', 'repair.mjs', 'probe-recipes.mjs', 'probe-i2s-driver.h', 'port-i2s.c', 'port-sdmc.c',
   ...['ve', 'wri', 'sdmc', 'i2s'].flatMap(n => ['port-' + n + '.h', 'probe-' + n + '.h']),
   'common.mjs', 'ledger.mjs', 'migration-policy.mjs', 'probes.mjs', 't3.mjs', 'plan.mjs', 'migrate.mjs', 'serial.mjs', 'verify.mjs', 'main.mjs', 'aic_drv_dsh_ab_native.h',
 ];
@@ -21,11 +21,14 @@ if (!fs.existsSync('.hm2b/latest.json')) process.exit(0);
 const latest = read('.hm2b/latest.json');
 const id = (latest.runs?.[sid] ?? latest).active_run_id;
 if (!id || !/^[a-zA-Z0-9_-][\w.-]+$/.test(id)) process.exit(0);
-const state = read('.hm2b/runs/' + id + '/state.json');
+const stateFile = '.hm2b/runs/' + id + '/state.json';
+if (!fs.existsSync(stateFile)) process.exit(0); // No active executor. Static submission guards still run.
+const state = read(stateFile);
 const step = state.current_step_id;
-if (mode === '--prepare' && !['driver-port','build'].includes(step)) process.exit(0);
+const prepareOnly = ['integrate','consume','serial','burn','diagnose','handoff'];
+if (mode !== '--prepare' && prepareOnly.includes(step)) process.exit(0);
 if (state.run_id !== id || state.session_id !== sid || state.platform !== 'd21x' || state.status !== 'running' ||
-    !['driver-port','build','cases','green-compare','closeout'].includes(step) || (expected && expected !== '__unknown__' && step !== expected)) process.exit(0);
+    !['driver-port','build','cases','green-compare','closeout', ...prepareOnly].includes(step) || (expected && expected !== '__unknown__' && step !== expected)) process.exit(0);
 const dir = 'logs/hm2b/' + id + '/driver-batch';
 // Re-install/refresh the companion on every entry, including resume and --review.
 fs.mkdirSync(dir, { recursive:true });
@@ -208,7 +211,7 @@ export function appendLedgerContinuation(text: string, ledger: DriverBatchLedger
 
 export async function runDriverBatch(
   target: DrvportExecutionTarget, sessionId?: string, signal?: AbortSignal,
-  options: { reviewStep?: string; prepareStep?: 'driver-port' | 'build' | '__unknown__' } = {},
+  options: { reviewStep?: string; prepareStep?: string } = {},
 ): Promise<string | null> {
   if (!sessionId || signal?.aborted) return null;
   try {

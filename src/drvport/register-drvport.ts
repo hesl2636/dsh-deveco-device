@@ -183,6 +183,8 @@ export function registerDrvportCommands(
           '执行要求（严格遵守原工作流契约，不得跳过或改写步骤）：',
           '1. 将三个源码参数原样作为 `node .hm2b/bin/hm2b.js run --input` 的一个实参。把 `--reuse-baseline`、`--drivers`、`--new`、`--allow-local-gates` 及其值作为独立的 runner 实参，禁止将用户参数当作 shell 源码解释。',
           agent?.id ? `创建 run 时须把当前主控会话 ID 作为独立实参传入 \`--session-id ${JSON.stringify(String(agent.id))}\`，后续 status、submit 也使用同一会话。` : '',
+          '独立迁移策略：未明确指定 --reuse-baseline 时，只从指定来源取码，禁止搜索兄弟工作区、复制旧 SDK、缓存输出、日志、驱动或判定。所有轮次只允许使用本轮的最终镜像及实测证据。已提交的步骤以本轮归档为准，禁止覆盖 blocked_drivers、清空 scenario_gaps 或改写历史运行号。',
+          'D21x 全量迁移由执行器在 build 自动重建整个 native 固件。用 $Q/build/relink.json 和其中的 compile_log 填写本轮构建证据，对该镜像重跑预检和冻结验证计划。cases 必须使用 $Q/main.mjs --auto 的实际采集结果，失败按工作单回退、修复、重建、烧录、复测。T3 单独构建和实测，记录 --mini-native 后恢复主配置。',
           '2. 只传 `--reuse-baseline` 时省略 `--input`，从基线继承输入；显式传入三项时，平台、厂商源码和目标源码须与基线一致。基线必须已完成前 12 步，新批从 `driver-port` 开始。',
           '3. `--allow-local-gates` 启用本地平台门禁信任链，依赖 `.drvport/platforms/<平台>/checks/*.mjs` 同名 `.mjs.sha256` 边车；边车缺失或不一致时 runner 拒跑本地门禁，不得绕过校验直跑脚本。',
           '4. 若目标目录不存在 `.hm2b/bin/hm2b.js`，先调用工具 `oh_drvport_install` 安装能力包再执行；安装失败则如实报告，不模拟运行。',

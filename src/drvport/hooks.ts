@@ -404,7 +404,7 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
   }
   if (stepId === 'build') {
     hints.push(
-      '[DSH 构建前提示：编译前核查最新 `$SDK/.config` 对照板级 `pinmux.c` 无引脚冲突，且未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。]',
+      '[DSH 构建前提示：全量运行先用 node "$Q/main.mjs" --auto 执行本轮整机编译，读取 $Q/build/relink.json 的路径、摘要及 compile_log，以新镜像做 upgcmd 预检并冻结本轮计划。任何源码修改后必须重新执行。编译前核查最新 `$SDK/.config` 对照板级 `pinmux.c` 无引脚冲突，且未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。]',
     );
   } else if (stepId === 'integrate') {
     hints.push(
@@ -1622,7 +1622,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
           ...(argDistro ? { distroOverride: argDistro } : {}),
           ...(effectiveDir ? { linuxWorkdirOverride: effectiveDir } : {}),
         });
-        if (workerAgentId && (submitStep === 'driver-port' || submitStep === 'build' || submitStep === '__unknown__')) {
+        if (workerAgentId && ['driver-port','build','integrate','consume','serial','burn','cases','green-compare','diagnose','handoff','closeout','__unknown__'].includes(submitStep)) {
           const error = await runDriverBatch(submitTarget, workerAgentId, exec.signal, { prepareStep: submitStep });
           if (error) return { kind: 'deny', reason: error,
             info: { name: 'DrvportBatchError', code: 'DRVPORT_BATCH_PREPARATION', reason: error } };

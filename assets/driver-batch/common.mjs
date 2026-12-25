@@ -47,7 +47,8 @@ export function active(sid, id, step) {
 }
 
 export function facts(step, id, optional = false) {
-  const record = json('.drvport/evidence/' + step + '.json', null);
+  const archived = '.hm2b/runs/' + id + '/evidence/' + step + '.json';
+  const record = json(exists(archived) ? archived : '.drvport/evidence/' + step + '.json', null);
   if (optional && record?.run_id !== id) return {};
   check(record?.run_id === id && record.step === step && record.platform === 'd21x', step + ' 证据与本轮不符');
   return record.facts;

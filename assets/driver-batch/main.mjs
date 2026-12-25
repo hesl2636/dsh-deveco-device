@@ -5,7 +5,10 @@ import {
 import { migrationPolicy, migrationProof, fullMigration, repairGeneratedInit } from './migration-policy.mjs';
 import { installMeasuredProbes } from './probe-recipes.mjs';
 import { makePlan, handoff } from './plan.mjs';
-import { inspect, linkReport } from './migrate.mjs';
+import { inspect, linkReport, outputDir } from './migrate.mjs';
+import { ensureLinked, verifyLinked, verifyBurn } from './rebuild.mjs';
+import { restartMigration } from './repair.mjs';
+import { checkDraft, restoreSubmitted, verifyCases, verifyComparison, verifyTable } from './run-proof.mjs';
 import { collect, compare, closeout } from './verify.mjs';
 import {
   LEDGER_SCHEMA, acquireLock, failureClass, inspectLock, makeLedger, readLedger, requeueDriver,
@@ -229,6 +232,20 @@ async function buildStep(ctx, plan, { mode, maxAttempts }) {
   const review = mode === 'review';
   const prepare = mode === 'prepare';
   const build = facts('build', ctx.id, true);
+  if (fullMigration(plan) && !review) {
+    const unlock = acquireLock(ctx, { waitMs: 20000 });
+    try {
+      const linked = ensureLinked(ctx, plan);
+      console.log('统一镜像证据 ' + ctx.dir + '/build/relink.json。compile_log=' + linked.compile_log);
+      if (!prepare && build.sha256 !== linked.sha256) {
+        linkReport(ctx, plan, linked.elf);
+        console.log('请使用上述新镜像完成预检、专项计划与 build.json，勿重新使用旧 build 草稿。');
+        return;
+      }
+      if (prepare) checkDraft(ctx);
+      verifyLinked(ctx, plan, build);
+    } finally { unlock(); }
+  }
   const file = valueOf('--elf') ?? build.elf;
   if (!file || !exists(file)) {
     const message = '尚无本轮构建 ELF；完成镜像构建后执行 node ' + ctx.dir + '/main.mjs --elf <本次ELF路径>，用 ab-coexist.json 填构建证据。';
@@ -255,6 +272,7 @@ async function buildStep(ctx, plan, { mode, maxAttempts }) {
     }
   }
   try {
+    if (prepare && fullMigration(plan)) verifyLinked(ctx, plan, build);
     const report = review ? null : linkReport(ctx, plan, file);
     const inspectCtx = { ...ctx, dir: ctx.dir + '/build' };
     const { rows, ledger } = await drive(ctx, plan, {
@@ -296,8 +314,10 @@ async function buildStep(ctx, plan, { mode, maxAttempts }) {
       const coverage = migrationProof(plan, rows);
       if (fullMigration(plan)) {
         check(draft.facts.map_sha256 === build.map_sha256 && draft.facts.sha256 === build.sha256, '构建记录已改变');
-        draft.facts.purity_objects = [...(draft.facts.purity_objects ?? []),
-          ...rows.filter(r => r.add_build_purity && !r.hardware_blocked).map(r => r.purity)];
+        const purity = new Map((draft.facts.purity_objects ?? []).map(p => [local(p.obj), p]));
+        for (const row of rows) if (row.purity && !row.hardware_blocked) purity.set(local(row.purity.obj), row.purity);
+        draft.facts.purity_objects = [...purity.values()];
+        draft.facts.relink = ctx.dir + '/build/relink.json';
         draft.facts.migration_coverage = coverage;
       }
       // Preserve any additional commands registered for product and specialist testing.
@@ -410,12 +430,36 @@ async function run() {
     }
     if (JSON.stringify(stored) !== JSON.stringify(plan)) {
       const message = '本轮驱动计划发生变化，请返回 driver-port 重新生成计划。';
+      if (!review && fullMigration(plan) && fullMigration(stored)) restartMigration(ctx, message);
       if (prepare) throw new Error(message);
       console.log(message);
       return;
     }
   }
 
+  const full = fullMigration(plan);
+  if (full && !review) {
+    if (step !== 'driver-port') restoreSubmitted(ctx);
+    if (step !== 'driver-port' && !has('--mini-native')) {
+      const policy = migrationPolicy(plan, facts('driver-port', ctx.id));
+      if (policy.reopened.size) restartMigration(ctx, 'SDK 有可测路径，重核 ' + [...policy.reopened].join('、'));
+      if (step !== 'build') {
+        const build = facts('build', ctx.id);
+        check(!/mini[_-]native/i.test(outputDir(plan.sdk) ?? ''), '当前仍为 mini-native，请先恢复主镜像派生配置');
+        let record;
+        try { record = verifyLinked(ctx, plan, build); }
+        catch (error) {
+          if (step === 'cases') restartMigration(ctx, error.message);
+          throw error;
+        }
+        if (['burn','cases','green-compare','diagnose','handoff','closeout'].includes(step)) {
+          verifyBurn(record, facts('burn', ctx.id));
+        }
+      }
+    }
+    if (prepare && step !== 'build') checkDraft(ctx);
+  }
+  if (prepare && !full && !['driver-port','build'].includes(step)) return;
   if (has('--mini-native')) {
     const at = argv.indexOf('--mini-native');
     const artifactDir = argv[at + 1];
@@ -460,11 +504,29 @@ async function run() {
       ctx.ensureActive();
       write(dir + '/cases/ledger.json', ledger);
     } catch (error) { console.log('写入 cases 台账失败（不影响采集）：' + error.message); }
-    await collect(ctx, plan, migration);
+    // A submit hook must not open the serial port or overwrite a failed attempt.
+    if (prepare) verifyCases(ctx, plan);
+    else {
+      try { await collect(ctx, plan, migration); }
+      catch (error) {
+        if (full && error.repairDrivers?.length) restartMigration(ctx, error.message);
+        throw error;
+      }
+    }
     return;
   }
-  if (step === 'green-compare') { await compare(ctx, plan); return; }
-  if (step === 'closeout') { await closeout(ctx, plan); }
+  if (review) return;
+  if (full && ['green-compare','diagnose','handoff','closeout'].includes(step)) verifyCases(ctx, plan);
+  if (step === 'green-compare') {
+    await compare(ctx, plan);
+    if (prepare) verifyComparison(ctx);
+    return;
+  }
+  if (step === 'closeout') {
+    if (full) verifyComparison(ctx);
+    await closeout(ctx, plan);
+    if (prepare) verifyTable(ctx);
+  }
 }
 
 try {

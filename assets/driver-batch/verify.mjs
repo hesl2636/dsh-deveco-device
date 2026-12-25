@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { captureKey } from './run-proof.mjs';
 import { createHash } from 'node:crypto';
 import * as common from './common.mjs';
 import { withBoard } from './serial.mjs';
@@ -172,7 +173,7 @@ export async function collect(ctx, plan, migration) {
   const args = [runner, '--run-id', ctx.id];
   const frozen = JSON.parse(execute(process.execPath, [...args, '--dry-run']));
   check(frozen.image_sha256 === build.sha256 && frozen.verification_plan_sha256 === build.verification_plan_sha256, '专项计划与构建不符');
-  const key = [ctx.id, build.sha256, burn.boot_version, build.verification_plan_sha256, sha(ctx.dir + '/plan.json')].join('/');
+  const key = captureKey(ctx, build, burn);
   const progress = ctx.dir + '/progress.json';
   const prior = json(progress, {});
   const state = prior.key === key ? prior : { key, rows: {} };
@@ -213,6 +214,7 @@ export async function collect(ctx, plan, migration) {
       const lines = await exchange('version', version_log);
       check(lines.some(line => line.includes(burn.boot_version)) && !lines.some(line => invalid.test(line)), '串口版本与本轮烧录不符');
       state.version_log = version_log;
+      state.version_sha256 = sha(version_log);
       for (const r of plan.rows) {
         const n = r.driver;
         if (blockedBy.has(n)) {
@@ -334,9 +336,15 @@ export async function collect(ctx, plan, migration) {
   const problems = plan.rows.map(r => [r.driver, state.rows[r.driver]])
     .filter(([, item]) => item && (item.status === 'retry' || item.issues?.length));
   console.log('已调度 ' + plan.rows.length + ' 款，A/B 采集 ' + runFacts.ab_runs.length + ' 对。详见 ' + progress);
-  check(!problems.length && runFacts.ab_runs.length,
-    '仍需处理 ' + problems.map(([n, item]) => n + ' ' + (item.reason ?? item.issues.join(' '))).join('，') +
-    '。串口恢复后重跑本步骤。缺实现或入链须按 hm2b 回退修复后重新构建和烧录。');
+  if (problems.length || !runFacts.ab_runs.length) {
+    const failure = new Error('仍需处理 ' + problems.map(([n, item]) => n + ' ' + (item.reason ?? item.issues.join(' '))).join('，') +
+      '。串口恢复后重跑本步骤。缺实现或入链须按 hm2b 回退修复后重新构建和烧录。');
+    // Only a real probe failure can require a new implementation. Transport
+    // timeouts and missing replies stay on the resumable serial queue.
+    failure.repairDrivers = problems.filter(([, item]) => Object.values(item.scenarios ?? {}).some(s =>
+      s.status === 'retry' && s.logs?.some(f => exists(f) && /DSH_FAIL\s+\w+\s+rc=/.test(read(f))))).map(([n]) => n);
+    throw failure;
+  }
   publish(ctx, 'cases', runFacts, [ctx.dir + '/plan.json', progress, version_log,
     ...runFacts.ab_runs.flatMap(p => [p.a_log, p.b_log]), ...new Set(runFacts.judge_logs)]);
 }

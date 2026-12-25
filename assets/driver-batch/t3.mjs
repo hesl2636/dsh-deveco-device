@@ -267,6 +267,16 @@ export function recordVariant(ctx, plan, artifactDir, options = {}) {
   const imageAbs = resolveInput(root, manifestBase, manifest.image, 'manifest.image');
   const elfAbs = resolveInput(root, manifestBase, manifest.elf, 'manifest.elf');
   const mapAbs = resolveInput(root, manifestBase, manifest.map, 'manifest.map');
+  const started = Date.parse(ctx.state?.started_at);
+  const fresh = file => {
+    if (!Number.isFinite(started)) return;
+    const real = fs.realpathSync(file);
+    const rel = path.relative(fs.realpathSync(root), real).replaceAll('\\', '/');
+    const other = /^logs\/hm2b\/([^/]+)\//.exec(rel);
+    if (rel.startsWith('../') || path.isAbsolute(rel) || (other && other[1] !== ctx.id) ||
+        fs.statSync(file).mtimeMs + 1000 < started) throw new Error('mini-native 必须使用本轮实际构建和采集的产物 ' + file);
+  };
+  for (const file of [imageAbs, elfAbs, mapAbs]) fresh(file);
   const imageBuf = fs.readFileSync(imageAbs);
   const imageSha = shaBuffer(imageBuf);
   const elfBuf = fs.readFileSync(elfAbs);
@@ -321,6 +331,7 @@ export function recordVariant(ctx, plan, artifactDir, options = {}) {
 
   // --- boot log owned by this variant: hash + variant/version marker ---
   const bootAbs = resolveInput(root, manifestBase, manifest.boot_log, 'manifest.boot_log');
+  fresh(bootAbs);
   const bootBuf = fs.readFileSync(bootAbs);
   if (!bootBuf.length) throw new Error('变体 boot_log 为空');
   const bootText = bootBuf.toString('utf8');
@@ -348,6 +359,7 @@ export function recordVariant(ctx, plan, artifactDir, options = {}) {
     if (!entry) throw new Error('变体 manifest 缺 ' + driver + ' 的捕获日志');
     const logValue = typeof entry === 'string' ? entry : entry.log;
     const logAbs = resolveInput(root, manifestBase, logValue, driver + ' 捕获日志');
+    fresh(logAbs);
     const buf = fs.readFileSync(logAbs);
     if (!buf.length) throw new Error(driver + ' 捕获日志为空');
     const sha = shaBuffer(buf);
@@ -514,6 +526,9 @@ export function validateMiniNative(ctx, plan, build, options = {}) {
     addGlobal('变体记录标注为 simulated（离线构建验证），不能用于 T3 真板 PASS');
   }
   if (variant.schema !== VARIANT_SCHEMA) addGlobal('变体记录 schema 须为 ' + VARIANT_SCHEMA + '，实际 ' + variant.schema);
+  if (ctx.state?.started_at && ![variant.recorded_at, variant.built_at].every(t => Date.parse(t) >= Date.parse(ctx.state.started_at) - 1000)) {
+    addGlobal('mini-native 记录早于当前运行，请重新构建、烧录并采集');
+  }
   if (variant.run_id !== ctx.id) addGlobal('变体记录 run_id=' + variant.run_id + ' 与本轮 ' + ctx.id + ' 不符');
   if (variant.variant !== 'mini-native') addGlobal('变体记录 variant 须为 mini-native');
   const variantId = typeof variant.variant_id === 'string' ? variant.variant_id : '';
