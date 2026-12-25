@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as common from './common.mjs';
 import {
-  EXTRA_SCENARIOS, auditProbes, extractDshAbBlocks, normalizeProbeEntries,
+  EXTRA_SCENARIOS, PROBE_EVENT_CONTRACT, auditProbes, extractDshAbBlocks, normalizeProbeEntries,
   parseExportMacros, registrationEntriesFor,
 } from './probes.mjs';
 
@@ -11,22 +11,22 @@ const { check, exists, json, local, read, write } = common;
 // All probes are finite, task-context measurements. Volatile values (time,
 // temperature, rates) do not replace the driver's own completion/readback test.
 const measurements = {
-  dma: '4096 字节内存复制并校验目标缓冲区，读回剩余长度，统计完成回调',
-  audio: '静音内存环回，读回实际采样格式，统计一帧完成通知',
-  cap: '内部捕获测试脉冲，读回捕获通道配置，统计捕获中断',
-  display: '读回当前图层尺寸，等待一次帧同步，统计同步事件',
-  ge: '离屏缓冲矩形填充并校验，读回像素，统计作业完成事件',
-  i2c: '沿用基线 i2c3 只读已确认设备 ID，读回 ID，统计应答完成事件',
-  i2s: '片内单帧环回校验，读回字长，统计接收完成事件',
-  mtop: '一个有限采样窗口，读回监控使能位，统计采样结束事件',
-  psadc: '已启用的非冲突通道采样三次，读回通道号，统计转换完成事件',
-  pwm: '已配置通道内部计数，读回周期配置，统计一个周期结束事件，不驱动外部负载',
-  rtc: '临时五秒闹钟并恢复，读回设置的相对间隔，统计闹钟回调',
-  sdmc: '只读卡状态，读回卡类型，统计命令完成事件，禁止写卡',
-  tsen: '单次转换，读回模式位，统计转换完成事件',
-  uart: '非控制台 UART 内部环回一个字节，读回数据，统计 RX 完成事件',
-  ve: '内存样本单帧解码并校验，读回帧宽，统计完成事件',
-  wdt: '只读当前超时配置，观测计数器递减事件，不开狗、不停喂、不复位',
+  dma: '4096 字节内存复制并校验目标缓冲区，读回剩余长度，等待并观测 DMA 完成回调事件（不是调用次数）',
+  audio: '静音内存环回，读回实际采样格式/环回数据，等待并观测一帧 TX/RX 完成中断事件',
+  cap: '内部捕获测试脉冲，读回捕获通道实际配置，等待并观测捕获中断/边沿事件',
+  display: '读回当前图层尺寸，等待并观测一次帧同步（vsync）完成事件',
+  ge: '离屏缓冲矩形填充并校验像素，读回实际像素/校验值，等待并观测 GE 作业完成中断事件',
+  i2c: '沿用基线 i2c3 只读已确认设备 ID，读回 ID，观测一次真实应答完成事件',
+  i2s: '片内单帧环回校验，读回实际字长/环回数据，等待并观测接收完成中断事件',
+  mtop: '一个有限采样窗口，读回真实监控使能/状态位，等待并观测采样结束回调事件',
+  psadc: '已启用的非冲突通道采样三次，读回通道号/转换值，观测三次转换完成事件',
+  pwm: '已配置通道内部计数，读回周期配置，等待并观测一个周期结束事件，不驱动外部负载',
+  rtc: '临时五秒闹钟并恢复，读回设置的相对间隔，等待并观测真实闹钟回调事件',
+  sdmc: '只读卡状态，读回卡类型，观测一次真实命令完成中断/状态事件，禁止写卡',
+  tsen: '单次转换，读回模式位/转换值，观测一次转换完成事件',
+  uart: '非控制台 UART 内部环回一个字节，读回实际接收数据，等待并观测 RX 完成事件',
+  ve: '内存样本单帧解码并校验，读回实际帧宽/校验值，等待并观测帧完成事件',
+  wdt: '只读当前超时配置，观测测量窗口内看门狗计数器的真实递减事件，不开狗、不停喂、不复位',
   wri: '只读锁存复位原因，核对最近一次真实启动事件，不发起重启',
 };
 const sources = { display: 'drv_de_core', i2s: 'drv_i2s_sound', pm: 'drv_pm_v10',
@@ -35,7 +35,13 @@ const MARKER = '<!-- DSH driver-batch generated -->';
 const RUN_REGISTRATIONS = 'registrations.json';
 const PROJECT_REGISTRATIONS = '.drvport/native-ab-registrations.json';
 const REGISTRATION_SCHEMA = 'dsh.driver-ab-registrations/v1';
-const DEFAULT_MEASURE = '只读设备状态，读回稳定字段，统计一次完成事件';
+const DEFAULT_MEASURE = '只读设备状态，读回稳定实测字段，观测一次真实完成事件';
+
+// Every default T1 work order carries the shared event/readback contract and
+// the four validation cases (review P0-3).
+function measureFor(driver) {
+  return (measurements[driver] ?? DEFAULT_MEASURE) + '。' + PROBE_EVENT_CONTRACT;
+}
 
 function dedupe(values) {
   return [...new Set(values.filter(Boolean))];
@@ -139,7 +145,7 @@ function markdownRegistration(file) {
  * probes and reported in registration.issues, which inspect() appends.
  */
 function resolveRegistration(driver, source, explicitDocs) {
-  const defaultMeasure = measurements[driver] ?? DEFAULT_MEASURE;
+  const defaultMeasure = measureFor(driver);
   for (const { doc, label, file } of explicitDocs) {
     if (!doc) continue;
     let found;
@@ -282,7 +288,7 @@ export function handoff(ctx, plan) {
             ? '需要 DSH_AB_EXPORT 宏（A/B 命令由 ab_<name>_a/b 推导）。'
             : '显式登记（不需要 DSH_AB_EXPORT 宏；每个命令首 token 必须在本轮 ELF 的 __fsym_* 符号表中，A/B 不得指向同一入口）。'),
         ...r.registration.probes.map(p => p.scenario + '：A = ' + p.a + '，B = ' + p.b + (p.protocol === 'legacy' ? '（legacy 原始回显解析）' : '（DSH 标记）')),
-        r.probe.measure + '。限时 20 秒，恢复原配置。无硬件时报告具体原因，禁止伪造事件。',
+        r.probe.measure + (/[。.]$/.test(r.probe.measure) ? ' ' : '。') + '限时 20 秒，恢复原配置。无硬件时报告具体原因，禁止伪造事件。',
         ...(r.probe.protocol === 'legacy' ? [
           'legacy 条目须提供 a_readback/b_readback/a_event/b_event 四个正则：从真实回显提取读回值与行为事件计数。' +
             '读回正则各恰好一个捕获组，写入 L2 快照 readback=<值>，缺失、多次匹配或值为空即判定失败。' +
@@ -291,16 +297,22 @@ export function handoff(ctx, plan) {
         ] : []),
         ...(r.registration.requiresExportMacro ? [
           '在 ' + r.test + ' 引用 #include "aic_drv_dsh_ab_native.h"，实现两个独立的 int 函数，参数 struct dsh_sample *out，',
-          '实际操作及校验成功后填 out->readback 和 out->events，返回 0。失败返回非零。任务域调用，禁止在 ISR 打印。',
+          '两侧使用相同输入（同一参数、同一预置模式/通道）与同语义硬件状态；out->readback 填实测值（寄存器读、API 输出参数/快照字段或实测 getter），' +
+            'out->events 填实际观测到的硬件完成/中断/状态事件计数。禁止把 API 调用成功次数、返回值或本地累加器（done++/completed++/固定 2 次读）写入 out->events。',
+          '事件来源只能是：file-scope static volatile/_Atomic 且由 ISR/回调助手递增的计数器；名称含 count/complete/event/irq/status/flag/timeleft 等的 getter；' +
+            'readl/readw/readb/readq 或 hal_* 寄存器读；API 输出参数；或 API 填充快照中表示事件/状态/标志的字段。测得差值（如 timeleft 前后差）须来自上述来源。',
+          '实际操作及校验成功后填 out->readback 和 out->events，返回 0；失败返回非零。任务域调用，禁止在 ISR 打印。' +
+            '必须验证四种情况：无事件（DSH_EVENT 为 0 或缺失）→失败；两侧事件数不同→L3 FAIL；回读错误（DSH_FAIL 或 L2 快照不一致）→L2 FAIL；真实成功且两侧 readback 与 events 均一致→PASS。',
           '使用 DSH_AB_EXPORT(' + name + ', probe_original, probe_native); 注册，保留原版与 test_' + name + '_native。',
           '覆盖已启用选项。按实际接口增加有限、可恢复的边界、超时和重复操作场景。使用同一宏，首参数分别为 ' +
             EXTRA_SCENARIOS.map(s => name + '_' + s).join('、') + '，每对独立实现并检查预期返回值。',
         ] : [
           '探针静态审查：两侧回调必须存在且签名匹配（DSH 协议回调为 int fn(struct dsh_sample *out)），归一化函数体不得相同，' +
-            '不得只调相同 API 或只回填常量。legacy 条目由上面的提取正则约束真实读回/事件。',
+            '不得只调相同 API 或只回填常量；out->events 必须来自真实事件源（volatile/ISR 计数器、事件/count/irq/status getter、readl/hal_* 寄存器读、API 输出参数或事件/状态快照字段），' +
+            '本地累加器与 API 返回值会被拒绝；out->readback 必须是实测值，不得是常量、API 状态码、未初始化本地变量或寄存器基址字段。legacy 条目由上面的提取正则约束真实读回/事件。',
         ]),
         ...r.extra.map(p => p.scenario + ' A = ' + p.a + '，B = ' + p.b),
-        'L1 对照完整输出，略过串口发送标记、命令回显与提示符。L2 比较读回快照。L3 对照正事件计数。',
+        'L1 对照完整输出，略过串口发送标记、命令回显与提示符。L2 比较读回快照（不一致即 FAIL）。L3 要求两侧事件计数相等且 >0（无事件或事件数不同即 FAIL）。',
         '如需覆盖显式登记，可编辑本文件并添加 dsh-ab 围栏代码块（探针数组或 {probes:[...]}）；也可以使用 registrations.json / ' + PROJECT_REGISTRATIONS + '。',
       ].join('\n'),
     ].filter(Boolean).join('\n\n') + '\n';

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as common from './common.mjs';
 import { withBoard } from './serial.mjs';
 import {
@@ -31,29 +32,90 @@ function evidenceList(value) {
 }
 
 /**
+ * Deterministic common echo marker for a legacy pair. Both raw logs echo the
+ * actual full command, but their shared token is not a synthetic `ab_*` name.
+ * Prefer the longest common prefix (test_dma_, test_psadc, test_tsen,
+ * test_alarm); otherwise use the longest common substring after trimming
+ * (i2c -> "scan i2c3"). Return undefined when nothing >= 3 chars is shared.
+ * The full per-side commands still live in a_cmd/b_cmd and are the real
+ * entry-command evidence; cmd is only the backwards-compatible common marker.
+ */
+export function legacyEchoMarker(a, b) {
+  const left = String(a ?? '').trim();
+  const right = String(b ?? '').trim();
+  if (!left || !right) return undefined;
+  let prefix = 0;
+  while (prefix < left.length && prefix < right.length && left[prefix] === right[prefix]) prefix += 1;
+  const shared = left.slice(0, prefix).trim();
+  if (shared.length >= 3) return shared;
+  let best = '';
+  for (let i = 0; i < left.length; i += 1) {
+    for (let j = 0; j < right.length; j += 1) {
+      let length = 0;
+      while (i + length < left.length && j + length < right.length && left[i + length] === right[j + length]) length += 1;
+      if (length > best.length) {
+        const candidate = left.slice(i, i + length).trim();
+        if (candidate.length > best.length) best = candidate;
+      }
+    }
+  }
+  return best.length >= 3 ? best : undefined;
+}
+
+/** L2 readback criterion (`readback=<value>`) that the judged snapshot proves. */
+function readbackCriterion(eq) {
+  let snapshot = eq?.measurements?.[0]?.snapshot;
+  if (typeof snapshot !== 'string') {
+    try { snapshot = json(eq.judge_log)?.measurements?.[0]?.snapshot; } catch { snapshot = undefined; }
+  }
+  if (typeof snapshot !== 'string') return undefined;
+  return snapshot.split(/\r?\n/).map(item => item.trim())
+    .find(item => item.startsWith('readback=') && item.length > 'readback='.length);
+}
+
+/**
  * Judge one collected A/B pair: L1 full echo (ignoring hub marker, command echo
  * and prompt), L2 readback snapshot equality, L3 positive event counts equal.
  * Supports dsh and legacy probe protocols.
+ *
+ * The effective normalization rules are serialized next to the verdict in
+ * BOTH the judge_log and the returned equivalence entry so the platform gate
+ * can replay L1 with exactly the rules that produced it (including
+ * volatile_patterns, which the old evidence silently dropped).
  */
-async function judge(pair, probe) {
+export async function judge(pair, probe) {
   const { judgeL1, judgeL2 } = await tool('ab-judge');
   const name = probe?.name ?? pair.measure_id;
   const effective = { ...(probe ?? {}), name: name ?? pair.measure_id };
+  const protocol = pair.protocol ?? probe?.protocol ?? 'dsh';
   const a_cmd = probe?.a ?? pair.a_cmd;
   const b_cmd = probe?.b ?? pair.b_cmd;
   const ignore_patterns = ['^aic />$', ...[a_cmd, b_cmd].filter(Boolean).flatMap(cmd =>
     ['^(?:aic />\\s*)?' + escapeRegExp(cmd) + '$', '^\\[hub \\d\\d:\\d\\d:\\d\\d\\] >>> ' + escapeRegExp(cmd) + '$']),
   ...(probe?.ignore_patterns ?? [])];
+  const volatile_patterns = [...(probe?.volatile_patterns ?? [])];
+  const l1_rules_sha256 = createHash('sha256')
+    .update(JSON.stringify({ ignore_patterns, volatile_patterns })).digest('hex');
   const a = read(pair.a_log), b = read(pair.b_log);
   const measurements = [sampleProbe(effective, a, 'a'), sampleProbe(effective, b, 'b')];
   check(measurements[0].snapshot === read(pair.snap_a) && measurements[1].snapshot === read(pair.snap_b), '快照不匹配');
-  const l1 = judgeL1(a, b, { ignorePatterns: ignore_patterns, volatilePatterns: probe?.volatile_patterns ?? [] });
+  const l1 = judgeL1(a, b, { ignorePatterns: ignore_patterns, volatilePatterns: volatile_patterns });
   const l2 = judgeL2(read(pair.snap_a), read(pair.snap_b));
   const l3 = measurements[0].events === measurements[1].events ? 'PASS' : 'FAIL';
-  const judge_log = write(pair.a_log.replace(/-a\.log$/, '-judge.json'), { l1, l2, l3, measurements });
+  const judge_log = write(pair.a_log.replace(/-a\.log$/, '-judge.json'), {
+    schema: 'dsh.ab-judge-log/v2',
+    protocol,
+    cmds: { a_cmd: a_cmd ?? null, b_cmd: b_cmd ?? null, cmd: pair.cmd ?? null },
+    normalization: { ignore_patterns, volatile_patterns },
+    l1_rules_sha256,
+    l1, l2, l3,
+    l3_detail: { events_a: measurements[0].events, events_b: measurements[1].events },
+    measurements,
+  });
   check(l1.lines_a && l1.lines_b && l1.verdict === 'PASS' && l2.keys_common && l2.verdict === 'PASS' && l3 === 'PASS',
     '比对失败 ' + judge_log);
-  return { ...pair, judge_log, ignore_patterns, l1: l1.verdict, l2: l2.verdict, l3 };
+  return { ...pair, judge_log, protocol, a_cmd, b_cmd, ignore_patterns, volatile_patterns, l1_rules_sha256,
+    l1: l1.verdict, l2: l2.verdict, l3, measurements };
 }
 
 function intact(entry) {
@@ -63,14 +125,19 @@ function intact(entry) {
 
 let captureSeq = 0;
 
-async function capture(driver, probe, dir, exchange) {
+export async function capture(driver, probe, dir, exchange) {
   // A failed equivalence check is remeasured within the same invocation, so
   // every capture gets its own file base instead of overwriting the previous
   // attempt's evidence (exchange refuses to overwrite an existing log file).
   captureSeq += 1;
   const base = dir + '/' + probe.name + (captureSeq === 1 ? '' : '-' + captureSeq);
-  const pair = { driver, scenario: probe.scenario, measure_id: probe.name, cmd: 'ab_' + probe.name + '_',
-    protocol: probe.protocol ?? 'dsh', a_cmd: probe.a, b_cmd: probe.b, a_log: base + '-a.log', b_log: base + '-b.log',
+  const protocol = probe.protocol ?? 'dsh';
+  // DSH keeps the synthetic common marker; legacy derives the marker the two
+  // raw echoes actually share (or omits cmd when nothing >= 3 chars is shared).
+  const marker = protocol === 'legacy' ? legacyEchoMarker(probe.a, probe.b) : 'ab_' + probe.name + '_';
+  const pair = { driver, scenario: probe.scenario, measure_id: probe.name, protocol,
+    ...(marker ? { cmd: marker } : {}),
+    a_cmd: probe.a, b_cmd: probe.b, a_log: base + '-a.log', b_log: base + '-b.log',
     snap_a: base + '-a.snap', snap_b: base + '-b.snap' };
   // Always restart an interrupted pair at A. A returned prompt permits the next
   // driver to run even if one of the two commands was not available.
@@ -329,27 +396,70 @@ export function closeout(ctx, plan) {
     const baseEvidence = [proof.purity.nm_output, proof.hal_seq?.judge_log, ctx.dir + '/cases/migration.json',
       '.drvport/evidence/build.json', progress.version_log].filter(Boolean);
     if (layer === 'T3' || r.chain) {
+      check(layer === 'T3', driver + ' 非 T3 层不得使用 mini_native_boot_chain 终态口径');
       const verdict = mini?.drivers?.[driver];
       check(verdict?.passed === true, driver + ' ' + (verdict?.issues?.length ? verdict.issues.join('；') : '缺独立 mini-native 变体证据'));
-      const evidence = [...new Set([...baseEvidence, mini.variant_file, ...(verdict.evidence ?? [])].filter(Boolean))];
+      const variant = mini.variant ?? {};
+      const directed = Array.isArray(verdict.evidence) ? verdict.evidence : [];
+      const capture_log = variant.captures?.[driver]?.log
+        ?? directed.find(item => item !== mini.variant_file && item !== variant.boot_log);
+      const chain_marker = 'DSH_CHAIN ' + driver;
+      const readback_line = typeof verdict.readback_line === 'string' ? verdict.readback_line.trim() : '';
+      const positiveReadback = new RegExp('^DSH_CHAIN ' + driver + ' mini-native [1-9]\\d*$');
+      check(positiveReadback.test(readback_line),
+        driver + ' 缺独立 mini-native 正字节读回行（validateMiniNative 未给出 readback_line）');
+      check(typeof capture_log === 'string' && capture_log.trim() !== '', driver + ' 缺独立 mini-native 捕获日志指针');
+      check(typeof variant.variant_id === 'string' && variant.variant_id.trim() !== ''
+        && typeof variant.boot_version === 'string' && variant.boot_version.trim() !== ''
+        && /^[0-9a-f]{64}$/.test(String(variant.image_sha256 ?? '')),
+        driver + ' 的 mini-native 变体记录缺 variant_id/boot_version/image_sha256');
+      // The independent mini-native record stays visible as its own field; the
+      // generic evidence_contains marker is the exact positive DSH_CHAIN line
+      // present in the cited capture log (never the old T2 build-only proof).
+      const evidence = [...new Set([...baseEvidence, mini.variant_file, ...directed, capture_log].filter(Boolean))];
+      const mini_native = {
+        variant_id: variant.variant_id,
+        image_sha256: variant.image_sha256,
+        boot_version: variant.boot_version,
+        variant_file: mini.variant_file,
+        boot_log: variant.boot_log,
+        capture_log,
+        chain_marker,
+        readback_line,
+        ...(verdict.bytes !== undefined ? { bytes: verdict.bytes } : {}),
+        ...(verdict.command ? { command: verdict.command } : {}),
+        ...(variant.elf_sha256 ? { elf_sha256: variant.elf_sha256 } : {}),
+        ...(variant.defconfig_sha256 ? { defconfig_sha256: variant.defconfig_sha256 } : {}),
+      };
       return { driver, layer, purity: 'PASS', verdict: 'PASS', evidence,
-        equivalence: 'N/A (mini-native boot chain)', status_basis: 'mini_native_boot_chain' };
+        equivalence: 'N/A (mini-native boot chain)', status_basis: 'mini_native_boot_chain',
+        evidence_contains: readback_line, mini_native };
     }
     const evidence = [...baseEvidence, item.boot_log].filter(Boolean);
+    let eq;
     for (const probe of r.probe ? [r.probe, ...r.extra] : []) {
-      const eq = equivalence.find(e => e.driver === driver && e.scenario === probe.scenario &&
+      eq = equivalence.find(e => e.driver === driver && e.scenario === probe.scenario &&
         (e.measure_id === undefined || e.measure_id === probe.name));
       check(intact(item.scenarios[probe.name]) && eq?.l1 === 'PASS' && eq.l2 === 'PASS' && eq.l3 === 'PASS', driver + ' 比对未通过');
       evidence.push(eq.a_log, eq.b_log, eq.judge_log);
     }
     const first = r.probe;
-    const evidenceContains = first
-      ? (first.protocol === 'legacy' ? 'legacy ' + first.name + ' readback=' : 'DSH_RESULT ' + first.name + ' ok')
-      : undefined;
+    let evidenceContains;
+    if (first) {
+      if ((first.protocol ?? 'dsh') === 'legacy') {
+        // Legacy has no synthetic DSH_RESULT line. Cite the L2 readback
+        // measurement actually recorded in judge_log (`readback=<value>`), so
+        // the gate can find the marker in a cited evidence file.
+        evidenceContains = readbackCriterion(eq);
+        check(evidenceContains, driver + ' 缺可回查的 L2 读回判据串（judge 测量缺 readback= 快照）');
+      } else {
+        evidenceContains = 'DSH_RESULT ' + first.name + ' ok';
+      }
+    }
     return { driver, layer, purity: 'PASS', verdict: 'PASS', evidence: [...new Set(evidence)],
       equivalence: r.chain ? 'N/A (mini-native boot chain)' : 'PASS',
       status_basis: r.probe ? 'board_ab_pass' : r.chain ? 'no_cli_face' : 't2_build_only',
-      ...(r.probe && { evidence_contains: evidenceContains }) };
+      ...(evidenceContains && { evidence_contains: evidenceContains }) };
   });
   check(!mini || mini.ok === true || excluded.length === plan.rows.filter(r => r.layer === 'T3').length,
     '独立 mini-native 变体校验未通过：' + (mini?.issues ?? []).join('；'));

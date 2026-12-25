@@ -1,0 +1,26 @@
+T3 hardware-blocker evidence: spinor not present on this d21x NAND board
+generated_at_utc: 2026-12-24T07:00:11Z
+source_tree: /root/work/d21x-clean-test/code/luban-lite-d21x/luban/luban-lite (read-only inspection; also applies to variant copy /root/work/d21x-t3-r2)
+
+1) Board defconfig: the only QSPI0 device is SPI NAND (GD5F1GM7UE); no SPI NOR device is configured:
+$ grep -nE 'QSPI|BUS_SPI|SPINOR|SPI_NAND' target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig
+24:CONFIG_AIC_USING_QSPI0=y
+25:CONFIG_AIC_QSPI0_DEVICE_SPINAND=y
+143:CONFIG_SPI_NAND_XTX=y
+144:CONFIG_SPI_NAND_ZBIT=y
+145:CONFIG_SPI_NAND_GIGADEVICE=y
+194:# CONFIG_AIC_SPIENC_QSPI0 is not set
+
+2) aic_spinor_native.c exists but has no chip-select/board-presence probe: aic_spinor_native_init() only
+   attaches device spinor0 to qspi0 and configures it. On this board qspi0 is the SPI NAND boot flash,
+   so a 0x9F read would answer from the NAND, not a NOR part; there is no SPI NOR hardware:
+14:#define AIC_SPINOR_NATIVE_BUS              "qspi0"
+15:#define AIC_SPINOR_NATIVE_NAME             "spinor0"
+26:int aic_spinor_native_init(void)
+37:        AIC_SPINOR_NATIVE_BUS, AIC_SPINOR_NATIVE_NAME, 0,
+
+3) Generated current-run plan Q/plans/spinor.md says this board is NAND-only and not actually testable:
+7:spinor/class/rule_class C3/master C1/采信 C1；rt_n=11/loc=183/files=2 一致；板 NAND-only，AIC_QSPI0_DEVICE_SPINOR 未设，master T3 不实际可测（advisory T2，verify 仍按 master T3）；RT_USING_SFUD/RT_USING_FAL 未开。
+
+Conclusion: spinor is board/hardware-blocked on this NAND-only board (no SPI NOR part; QSPI0 is spinand);
+the variant mini-native image contains no dsh_t3_chain_spinor command. It must be classified PENDING-HW/blocked (SKIP), never PASS.

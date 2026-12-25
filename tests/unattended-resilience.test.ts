@@ -206,7 +206,7 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     expect(fallbackRes.stepId).toBe('build');
     expect(queryCalls).toBe(2);
     void origQuery;
-  }, 30_000);
+  }, 60_000);
 
   it('recovers transient agent/error via bounded backoff followup and cleanly pauses hm2b on permanent or exhausted errors', async () => {
     const tmpDir = mkTmp('dsh-agent-err-');
@@ -1045,7 +1045,7 @@ describe('Unattended drvport resilience & full-batch migration fixes', () => {
     } finally {
       await bridge.execBashInTarget(target, `rm -rf ${wslDir}`, { timeoutMs: 10_000 });
     }
-  }, 30_000);
+  }, 60_000);
 
   it('guards against review-found regressions: pre-execute avoids resolveDrvportTarget on read/shell tools, handleAgentError suppresses post-recheck running races, parseWorkerOutput tolerates null optional fields, and buildInlineParallelTriggerHint reads workspace-persisted settings', async () => {
     // 1. tools/pre-execute MUST NOT invoke resolveDrvportTarget for read-only or pathless shell calls

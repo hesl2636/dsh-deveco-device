@@ -58,7 +58,10 @@ if ($Action -eq "reload" -and $Name -eq "") {
     exit 4
 }
 
-$p = Get-Process AiBurn -ErrorAction Stop
+# Duplicate/hidden AiBurn instances (e.g. a headless WMI launch) make $p an array;
+# pick the newest instance that actually owns a window.
+$p = Get-Process AiBurn -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Sort-Object StartTime -Descending | Select-Object -First 1
+if (-not $p) { Write-Output "NO WINDOW"; exit 5 }
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
 
 if ($Action -eq "start") {

@@ -96,6 +96,7 @@ const STATUS_BASIS_LABELS: Record<string, string> = {
   t2_build_only: 'T2 仅构建与 HAL 审查',
   c0_absorb_no_axis: 'C0 收编零改写',
   no_cli_face: '无 CLI 测试面',
+  mini_native_boot_chain: 'mini-native 独立变体启动链',
 };
 const STATUS_BASES = new Set(Object.keys(STATUS_BASIS_LABELS));
 

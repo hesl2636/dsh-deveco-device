@@ -1,0 +1,17 @@
+
+[hub 21:21:02] >>> test_dma_memcpy 4096
+test_dma_memcpy 4096
+DMA memcpy test: from 0x41f2b180 to 0x41f2c200, len 4096/4096
+rtt2los: mutex take in interrupt (fslock, caller 000000004018cb00)
+rtt2los: mutex release in interrupt (fslock, caller 000000004018cb2e)
+DMA complete, callback....rtt2los: mutex take in interrupt (fslock, caller 000000004018cba0)
+rtt2los: mutex release in interrupt (fslock, caller 000000004018e56a)
+rtt2los: mutex take in interrupt (fslock, caller 000000004018cb00)
+rtt2los: mutex release in interrupt (fslock, caller 000000004018cb2e)
+
+rtt2los: mutex take in interrupt (fslock, caller 000000004018cba0)
+rtt2los: mutex release in interrupt (fslock, caller 000000004018e56a)
+DMA test succeed!
+DMA memcpy 4096 bytes, speed 0.07 MB/s
+aic /> 
+aic /> 

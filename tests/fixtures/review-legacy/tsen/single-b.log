@@ -1,0 +1,16 @@
+
+[hub 21:21:11] >>> test_tsen_native -m 0 -s 0
+test_tsen_native -m 0 -s 0
+[temp_tsen_cpu] Starting single mode
+[0] temp: 50.1 C, timestamp: 3858
+[1] temp: 50.4 C, timestamp: 3858
+[2] temp: 50.4 C, timestamp: 3858
+[3] temp: 50.2 C, timestamp: 3858
+[4] temp: 50.0 C, timestamp: 3858
+[5] temp: 50.5 C, timestamp: 3858
+[6] temp: 50.1 C, timestamp: 3858
+[7] temp: 50.4 C, timestamp: 3858
+[8] temp: 50.2 C, timestamp: 3858
+[9] temp: 50.4 C, timestamp: 3858
+aic /> 
+aic /> 

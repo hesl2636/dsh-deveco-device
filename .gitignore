@@ -4,4 +4,5 @@ dist/
 coverage/
 .DS_Store
 *.log
+!tests/fixtures/review-legacy/**/*.log
 .conductor/

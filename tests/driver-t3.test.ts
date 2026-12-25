@@ -13,6 +13,7 @@ let t3: {
   createMiniNativeFixture: (ctx: Ctx, options?: Record<string, unknown>) => any;
   t3Drivers: (plan: Plan) => string[];
   chainCommand: (driver: string) => string;
+  chainMarker: (driver: string) => string;
   variantFile: (ctx: Ctx) => string;
 };
 
@@ -160,6 +161,7 @@ describe('dsh.mini-native/v1 independent variant evidence', () => {
     expect(ws.read(variant.defconfig)).toContain('CONFIG_PRJ_DEFCONFIG_FILENAME="' + path.basename(variant.defconfig) + '"');
     expect(fs.existsSync(path.join(ws.root, variant.boot_log))).toBe(true);
     expect(ws.sha(fs.readFileSync(path.join(ws.root, variant.boot_log)))).toBe(variant.boot_log_sha256);
+    expect(variant.main_build).toEqual({ image_sha256: ws.build.sha256, elf_sha256: ws.build.elf_sha256 });
     for (const driver of DRIVERS) {
       const cap = variant.captures[driver];
       const text = ws.read(cap.log);
@@ -179,6 +181,10 @@ describe('dsh.mini-native/v1 independent variant evidence', () => {
       expect(result.drivers[driver].issues).toEqual([]);
       expect(result.drivers[driver].bytes).toBe(4096);
       expect(result.drivers[driver].command).toBe('dsh_t3_chain_' + driver);
+      expect(result.drivers[driver].chain_marker).toBe('DSH_CHAIN ' + driver);
+      expect(result.drivers[driver].readback_line).toBe('DSH_CHAIN ' + driver + ' mini-native 4096');
+      // verify-gates' closeout contract cites this exact line as evidence_contains.
+      expect(result.drivers[driver].evidence_contains).toBe('DSH_CHAIN ' + driver + ' mini-native 4096');
       expect(result.drivers[driver].evidence).toEqual([
         VFILE, variant.boot_log, variant.captures[driver].log,
       ]);
@@ -206,6 +212,60 @@ describe('dsh.mini-native/v1 independent variant evidence', () => {
       expect(result.drivers[driver].issues.join('\n')).toMatch(/缺独立 mini-native 变体记录/);
     }
     expect(result.evidence).toEqual([]);
+  });
+
+  it('accepts a raw serial-session slice shaped like serialhub live.log (boot marker + hub markers + version + readback)', () => {
+    // t3-capture.mjs writes captures as contiguous live.log slices: boot output
+    // first (with the variant marker and prompt), then hub send markers, echoed
+    // commands and the positive readback.  Raw hub/echo/version lines must not
+    // confuse the readback scan.
+    const ws = setup();
+    ws.fixture();
+    const variant = ws.variant();
+    const marker = MARKER(variant.variant_id, variant.boot_version);
+    const boot = [
+      '[hub 00:00:00] serialhub start pid=1 port=COM7 baud=115200',
+      'U-Boot 2023.10',
+      'Welcome to ArtInChip Luban-Lite 1.2.2 [D21x Inside]',
+      'Built on ' + variant.boot_version,
+      marker,
+      'aic /> [hub 00:00:05] >>> version',
+      'version',
+      'Image version: 1.0.0',
+      'Built on ' + variant.boot_version,
+      'aic /> ',
+      '',
+    ].join('\r\n');
+    ws.write(variant.boot_log, boot);
+    variant.boot_log_sha256 = ws.sha(boot);
+    for (const driver of DRIVERS) {
+      const cmd = 'dsh_t3_chain_' + driver;
+      const slice = boot + [
+        '[hub 00:00:20] >>> ' + cmd,
+        cmd,
+        'DSH_CHAIN ' + driver + ' mini-native 4',
+        'aic /> ',
+        '',
+      ].join('\r\n');
+      ws.write(variant.captures[driver].log, slice);
+      variant.captures[driver].sha256 = ws.sha(slice);
+      variant.captures[driver].bytes = 4;
+      variant.captures[driver].line = 'DSH_CHAIN ' + driver + ' mini-native 4';
+    }
+    ws.saveVariant(variant);
+    const result = t3.validateMiniNative(ws.ctx, PLAN, ws.build);
+    expect(result.issues).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.drivers.qspi.readback_line).toBe('DSH_CHAIN qspi mini-native 4');
+    expect(result.drivers.qspi.evidence_contains).toBe('DSH_CHAIN qspi mini-native 4');
+    expect(result.drivers.spinand.bytes).toBe(4);
+    // A failed probe output (DSH_CHAIN_ERR, no positive line) is not a readback.
+    const failed = boot + '[hub 00:00:21] >>> dsh_t3_chain_qspi\r\ndsh_t3_chain_qspi\r\nDSH_CHAIN_ERR qspi transfer=0\r\naic /> \r\n';
+    ws.write(variant.captures.qspi.log, failed);
+    variant.captures.qspi.sha256 = ws.sha(failed);
+    ws.saveVariant(variant);
+    expectRejected(t3.validateMiniNative(ws.ctx, PLAN, ws.build), 'qspi', /缺读回行 DSH_CHAIN qspi mini-native/);
+    expect(t3.validateMiniNative(ws.ctx, PLAN, ws.build).drivers.spinand.passed).toBe(true);
   });
 
   it('rejects main-image / main-ELF reuse both at record time and on a forged variant.json', () => {
@@ -628,6 +688,75 @@ describe('dsh.mini-native/v1 independent variant evidence', () => {
       { driver: 'dma', layer: 'T1' }, { driver: 'qspi', layer: 'T3' }, { driver: 'pm', layer: 'T2' },
     ] })).toEqual(['qspi']);
     expect(t3.chainCommand('qspi')).toBe('dsh_t3_chain_qspi');
+    expect(t3.chainMarker('qspi')).toBe('DSH_CHAIN qspi');
     expect(t3.variantFile({ id: RUN, dir: DIR, root: process.cwd() })).toBe(VFILE);
+  });
+
+  it('requires same-run burn and serial evidence to bind the variant to this round main image', () => {
+    // No same-run burn evidence: neither record nor validate may accept T3.
+    {
+      const ws = setup();
+      const made = ws.fixture();
+      fs.rmSync(path.join(ws.root, '.drvport/evidence/burn.json'));
+      const result = t3.validateMiniNative(ws.ctx, PLAN, ws.build);
+      expect(result.ok).toBe(false);
+      expect(result.issues.join('\n')).toMatch(/缺本轮 burn 证据/);
+      for (const driver of DRIVERS) expect(result.drivers[driver].passed).toBe(false);
+      expect(() => t3.recordVariant(ws.ctx, PLAN, made.artifactDir)).toThrow(/缺本轮 burn 证据/);
+    }
+    // Burn evidence without the main build stamp / boot log / port cannot prove independence.
+    for (const [field, pattern] of [
+      ['boot_version', /缺 boot_version/],
+      ['boot_log', /缺 boot_log/],
+      ['serial_port', /缺 serial_port/],
+    ] as Array<[string, RegExp]>) {
+      const ws = setup();
+      const made = ws.fixture();
+      const burnPath = path.join(ws.root, '.drvport/evidence/burn.json');
+      const burn = JSON.parse(fs.readFileSync(burnPath, 'utf8'));
+      delete burn.facts[field];
+      fs.writeFileSync(burnPath, JSON.stringify(burn));
+      expect(t3.validateMiniNative(ws.ctx, PLAN, ws.build).issues.join('\n')).toMatch(pattern);
+      expect(() => t3.recordVariant(ws.ctx, PLAN, made.artifactDir)).toThrow(pattern);
+    }
+    // No same-run serial evidence: port/baud cannot be checked against this round.
+    {
+      const ws = setup();
+      const made = ws.fixture();
+      fs.rmSync(path.join(ws.root, '.drvport/evidence/serial.json'));
+      const result = t3.validateMiniNative(ws.ctx, PLAN, ws.build);
+      expect(result.ok).toBe(false);
+      expect(result.issues.join('\n')).toMatch(/缺本轮 serial 证据/);
+      expect(() => t3.recordVariant(ws.ctx, PLAN, made.artifactDir)).toThrow(/缺本轮 serial 证据/);
+    }
+  });
+
+  it('rejects a variant recorded against a different main build (main_build staleness)', () => {
+    // A main rebuild changes build.json while the old variant record still points
+    // at the previous main image/ELF.  The record must not pass closeout.
+    const ws = setup();
+    ws.fixture();
+    const variant = ws.variant();
+    const oldImageSha = variant.main_build.image_sha256;
+    const newImageSha = 'f'.repeat(64);
+    ws.write('.drvport/evidence/build.json', JSON.stringify({
+      schema: 'hm2b.evidence/v2', platform: 'd21x', step: 'build', run_id: RUN,
+      facts: { ...ws.build, sha256: newImageSha },
+    }));
+    const result = t3.validateMiniNative(ws.ctx, PLAN);
+    expect(result.ok).toBe(false);
+    expect(result.issues.join('\n')).toMatch(/main_build\.image_sha256 与本轮 build 镜像/);
+    for (const driver of DRIVERS) expect(result.drivers[driver].passed).toBe(false);
+    // A record whose main_build matches the current build is still fine.
+    ws.write('.drvport/evidence/build.json', JSON.stringify({
+      schema: 'hm2b.evidence/v2', platform: 'd21x', step: 'build', run_id: RUN, facts: ws.build,
+    }));
+    expect(oldImageSha).toBe(ws.build.sha256);
+    expect(t3.validateMiniNative(ws.ctx, PLAN).ok).toBe(true);
+    // Editing only elf_sha256 in main_build is also detected.
+    const variant2 = ws.variant();
+    variant2.main_build.elf_sha256 = 'e'.repeat(64);
+    ws.saveVariant(variant2);
+    expect(t3.validateMiniNative(ws.ctx, PLAN).issues.join('\n')).toMatch(/main_build\.elf_sha256 与本轮 build ELF/);
   });
 });

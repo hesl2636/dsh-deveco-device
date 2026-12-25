@@ -1,0 +1,989 @@
+{
+ "schema": "hm2b.platform/v3",
+ "contract": 3,
+ "id": "d21x",
+ "version": "4.4.0",
+ "label": "ArtInChip D21x",
+ "description": "D21x 板级迁移平台（route N 原生移植）：内置 22 个核心步骤的任务书路由、route N 门禁（纯度/合规/A/B 等价）与驱动回退。",
+ "chips": [
+  "d21x"
+ ],
+ "protectedSource": [
+  "bsp/artinchip/drv/"
+ ],
+ "slots": {
+  "build.image": {
+   "required": true,
+   "skills": [
+    "d21x-image-build"
+   ]
+  },
+  "burn.image": {
+   "required": true,
+   "skills": [
+    "cua-driver",
+    "d21x-image-burn"
+   ]
+  },
+  "serial.link": {
+   "required": true,
+   "skills": [
+    "d21x-serial-link",
+    "serial-web-console"
+   ]
+  },
+  "case.run": {
+   "required": true,
+   "skills": [
+    "d21x-case-run"
+   ]
+  },
+  "boot.diagnose": {
+   "required": true,
+   "skills": [
+    "d21x-boot-diagnose"
+   ]
+  },
+  "driver.port": {
+   "required": true,
+   "skills": [
+    "d21x-native-port"
+   ]
+  },
+  "flash.gate": {
+   "required": true,
+   "skills": [
+    "board-flash-gate"
+   ]
+  },
+  "workspace": {
+   "required": false,
+   "skills": [
+    "hm2b-workspace"
+   ]
+  },
+  "profile.env": {
+   "required": false,
+   "skills": []
+  },
+  "handoff.target": {
+   "required": false,
+   "skills": [
+    "drive-adapt-handoff"
+   ]
+  }
+ },
+ "steps": {
+  "fetch": {
+   "task": "prepare-fetch",
+   "skills": [
+    "driver-migration-goal"
+   ],
+   "gates": [
+    "core:evidence-gate.mjs fetch"
+   ],
+   "outputs": [
+    ".drvport/evidence/fetch.json"
+   ]
+  },
+  "profile": {
+   "task": "prepare-profile",
+   "skills": [
+    "driver-migration-goal"
+   ],
+   "gates": [
+    "checks/gate-profile.mjs profile"
+   ],
+   "outputs": [
+    ".drvport/evidence/profile.json"
+   ]
+  },
+  "flash-gate": {
+   "task": "prepare-flash-gate",
+   "skills": [
+    "board-flash-gate"
+   ],
+   "gates": [
+    "checks/gate-flash-gate.mjs flash-gate"
+   ],
+   "outputs": [
+    ".drvport/evidence/flash-gate.json"
+   ]
+  },
+  "kernel-port": {
+   "task": "kernel-port",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-kernel.mjs kernel-port"
+   ],
+   "outputs": [
+    ".drvport/evidence/kernel-port.json"
+   ]
+  },
+  "baseline-build": {
+   "task": "baseline-build",
+   "skills": [
+    "d21x-image-build"
+   ],
+   "gates": [
+    "checks/gate-baseline-build.mjs baseline-build"
+   ],
+   "outputs": [
+    ".drvport/evidence/baseline-build.json"
+   ]
+  },
+  "survey": {
+   "task": "assess-survey",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-survey.mjs survey"
+   ],
+   "outputs": [
+    ".drvport/evidence/survey.json"
+   ]
+  },
+  "osapi-scan": {
+   "task": "assess-osapi-scan",
+   "skills": [
+    "osapi-scan"
+   ],
+   "gates": [
+    "core:evidence-gate.mjs osapi-scan"
+   ],
+   "outputs": [
+    ".drvport/evidence/osapi-scan.json"
+   ]
+  },
+  "baseline-green": {
+   "task": "redgreen-baseline",
+   "skills": [
+    "d21x-case-run",
+    "driver-migration"
+   ],
+   "gates": [
+    "core:evidence-gate.mjs baseline-green"
+   ],
+   "outputs": [
+    ".drvport/evidence/baseline-green.json"
+   ]
+  },
+  "target-red": {
+   "task": "redgreen-target",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-red.mjs target-red"
+   ],
+   "outputs": [
+    ".drvport/evidence/target-red.json"
+   ]
+  },
+  "osapi-map": {
+   "task": "assess-osapi-map",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-map.mjs osapi-map"
+   ],
+   "outputs": [
+    ".drvport/evidence/osapi-map.json"
+   ]
+  },
+  "adapt-layer": {
+   "task": "plan-adapt-layer",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-infra.mjs adapt-layer"
+   ],
+   "outputs": [
+    ".drvport/evidence/adapt-layer.json"
+   ]
+  },
+  "goal": {
+   "task": "plan-goal",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-goal.mjs goal"
+   ],
+   "outputs": [
+    ".drvport/evidence/goal.json"
+   ]
+  },
+  "driver-port": {
+   "task": "migrate-driver-port",
+   "skills": [],
+   "gates": [
+    "checks/gate-native-driver-port.mjs driver-port"
+   ],
+   "outputs": [
+    ".drvport/evidence/driver-port.json"
+   ]
+  },
+  "build": {
+   "task": "migrate-build",
+   "skills": [
+    "oh-liteos-kernel-testimpl",
+    "oh-driver-adapt-verify",
+    "oh-xts-testimpl",
+    "d21x-image-build"
+   ],
+   "gates": [
+    "checks/gate-native-build.mjs build"
+   ],
+   "outputs": [
+    ".drvport/evidence/build.json"
+   ]
+  },
+  "integrate": {
+   "task": "integrate-native",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-integration.mjs integrate"
+   ],
+   "outputs": [
+    ".drvport/evidence/integrate.json"
+   ]
+  },
+  "consume": {
+   "task": "consume-native",
+   "skills": [
+    "d21x-native-port"
+   ],
+   "gates": [
+    "checks/gate-native-consume.mjs consume"
+   ],
+   "outputs": [
+    ".drvport/evidence/consume.json"
+   ]
+  },
+  "serial": {
+   "task": "migrate-serial",
+   "skills": [
+    "d21x-serial-link",
+    "serial-web-console"
+   ],
+   "gates": [
+    "core:evidence-gate.mjs serial",
+    "core:bench-lock.mjs gate serial"
+   ],
+   "outputs": [
+    ".drvport/evidence/serial.json"
+   ]
+  },
+  "burn": {
+   "task": "migrate-burn",
+   "skills": [
+    "cua-driver",
+    "d21x-image-burn"
+   ],
+   "gates": [
+    "checks/gate-burn.mjs burn",
+    "core:bench-lock.mjs gate burn"
+   ],
+   "outputs": [
+    ".drvport/evidence/burn.json"
+   ]
+  },
+  "cases": {
+   "task": "migrate-cases",
+   "skills": [
+    "oh-liteos-kernel-testimpl",
+    "oh-driver-adapt-verify",
+    "oh-xts-testimpl",
+    "d21x-case-run"
+   ],
+   "gates": [
+    "checks/gate-native-cases.mjs cases"
+   ],
+   "outputs": [
+    ".drvport/evidence/cases.json"
+   ]
+  },
+  "green-compare": {
+   "task": "migrate-green",
+   "skills": [
+    "d21x-case-run",
+    "driver-migration"
+   ],
+   "gates": [
+    "checks/gate-native-ab.mjs green-compare"
+   ],
+   "outputs": [
+    ".drvport/evidence/green-compare.json"
+   ]
+  },
+  "diagnose": {
+   "task": "diagnose",
+   "skills": [
+    "d21x-boot-diagnose"
+   ],
+   "gates": [
+    "checks/gate-diagnose.mjs diagnose"
+   ],
+   "outputs": [
+    ".drvport/evidence/diagnose.json"
+   ]
+  },
+  "handoff": {
+   "task": "deliver-handoff",
+   "skills": [
+    "drive-adapt-handoff"
+   ],
+   "gates": [
+    "core:evidence-gate.mjs handoff"
+   ],
+   "outputs": [
+    ".drvport/evidence/handoff.json"
+   ]
+  },
+  "closeout": {
+   "task": "deliver-closeout",
+   "skills": [
+    "hm2b-workspace"
+   ],
+   "gates": [
+    "core:closeout-collect.mjs --check",
+    "checks/gate-native-closeout.mjs closeout"
+   ],
+   "outputs": [
+    ".drvport/evidence/closeout.json"
+   ]
+  }
+ },
+ "drivers": {
+  "*": {
+   "driver-port": [
+    "d21x-native-port"
+   ],
+   "cases": [
+    "d21x-case-run",
+    "d21x-native-port"
+   ]
+  }
+ },
+ "evidence": {
+  "namespace": "d21x",
+  "image": {
+   "extension": ".img",
+   "minBytes": 1048576
+  },
+  "defconfigSuffix": {
+   "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$"
+  },
+  "upgcmd": {
+   "fields": [
+    "platform",
+    "product",
+    "media"
+   ]
+  },
+  "pack": {
+   "booleanFields": [
+    "bootloader_built",
+    "placeholders_filled"
+   ],
+   "logField": "pack_log",
+   "restoredField": "side_effects_restored"
+  },
+  "nativeProvision": {
+   "kitLibDir": "openharmony-adaptor/kit/lib",
+   "markers": [
+    "LogPrintf",
+    "FUN_ARG"
+   ],
+   "expectedCount": 57,
+   "sha256": {
+    "libability.a": "d27274e4ea7b07e0deb8a944e50ca15f5d0da5e070401e4c736b2f20a4cb4506",
+    "libabilitymanager.a": "b288257824e36cc5afeb260d9a3af2163967a26178ecf289713e2d7fb31a36f4",
+    "libabilityms.a": "7715074ffb12bca01880c9e00193b9990a304dcc698865ec07dd0243a1b5fcd7",
+    "libace_common.a": "24d2551830394dee37bb04c9c7a7365ae85589799316df52c83968ea0bba3315",
+    "libace_kit_common.a": "7370d86a80e51d8290923b4fd9f3b8db0f501cdbf9ef4e43ea23ad114046fad7",
+    "libace_kit_deviceinfo.a": "721a92e8118547609909b34f2ef920c07165614dd0095026e82f60d1b6df11e4",
+    "libace_kit_file.a": "08cbea3da752f53255c6cd6d4afd7c0427b2f8823c2bfddf262020c597cc1cc1",
+    "libace_kit_kvstore.a": "f6d5afb6ebb5079ac271019966f68237fdc7bcfdf4939459785cedb1b57925ed",
+    "libace_kit_timer.a": "fa1e8f404e144a3860ebda13c35caa3a7a396717914dba397b363e19a1ebe17c",
+    "libace_lite.a": "4e282c3987d06cf8051929eadf77bc8b3ce8b2fe14b7f2cad5a0c8a3c46ef945",
+    "libace_module_manager.a": "18644ff4336f3ba6851aa4e60e5acc0aefde19a9f87b0f955ac7b4b9a26c0d31",
+    "libace_native_engine.a": "1bc01ab801af8a2dc1f008923bace3395f6c0430e5b62da14cb651abfe4509f9",
+    "libappfwk_lite.a": "d734c9b71b34a8eaa01fc6427732d6dc05832190245873413f2e23a58d86859e",
+    "libbegetutil.a": "97b47067d4a9e915a1d5b447142d49f726352181e5a344f62620b6e5211833d6",
+    "libbootstrap.a": "2810675ba07dbbb22b38c100c2e3185e6e9b3ee6c44bc2c75de08e1af1cf2014",
+    "libbroadcast.a": "7f218c20834ba16e7c618ac59b60559526558399ca80c1a11bbe8f3acf994756",
+    "libbundle.a": "93d980d2f6e6fb80a26d97c3fad7db8620676388aa76ce6ef83469bc6afbf000",
+    "libbundlems.a": "1665e0a9409dbe5a79b80498df03d4e5e617af9d6dc34f5c2a31785fc0ee2722",
+    "libcjson_static.a": "f52bc45f05b8c75717843dfa65956db853d804ee7016165ffeb4780648c5a792",
+    "libexecutor_framework_lite.a": "a7bb64897b8d2f0c37f43c568f75b96d41c637adcc21bdd05f4cdbfd1908caf0",
+    "libfreetype.a": "d493f35841993e3909f98ff575f1e0e5ebc675d8bbf89ed1f1b92e557a83b36c",
+    "libglobal_i18n.a": "76c6e3bbeeb6157f6674b3c57572e122762a61964e31111474a529ec064e0d3e",
+    "libglobal_resmgr.a": "8d2286c91ffed63c8529a07d5f5d8bd2ea1110641e80be9b5c8f6e7edcec1b00",
+    "libgraphic_utils_lite.a": "c3c1faa6b3ddeec7ecfa49f39d7a0e1722b4c4ec65605c5aeafa43c4c31946eb",
+    "libhal_sys_param.a": "36452c8b14d21401cd74e18e844f25d4bc4bb01412a44af5e54881e5797c0b94",
+    "libhievent_lite_static.a": "f32d4ba84113b149a3bf9f6ba1046f1c0188e2dfeb50ceaceb931cd315a72b71",
+    "libhilog_lite_static.a": "fb59988b126fa4c430134b9238163781f77f0576020c1cc1f1f21dea0c11968b",
+    "libhilog_static.a": "909780a2cc5f8e42e4714b4711dc9be463aee356c271060920dadd84e38e96dc",
+    "libhiview_lite_static.a": "e4d96df5548bc85d263ce23ad85491a3f7b55e0d15248dd607843ce39f6b62c8",
+    "libinit_log.a": "c149896bb471dfe5d69a9aa800601c9c1a571ad78c7e3c6ebbf7e10d759a5339",
+    "libinit_utils.a": "8c23ffafde70138b97e32610d31a7b3b157815a659e6658000a029d06c0c04c8",
+    "libinithook.a": "793e773bbdff85923218b0e91614ef9256bcb062c176af9f97009e96e92356a2",
+    "libjerry-core_static.a": "150cc9140fa1af2223baab3ec3ce8c214bbdbe4fc757f1886b2d287a1013a974",
+    "libjerry-ext_static.a": "b56c477771cc34295edeb029f4aba397eb0506e63d6feb7f06090343a1441a34",
+    "libjerry-port-default_static.a": "76d9456b45be8ad025edb99853f455d183e56e442484b52ec660bec9765c0098",
+    "libjpeg.a": "eccfee54f4a969bbd506a5b2682836ff627a2864a3fe14d80b1c48f5f475e1ce",
+    "libkal_timer.a": "2bc01c7f4d59b9e09a63838402ac37e572e5cb91ac8403505819cff45868c357",
+    "libmap_lite.a": "aec736c8f253d29c1eaafe56a68e985c9b9c6fd94b44983b65d1d77ac1782978",
+    "libmbedtls.a": "6031d1277de69517917d6e2339f3ff155d4172d27655e47c1153c01d3403e037",
+    "libmedia_common.a": "e4080407508c48403a28c3a4e0cf2a9cb53861ad719509655480b9261d586980",
+    "libnative_test.a": "6d7bfc57dbfd9826bd3f8668c07ed427c47defe11c369a22bdbb0c855e7b9c46",
+    "libnativeapi_locale_simulator.a": "95e01921acd63cc1ff4c865148d4718cd4bfe8c6cbd91bddcfbc9409da16487c",
+    "libparam_client_lite.a": "33d84393a3280457f120efd616c5d4f525314aa7b69b7ddba2ea094ecae037c4",
+    "libpng.a": "665c6de7c9df89707b735a02f4e35fb4def1be14c55b5b8d72581976056cf6a1",
+    "libqrcodegen.a": "9ba51cf10f483a1cd3adb3687971393e8df43be308e0db93a8eb6694cacfc104",
+    "libsamgr.a": "4c5ff5085aacff88828b44651142f56da73584c499859d3268fc7cc6afec085b",
+    "libsamgr_adapter.a": "732517def3017ca7be25e3ff48254444381d38cf595e9f2ee0caa6c6ef296ae0",
+    "libsamgr_source.a": "8b16fae114d6cc0ac3a4c041858e76f3a7703e945b8bed6bf817c5df0531cc2f",
+    "libsec_static.a": "62acb78a775411f2bb2bdd6ebc4dff83f3d0e2819e05aee0eca777cb66079712",
+    "libtheme_framework.a": "81203126763a0244bd5861edf8f52c6c81f14397260a7b3bc43b28bb0af6d0a9",
+    "libudidcomm.a": "8f6c0aa5ace11b2a8c19cf59d9b0104299d9334541ded98fa6fbc50b23a864df",
+    "libui.a": "5cfcfedde940993eaeddba55258d2fde879d5629fcb80412e2623d1e0bc4453b",
+    "libutils_kv_store.a": "045f48ca753aa952233fd27fb3e678ca22290bc9f65d412bb66e25214dbce1c9",
+    "libverify.a": "9dea169d276aedf82d88ca49a7b5fd40cd599ed1db2e9fe3f13d6c135fabfb85",
+    "libverify_base.a": "7fe272fa5e0a6dd21b532b69996cf843f5eb01f11779fc1c52242728675dc9b8",
+    "libwant.a": "b9e9c4ab4b99584820c965305c7ecebfa6c91be8560f6bc59b0d4e6fdbcb3888",
+    "libzlib_static.a": "45bb63185b2977835fdb0f4d351f19115240524e31ea7ba72383ea53021e301c"
+   }
+  },
+  "profile": {
+   "path": ".drvport/profile.env",
+   "keys": [
+    "SDK_ROOT",
+    "CHIP",
+    "BOARD",
+    "CONFIG_FILE",
+    "KERNEL_CORE_DIR",
+    "COMPAT_DIR",
+    "COMPAT_LINES",
+    "DRV_DIR",
+    "DRV_COUNT",
+    "EXAMPLES_DIR",
+    "EXAMPLES_COUNT",
+    "BOARD_DIR",
+    "PINMUX",
+    "TOOLCHAIN_BIN",
+    "SCONS",
+    "PYTHON",
+    "SERIAL_PORT",
+    "SERIAL_BAUD",
+    "BURN_TOOL",
+    "FW_BASELINE",
+    "POWER_MODULE_COM"
+   ],
+   "nonUnknown": [
+    "SDK_ROOT",
+    "CONFIG_FILE",
+    "DRV_DIR",
+    "EXAMPLES_DIR",
+    "TOOLCHAIN_BIN"
+   ],
+   "nonNegative": [
+    "COMPAT_LINES"
+   ],
+   "positive": [
+    "DRV_COUNT",
+    "EXAMPLES_COUNT"
+   ],
+   "unknown": "unknown",
+   "serialKey": "SERIAL_PORT"
+  },
+  "boardFacts": {
+   "mustProvide": {
+    "boardAliases": "D211DB-DEMO-V3-0 = d215-demo88-nand = d211db-v3-nand（同一物理板的三名一体；板级目录取 d211db-v3-nand，见 target/d21x/）",
+    "nandChip": "GD5F1GM7UE（raw ID 0xc891c891 → 需 CONFIG_SPI_NAND_GIGADEVICE=y，bootloader 同开）",
+    "powerModule": {
+     "baud": "9600 8N1",
+     "offBytes": "A0 01 00 A1",
+     "onBytes": "A0 01 01 A2",
+     "note": "CH340 供电开关模块；COM 口可漂移（曾 COM6→COM3），漂移时按 d21x-serial 技能重枚举"
+    },
+    "powerCom": "<重枚举，以运行时探测为准>",
+    "powerComExample": "COM6（示例，可覆盖；漂移后以重枚举实测为准，非唯一权威口径）"
+   }
+  },
+  "burn": {
+   "successMarker": "Burn online successfully",
+   "serialPattern": "^(COM\\d+|/dev/tty(USB|ACM)\\d+)$",
+   "bootStampPattern": "^[A-Z][a-z]{2} [ 0-9]?\\d \\d{4} \\d{2}:\\d{2}:\\d{2}$"
+  },
+  "flashGate": {
+   "levels": [
+    "A",
+    "B",
+    "C"
+   ],
+   "results": [
+    "ok",
+    "fail"
+   ],
+   "rounds": 2,
+   "blockedLevel": "C",
+   "approvalLevel": "B",
+   "successMarker": "Burn online successfully"
+  },
+  "diagnose": {
+   "classifications": [
+    "pinmux",
+    "console_busy",
+    "bad_image",
+    "loose_wiring",
+    "insufficient_evidence"
+   ],
+   "conclusions": [
+    "pass",
+    "fail",
+    "insufficient"
+   ],
+   "insufficientClassification": "insufficient_evidence"
+  },
+  "nativeSurvey": {
+   "expectedDrivers": 38,
+   "classes": [
+    "C0",
+    "C1",
+    "C2",
+    "C3"
+   ],
+   "verifyLayers": [
+    "T1",
+    "T2",
+    "T3"
+   ],
+   "masterData": {
+    "adcim": {
+     "class": "C0",
+     "verify": "T2"
+    },
+    "audio": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "can": {
+     "class": "C2",
+     "verify": "T2"
+    },
+    "cap": {
+     "class": "C1",
+     "verify": "T1"
+    },
+    "ce": {
+     "class": "C2",
+     "verify": "T2"
+    },
+    "cir": {
+     "class": "C2",
+     "verify": "T2"
+    },
+    "dce": {
+     "class": "C0",
+     "verify": "T2"
+    },
+    "display": {
+     "class": "C3",
+     "verify": "T1"
+    },
+    "dma": {
+     "class": "C0",
+     "verify": "T1"
+    },
+    "dvp": {
+     "class": "C1",
+     "verify": "T2"
+    },
+    "efuse": {
+     "class": "C0",
+     "verify": "T2"
+    },
+    "epwm": {
+     "class": "C2",
+     "verify": "T2"
+    },
+    "ge": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "gpai": {
+     "class": "C2",
+     "verify": "T2"
+    },
+    "gpio": {
+     "class": "C1",
+     "verify": "T2"
+    },
+    "hrtimer": {
+     "class": "C1",
+     "verify": "T2"
+    },
+    "i2c": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "i2s": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "mac": {
+     "class": "C1",
+     "verify": "T2"
+    },
+    "mtop": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "pm": {
+     "class": "C3",
+     "verify": "T2"
+    },
+    "psadc": {
+     "class": "C1",
+     "verify": "T1"
+    },
+    "pwm": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "qep": {
+     "class": "C1",
+     "verify": "T2"
+    },
+    "qspi": {
+     "class": "C3",
+     "verify": "T3"
+    },
+    "rtc": {
+     "class": "C1",
+     "verify": "T1"
+    },
+    "rtp": {
+     "class": "C2",
+     "verify": "T2"
+    },
+    "sdmc": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "spi": {
+     "class": "C3",
+     "verify": "T3"
+    },
+    "spienc": {
+     "class": "C0",
+     "verify": "T2"
+    },
+    "spinand": {
+     "class": "C3",
+     "verify": "T3"
+    },
+    "spinor": {
+     "class": "C1",
+     "verify": "T3"
+    },
+    "syscfg": {
+     "class": "C0",
+     "verify": "T2"
+    },
+    "tsen": {
+     "class": "C1",
+     "verify": "T1"
+    },
+    "uart": {
+     "class": "C3",
+     "verify": "T1"
+    },
+    "ve": {
+     "class": "C0",
+     "verify": "T1"
+    },
+    "wdt": {
+     "class": "C2",
+     "verify": "T1"
+    },
+    "wri": {
+     "class": "C0",
+     "verify": "T1"
+    }
+   }
+  },
+  "nativeRed": {
+   "absenceMarker": "command not found",
+   "window": 2
+  },
+  "nativeMap": {
+   "entryFields": [
+    "src",
+    "dst",
+    "semantics"
+   ],
+   "minEntries": 15
+  },
+  "nativeInfra": {
+   "toolsDir": ".drvport/platforms/d21x/tools",
+   "tools": [
+    "tools-lib.mjs",
+    "native-purity.mjs",
+    "hal-seq-diff.mjs",
+    "ab-judge.mjs",
+    "native-inventory.mjs",
+    "native-static-check.mjs"
+   ],
+   "selftestMarker": "PASS",
+   "minKbEntries": 15
+  },
+  "nativeGoal": {
+   "expectedDrivers": 38
+  },
+  "nativePort": {
+   "allowlist": [
+    "(?:^|/)bsp/artinchip/drv/[^/]+/[^/]+_native\\.(c|h)$",
+    "(?:^|/)bsp/artinchip/include/drv/aic_drv_[a-z0-9_]+_native\\.h$",
+    "(?:^|/)bsp/examples/[^/]+/test_[a-z0-9_]+_native\\.c$",
+    "(?:^|/)target/configs/[A-Za-z0-9][A-Za-z0-9._-]*_defconfig$",
+    "(?:^|/)kernel/liteos_m/port/[A-Za-z0-9_.\\-/]+$",
+    "(?:^|/)bsp/artinchip/aic_console_isr\\.c$",
+    "(?:^|/)bsp/artinchip/include/drv/aic_console_isr\\.h$",
+    "(?:^|/)bsp/artinchip/aic_native_dev\\.c$",
+    "(?:^|/)bsp/artinchip/aic_native_init\\.c$",
+    "(?:^|/)bsp/artinchip/include/drv/aic_native_dev\\.h$"
+   ],
+   "proofPathspec": [
+    "bsp",
+    "kernel",
+    "target/configs"
+   ],
+   "globAdditionLine": "^\\+\\s*src\\s*\\+=\\s*Glob\\('[^']+'\\)\\s*$",
+   "purityExemptions": [
+    "rt_kprintf",
+    "rt_sem_create",
+    "rt_sem_take",
+    "rt_sem_release",
+    "rt_sem_delete"
+   ],
+   "purityPass": "PASS",
+   "halPass": "PASS",
+   "halSeqMode": {
+    "default": "exact",
+    "allowed": [
+     "exact",
+     "funcset"
+    ]
+   },
+   "halSemExemptSymbols": [
+    "rt_sem_create",
+    "rt_sem_take",
+    "rt_sem_release",
+    "rt_sem_delete"
+   ],
+   "halSemSourcePattern": "(?:^|/)bsp/artinchip/(?:hal/|include/hal/)(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\\.[ch]$"
+  },
+  "nativeBuild": {
+   "stringsCommandsMin": 2
+  },
+  "migrationVerification": true,
+  "nativeCloseout": {
+   "expectedDrivers": 38,
+   "minKbEntries": 40
+  },
+  "nativeIntegrate": {
+   "initSymbolPrefix": "__rt_init_",
+   "registryMarker": "aic_native_dev",
+   "batchAware": true,
+   "expectedDrivers": 38,
+   "expectedDriversNote": "终批全量上限，仅作追溯注释；判据以 facts.expected_names 为准",
+"consumerForbid": [
+     "rt_device_control",
+     "rt_device_find"
+    ]
+   },
+   "nativeConsume": {
+    "surfaceWhitelist": [
+     "application/",
+     "packages/artinchip/",
+     "bsp/peripheral/"
+    ],
+    "forbidPrefixes": [
+     "bsp/artinchip/drv/",
+     "kernel/rt-thread/",
+     "packages/third-party/"
+    ],
+    "exemptPrefixes": [
+     "kernel/rt-thread/",
+     "packages/third-party/"
+    ],
+    "consumerForbid": {
+     "pin": [
+      "rt_pin_mode",
+      "rt_pin_write",
+      "rt_pin_read",
+      "rt_pin_attach_irq",
+      "rt_pin_detach_irq",
+      "rt_pin_irq_enable",
+      "rt_pin_get"
+     ],
+     "bus": [
+      "rt_i2c_transfer",
+      "rt_i2c_master_send",
+      "rt_i2c_master_recv",
+      "rt_i2c_bus_device",
+      "rt_i2c_msg",
+      "rt_spi_transfer_message",
+      "rt_spi_message",
+      "rt_spi_device",
+      "rt_spi_bus_attach_device"
+     ],
+     "blk": [
+      "rt_device_blk_geometry",
+      "rt_device_blk_read",
+      "rt_device_blk_write",
+      "rt_device_blk_erase",
+      "rt_device_blk_sectors",
+      "rt_blk_nand_register_device",
+      "rt_mtd_nand_register_device",
+      "rt_mtd_nand_device"
+     ],
+     "misc": [
+      "rt_device_find",
+      "rt_device_control",
+      "rt_device_open",
+      "rt_device_close",
+      "rt_adc_enable",
+      "rt_adc_disable",
+      "rt_adc_read",
+      "rt_pwm_set",
+      "rt_pwm_enable",
+      "rt_pwm_disable",
+      "rt_device_hwtimer_register",
+      "rt_device_hwtimer_start",
+      "rt_device_hwtimer_stop",
+      "rt_device_hwtimer_ctrl",
+      "rt_hw_watchdog_register",
+      "rt_watchdog_control"
+     ]
+    }
+   },
+   "kernelInjection": {
+   "idempotentValues": [
+    "first",
+    "skip"
+   ],
+   "sdkPathPrefix": "luban/luban-lite",
+   "allowedNewPrefixes": [
+    "kernel/liteos_m/",
+    "target/d21x/d211db-v3-nand/",
+    "target/configs/",
+    "application/liteos_m/",
+    "packages/artinchip/port-selftest/",
+    "kernel/common/",
+    "D211_BUILD_CONTEXT.md",
+    "changes.tsv",
+    "drv_diff22.md",
+    "harness_project_guide.txt",
+    "liteos_m_",
+    "liteos_port_map.md",
+    "mh1000_changes.md"
+   ]
+  },
+  "nativeStaticCheck": {
+   "protectedPins": [
+    {
+     "name": "UART0",
+     "aliases": [
+      "PA.0",
+      "PA.1",
+      "PA0",
+      "PA1",
+      "UART0_TX",
+      "UART0_RX",
+      "GPIO_PIN_PA0",
+      "GPIO_PIN_PA1",
+      "PIN_PA0",
+      "PIN_PA1",
+      "GET_PIN(A,0)",
+      "GET_PIN(A,1)"
+     ]
+    },
+    {
+     "name": "QSPI0",
+     "aliases": [
+      "QSPI0",
+      "QSPI0_CLK",
+      "QSPI0_SCK",
+      "QSPI0_CS",
+      "QSPI0_CS0",
+      "QSPI0_D0",
+      "QSPI0_D1",
+      "QSPI0_D2",
+      "QSPI0_D3",
+      "QSPI0_IO0",
+      "QSPI0_IO1",
+      "QSPI0_IO2",
+      "QSPI0_IO3"
+     ]
+    }
+   ],
+   "zeroPinFields": [
+    "irq_pin",
+    "pin_num"
+   ],
+   "protectedPeripherals": [
+    {
+     "name": "QSPI0",
+     "configuration": [
+      "AIC_USING_QSPI0",
+      "AIC_QSPI0",
+      "AIC_USING_SPI0",
+      "AIC_SPI0"
+     ],
+     "conflictsWith": [
+      "AIC_USING_SDMC0",
+      "AIC_SDMC0"
+     ]
+    }
+   ],
+   "kconfigRules": [
+    {
+     "when": [
+      "AIC_USING_RTP"
+     ],
+     "requires": [
+      "AIC_GPAI_USING_RTP_CHAN"
+     ]
+    },
+    {
+     "when": [
+      "AIC_USING_SDMC0",
+      "AIC_SDMC0"
+     ],
+     "excludes": [
+      "AIC_USING_QSPI0",
+      "AIC_QSPI0",
+      "AIC_USING_SPI0",
+      "AIC_SPI0"
+     ]
+    }
+   ]
+  }
+ },
+ "knowledge": [
+  "platforms/d21x/knowledge/evidence.md",
+  "platforms/d21x/knowledge/notes.md"
+ ]
+}

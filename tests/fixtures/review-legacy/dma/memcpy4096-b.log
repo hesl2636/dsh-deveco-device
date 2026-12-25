@@ -1,0 +1,8 @@
+
+[hub 21:21:03] >>> test_dma_native memcpy 4096
+test_dma_native memcpy 4096
+DMA memcpy test: from 0x40bbf0c0 to 0x40baf0c0, len 4096/4096
+DMA complete, callback....
+DMA test succeed!
+aic /> 
+aic /> 

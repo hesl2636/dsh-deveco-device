@@ -1,0 +1,6 @@
+[hub 21:21:19] >>> test_alarm_native 5
+test_alarm_native 5
+[I] hal_rtc_init()318 RTC is already inited.
+[I] aic_rtc_native_init()48 ArtInChip RTC loaded
+aic /> 
+aic /> [I] test_alarm_callback()132 Test alarm callback function.

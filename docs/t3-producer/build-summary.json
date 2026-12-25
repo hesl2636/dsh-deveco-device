@@ -1,113 +1,181 @@
 {
-  "schema": "dsh.t3-build-validation/v1",
-  "note": "Build-level only. Variant image/ELF/map/defconfig are real builds in /root/work/d21x-t3. Boot log and captures are SIMULATED (simulated=true in variant.json); no board flash or serial capture was performed.",
-  "root": "/root/work/d21x-t3",
-  "variant_id": "mini-native-20261224T023332Z",
-  "boot_version": "Dec 24 2026 10:33:32",
-  "built_at": "2026-12-24T02:38:59Z",
+  "schema": "dsh.t3-build-summary/v2",
+  "round": "current-round (post-review)",
+  "root": "/root/work/d21x-t3-r2",
+  "artifact_dir": "/root/work/d21x-t3-r2/artifacts/t3-mini-native",
+  "variant_id": "mini-native-20261224T100457Z",
+  "boot_version": "Dec 24 2026 18:04:57",
+  "built_at": "2026-12-24T10:04:57Z",
   "build": {
-    "defconfig_tool": "skills/d21x-image-build/scripts/mk-variant.py --base d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig --suffix mini_native",
-    "apply_def": "python3 -c \"import SCons.Script; SCons.Script.main()\" --apply-def=d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig",
-    "compile": "python3 -c \"import SCons.Script; SCons.Script.main()\" -j16",
-    "workaround": "SConstruct LINKCOM changed to TEMPFILE on Linux (sh: Argument list too long / E2BIG); see git diff SConstruct",
-    "log": "/root/work/d21x-t3/logs/t3-mini-native/build-variant3.log",
-    "exit": 0,
-    "started_at": "2026-12-24T02:38:44Z",
-    "ended_at": "2026-12-24T02:39:04Z",
-    "first_attempt_log": "/root/work/d21x-t3/logs/t3-mini-native/build-variant.log",
-    "first_attempt_exit": 2
+    "command": "bash docs/t3-producer/prepare-variant.sh <root> && bash docs/t3-producer/build-variant.sh <root>",
+    "apply_def_log": "/root/work/d21x-t3-r2/logs/t3-mini-native/build-apply.log",
+    "compile_log": "/root/work/d21x-t3-r2/logs/t3-mini-native/build-variant.log",
+    "started_at": "2026-12-24T10:08:27Z",
+    "ended_at": "2026-12-24T10:09:32Z",
+    "log_tail_ok": true,
+    "main_after_check_file": "/root/work/d21x-t3-r2/logs/t3-mini-native/main-after-check.txt"
+  },
+  "clean_test": {
+    "root": "/root/work/d21x-clean-test",
+    "build_evidence_run_id": "R20261224T085203Z-a9b8d2",
+    "build_evidence_recorded_at": "2026-12-24T10:03:11.788Z",
+    "image_sha256": "4d56393d8ab1de75bc4999bafdb0434c9d5010f2c4c9aa218ea004cf06d81adc",
+    "elf_sha256": "387dc7cbe25794c92bd0c7b68422c49da776aea87b2d67a04981c917c429aa3e",
+    "map_sha256": "2feb040eec47fb558d8c7163f742b8691fe530e772cca1a44c7541bb52289d19",
+    "build_image_sha256": "4d56393d8ab1de75bc4999bafdb0434c9d5010f2c4c9aa218ea004cf06d81adc",
+    "build_elf_sha256": "387dc7cbe25794c92bd0c7b68422c49da776aea87b2d67a04981c917c429aa3e",
+    "build_map_sha256": "2feb040eec47fb558d8c7163f742b8691fe530e772cca1a44c7541bb52289d19",
+    "main_matches_current_build": true,
+    "isolated_main_matches_clean_test": false
+  },
+  "source": {
+    "dirs": [
+      "bsp/artinchip",
+      "bsp/examples",
+      "target/configs",
+      "SConstruct"
+    ],
+    "digest": "f1cfa2b962135e68233c4d3963eb89b7c0c42e8e060c5e5e0baae63011688705",
+    "file_count": 742,
+    "groups": {
+      "bsp/artinchip": {
+        "files": 575,
+        "sha256": "a7b748b90c229ccd3b8c571f0367fd321cdddade7ca02f086a5c28f02f4a7aef"
+      },
+      "bsp/examples": {
+        "files": 166,
+        "sha256": "34d0b6c17369d30bf2b538e39d1e3ea0a519c87bab4e82f601f355c009e1dfda"
+      },
+      "target/configs": {
+        "files": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "SConstruct": {
+        "files": 1,
+        "sha256": "14882a8cd413923e40b8f7f8d1f8b8c4d5a74123033198047185d996767d8f54"
+      }
+    },
+    "expected_variant_only_files": [
+      "bsp/examples/dsh_t3_chain.c",
+      "bsp/examples/dsh_t3_variant.h",
+      "target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig"
+    ],
+    "main_digest": "3564f741e5fb133b251a6ee28be59f4af8a3404fa3611567b27841d6281b68e0",
+    "main_file_count": 740,
+    "variant_vs_current_main": {
+      "differing_files": [
+        "bsp/examples/dsh_t3_chain.c",
+        "bsp/examples/dsh_t3_variant.h"
+      ],
+      "unexpected_differences": [],
+      "matches_except_variant_only": true
+    }
   },
   "main": {
     "image": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x_d211db_v3_nand_page_2k_block_128k_v1.0.0.img",
-      "sha256": "627b4a00369fa8932194be9e28f974891434a3ea8ee90da036ba2ad6a9cd21a0"
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x_d211db_v3_nand_page_2k_block_128k_v1.0.0.img",
+      "sha256": "335da2a8d6d7f1129cf197fc78a794c6eba8892ebe39943039eb780e0f9901bf",
+      "size": 32616960,
+      "sha256_before_build": "335da2a8d6d7f1129cf197fc78a794c6eba8892ebe39943039eb780e0f9901bf",
+      "unchanged_since_before": true
     },
     "elf": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x.elf",
-      "sha256": "0b7a6fda6cc569ffbdc0c41b5fd6aefb4a773ab4cb0b2dc9c398dc43695f6b05"
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x.elf",
+      "sha256": "c06f8b4e41b5866c1751faa6efd240daa068164449f69b96238842a30beed992",
+      "size": 73204824,
+      "sha256_before_build": "c06f8b4e41b5866c1751faa6efd240daa068164449f69b96238842a30beed992",
+      "unchanged_since_before": true
     },
     "map": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x.map",
-      "sha256": "16651814b4e87f0e4722a84fad71c1d5afbefcae4042e88a5c457c77c9336505"
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x.map",
+      "sha256": "b03382f8d1a546f48005a9b64695f65d5b769f7c55836b21b05d68d90e03fa7d",
+      "size": 20130521,
+      "sha256_before_build": "b03382f8d1a546f48005a9b64695f65d5b769f7c55836b21b05d68d90e03fa7d",
+      "unchanged_since_before": true
     },
     "defconfig": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig",
-      "sha256": "ddbac29197e02eb8afc226a76b51bcec3f871f476479d920f10d8ace521252b5"
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig",
+      "sha256": "e7edb34ab5f06e7f256cd666a979f563e279b4bd5e6e9b621e795dd4afffe7e5",
+      "size": 6363,
+      "sha256_before_build": "e7edb34ab5f06e7f256cd666a979f563e279b4bd5e6e9b621e795dd4afffe7e5",
+      "unchanged_since_before": true
     },
     "config": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/.config",
-      "sha256": "02602a29f504a8863b873166e9126671439493a31440b73a8e2fb40b24de6c3b"
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native/.config",
+      "sha256": "090678a32ac3e3f838421bf035d59c0f938ce2963e03f9d3afa5800fbc711fce",
+      "size": 61786,
+      "sha256_before_build": "090678a32ac3e3f838421bf035d59c0f938ce2963e03f9d3afa5800fbc711fce",
+      "unchanged_since_before": true
     }
   },
   "variant": {
     "image": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x_d211db_v3_nand_page_2k_block_128k_v1.0.0.img",
-      "sha256": "3573641d2e7ee2ba1075af0fdce59a03f0944c3e9a154b25e34d53575199479a",
-      "size": 32555520
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x_d211db_v3_nand_page_2k_block_128k_v1.0.0.img",
+      "sha256": "99be4b4a27b5fa1107b398f9b6fff9a17d1fe0082aedd17632777158878e5598",
+      "size": 32633344
     },
     "elf": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.elf",
-      "sha256": "0ada8e7919e7a6016f38960f065f9ef569a7e557906a7b10e1c51717998283b5",
-      "size": 72477984
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.elf",
+      "sha256": "bd6bf7213f0483880149cdbe4e0ae3c470126d2ff06d365aedfd431c6a87bd14",
+      "size": 73314784
     },
     "map": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.map",
-      "sha256": "cbbd8252250508ca2b0796a8e389bf8ff81f77119c8f13577d9cee2de95e95c4",
-      "size": 20539183
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.map",
+      "sha256": "6794be014975ef0bc2693fa4f30a091b627f86566edaad69207ca9a93e68250a",
+      "size": 20796226
     },
     "defconfig": {
-      "path": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig",
-      "sha256": "537c81ed5d659815388e08e5b182e41e51dea5c234c09020a3a255897db5d8ca",
-      "size": 5913
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig",
+      "sha256": "6cd1c3ce2bb1383a8f03673be9db52abadb223a9950d3fa1e1af795d26a64fd4",
+      "size": 6375
+    },
+    "bin": {
+      "path": "/root/work/d21x-t3-r2/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.bin",
+      "sha256": "6bae1920b3c074e5a4a079138c5a79987a65a0fb1fb123b2b6ed52e7751e254e",
+      "size": 9299840
     }
   },
-  "main_unchanged": [
-    "output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x.elf: OK",
-    "output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x.map: OK",
-    "output/d21x_d211db-v3-nand_rt-thread_liteos_native/images/d21x_d211db_v3_nand_page_2k_block_128k_v1.0.0.img: OK",
-    "target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig: OK",
-    "output/d21x_d211db-v3-nand_rt-thread_liteos_native/.config: OK"
-  ],
   "elf_checks": {
-    "symbols": [
-      "__fsym_dsh_t3_chain_qspi",
-      "__fsym_dsh_t3_chain_qspi_desc",
-      "__fsym_dsh_t3_chain_qspi_name",
-      "__fsym_dsh_t3_chain_spinand",
-      "__fsym_dsh_t3_chain_spinand_desc",
-      "__fsym_dsh_t3_chain_spinand_name"
+    "nm_hits": [
+      "00000000405539d0 T __fsym_aic_native_dev_list",
+      "0000000040553bf8 T __fsym_dsh_t3_chain_qspi",
+      "00000000405e9720 D __fsym_dsh_t3_chain_qspi_desc",
+      "00000000405e9748 D __fsym_dsh_t3_chain_qspi_name",
+      "0000000040553be0 T __fsym_dsh_t3_chain_spinand",
+      "00000000405e96e0 D __fsym_dsh_t3_chain_spinand_desc",
+      "00000000405e9708 D __fsym_dsh_t3_chain_spinand_name",
+      "0000000040555420 T __rt_init_dsh_t3_chain_boot",
+      "00000000400868d0 T aic_native_dev_list",
+      "0000000040086570 T aic_native_dev_register",
+      "00000000400c0f60 t dsh_t3_chain_boot",
+      "00000000400c0fe0 t dsh_t3_chain_qspi",
+      "00000000400c0f90 t dsh_t3_chain_spinand"
     ],
-    "contains_variant_id": true,
-    "contains_boot_version": true,
-    "contains_boot_marker": true,
-    "contains_chain_qspi": true,
-    "contains_chain_spinand": true
+    "embedded": {
+      "variant_id": 1,
+      "boot_version": 1,
+      "boot_marker_format": 1,
+      "chain_format_strings": {
+        "DSH_CHAIN qspi mini-native ": 1,
+        "DSH_CHAIN spinand mini-native ": 1
+      },
+      "symbols": {
+        "__fsym_dsh_t3_chain_qspi": 6,
+        "__fsym_dsh_t3_chain_spinand": 6
+      }
+    }
   },
-  "difference": {
-    "image_changed": true,
-    "elf_changed": true,
-    "map_changed": true,
-    "defconfig_changed": true
-  },
-  "sandbox": {
-    "root": "/root/work/d21x-t3/tmp/t3-build-validation",
-    "variant_record": "/root/work/d21x-t3/tmp/t3-build-validation/logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/variant.json",
-    "validation_summary": "/root/work/d21x-t3/logs/t3-mini-native/build-validation.json",
-    "drivers_built": [
-      "qspi",
-      "spinand"
-    ],
-    "drivers_excluded": [
-      "spi",
-      "spinor"
-    ],
-    "result": "recordVariant accepted real variant artifacts with simulated=true logs; validateMiniNative(exclude=[spi,spinor], allowSimulated=true) ok=true -> qspi/spinand PASS, spi/spinor SKIP; default closeout rejects simulated record"
-  },
-  "pending_hw": [
-    "No flash / no serial capture / no board boot was performed.",
-    "qspi JEDEC-ID readback while spinand+NFTL filesystem is active is untested on hardware; bus sharing/timing may need adjustment.",
-    "spi: board has no QSPI1-4 BUS_SPI hardware (old run hardware-blocked); no readback command in this prototype.",
-    "spinor: no native spinor driver source and board is NAND (no SPI NOR); software rewrite + hardware pending.",
-    "Real closeout end-to-end on a live hm2b run with real boot log/captures not yet executed."
-  ]
+  "drivers": [
+    "qspi",
+    "spinand"
+  ],
+  "boot_evidence": {
+    "status": "PENDING-HW (no board capture yet at stage time)",
+    "required_marker": "DSH_MINI_NATIVE_BOOT mini-native-20261224T100457Z Dec 24 2026 18:04:57",
+    "required_readback": {
+      "qspi": "DSH_CHAIN qspi mini-native <positive-int>",
+      "spinand": "DSH_CHAIN spinand mini-native <positive-int>"
+    },
+    "capture_helper": "docs/t3-producer/t3-capture.mjs arm|capture"
+  }
 }

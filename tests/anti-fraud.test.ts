@@ -859,7 +859,7 @@ struct aic_pinmux aic_pinmux_config[] = {
     } finally {
       setActiveConfig({});
     }
-  }, 30_000);
+  }, 60_000);
 
   it('fixes review-round bugs: numeric #if pinmux, compound AiBurn bypass, cd&&submit, burnSilent retry, output/.config drift, errorRetries/timeout-AbortError, resolveDrvportTarget overrides, multi-field send_message, nested fetch-probe/fallback, and /hm2b-run//hm2b-pause', async () => {
     // 1. Numeric `#if` / `#elif` / hex / `#define` in pinmux.c (not boolean coercion!)

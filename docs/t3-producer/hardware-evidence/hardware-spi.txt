@@ -1,0 +1,54 @@
+T3 hardware-blocker evidence: SPI (spi) not present on this d21x NAND board
+generated_at_utc: 2026-12-24T07:00:11Z
+source_tree: /root/work/d21x-clean-test/code/luban-lite-d21x/luban/luban-lite (read-only inspection; also applies to variant copy /root/work/d21x-t3-r2)
+
+1) Board defconfig has QSPI0 wired to SPI NAND; no QSPI1-4 BUS_SPI controller is configured:
+$ grep -nE 'QSPI|BUS_SPI|SPINOR' target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig
+24:CONFIG_AIC_USING_QSPI0=y
+25:CONFIG_AIC_QSPI0_DEVICE_SPINAND=y
+194:# CONFIG_AIC_SPIENC_QSPI0 is not set
+
+2) drv_spi_native.c only instantiates a controller when AIC_USING_QSPIx && AIC_QSPIx_BUS_SPI are defined;
+   with none defined aic_spi_native_init() has an empty spi_controller[] (bus count 0):
+$ grep -n 'spi_controller\[\]' -B2 -A2 bsp/artinchip/drv/spi/drv_spi_native.c
+78-};
+79-
+80:static struct aic_spi_native_bus spi_controller[] = {
+81-#if defined(AIC_USING_QSPI1) && defined(AIC_QSPI1_BUS_SPI)
+82-    {
+$ grep -n 'int aic_spi_native_init' -A 28 bsp/artinchip/drv/spi/drv_spi_native.c | head -30
+671:int aic_spi_native_init(void)
+672-{
+673-    int ret = AIC_SPI_NATIVE_EOK;
+674-    int i;
+675-
+676-    if (g_aic_spi_native_inited)
+677-        return 0;
+678-
+679-    for (i = 0; i < (int)ARRAY_SIZE(spi_controller); i++) {
+680-        if (!spi_controller[i].lock_created) {
+681-            if (LOS_MuxCreate(&spi_controller[i].lock) != LOS_OK) {
+682-                ret = -AIC_SPI_NATIVE_ENOMEM;
+683-                return ret;
+684-            }
+685-            spi_controller[i].lock_created = true;
+686-        }
+687-        if (!spi_controller[i].xfer_sem_created) {
+688-            if (LOS_SemCreate(0, &spi_controller[i].xfer_sem) != LOS_OK) {
+689-                ret = -AIC_SPI_NATIVE_ENOMEM;
+690-                return ret;
+691-            }
+692-            spi_controller[i].xfer_sem_created = true;
+693-        }
+694-        spi_controller[i].owner = NULL;
+695-    }
+696-
+697-    g_aic_spi_native_inited = 1;
+698-    return ret;
+699-}
+
+3) Generated current-run plan Q/plans/spi.md says this board is not actually testable for T3:
+7:rt_n=72/loc=594/files=1 一致；class C3/T3；板仅 QSPI0+SPINAND 启动，drv_spi 注册 QSPI1-4 BUS_SPI，AIC_QSPI*_BUS_SPI 未设，故本板 T3 启动链标签不实际可测（advisory T2，verify 仍按 master T3）；AIC_QSPI_DRV_TEST 未开。
+
+Conclusion: spi is hardware/board-blocked on this NAND-only board (no QSPI1-4 BUS_SPI hardware/configuration;
+the variant mini-native image contains no dsh_t3_chain_spi command). It must be classified PENDING-HW/blocked (SKIP), never PASS.
