@@ -7,9 +7,9 @@ export type Facts = Record<string, unknown>;
 
 /** Shown both when the runner advances and when an interrupted step is resumed. */
 export const COVERAGE_HINTS: Record<string, string> = {
-  'driver-port': '以 logs/hm2b/<run_id>/driver-batch/ledger.json 与输出末尾 [DSH_NEXT] 工作单（driver/action/attempt/failure_class/files）逐款推进（$Q=logs/hm2b/<run_id>/driver-batch）：按 $Q/plans/<驱动>.md 写 logs/ab-plan/<驱动>.md（A/B 命令、参数、判据、L2 快照点、L3 事件，无 CLI 写明替代验收路径），补真实源码/回调/登记后执行 node "$Q/main.mjs" --compile 自动编译并取下一款；deferred 款用 --requeue <驱动>。仅通过 classifyBlocker 的硬件 blocker（kind+reason+可回查 evidence，无占位/残余/未完成语义）可隔离。',
+  'driver-port': '以 logs/hm2b/<run_id>/driver-batch/ledger.json 与输出末尾 [DSH_NEXT] 工作单（driver/action/attempt/failure_class/files）逐款推进（$Q=logs/hm2b/<run_id>/driver-batch）：按 $Q/plans/<驱动>.md 写 logs/ab-plan/<驱动>.md（A/B 命令、参数、判据、L2 快照点、L3 事件，无 CLI 写明替代验收路径），补真实源码/回调/登记后执行 node "$Q/main.mjs" --compile 自动编译并取下一款；deferred 款用 --requeue <驱动>。仅通过 classifyBlocker 的硬件 blocker（kind+reason+可回查 evidence，无占位/残余/未完成语义）可隔离。以全清单迁移为目标，board_limited 仍须迁移，probe_repair 先修复再 --compile。',
   build: '从本次 ELF 核查计划中的 A/B 命令是否成对入链（node "$Q/main.mjs" --elf <ELF>）。ab_coexist.pass=false 时先修复注册、配置或链接裁剪并重编；按 ledger/[DSH_NEXT] 处理链接/purity 未通过款。',
-  integrate: '挂载各驱动的 AIC_NATIVE_DEVICE_INIT 和 aic_native_dev_register。用重链后镜像的 nm 与真实注册结果核对，禁止按 expected_names 生成注册表。',
+  integrate: '挂载各驱动的 AIC_NATIVE_DEVICE_INIT 和 aic_native_dev_register。用重链后镜像的 nm 与真实注册结果核对，禁止按 expected_names 生成注册表。全量按本轮 migration_coverage 逐款核对真实注册，保留 [aic_native_dev] 名称 refcnt=… inited=… 的原始日志。',
   consume: '检查消费面引用的头文件，禁止通过宏或包装函数把原生 API 转回 rt_*。接入实际原生实现后重编复核。',
   cases: '先对照 logs/ab-plan/ 查缺项，再按计划成对采集 A/B（node "$Q/main.mjs" 仅续测缺项）。T1 每款须覆盖 L1、L2 双快照和 L3 行为事件。未执行的场景先补跑，禁止用整批 scenario_gaps 或硬件 SKIP 代替；仅通过 classifyBlocker 的硬件 blocker 可作逐款豁免。比对失败按 retry-<scenario>.json 走受支持回退重测。',
   'green-compare': '逐条用 cases.ab_runs 的同一对日志进行比对。T1 按驱动汇总 L1/L2/L3，缺层先补测。每项归一化豁免须有计划或知识库依据。',
@@ -131,6 +131,16 @@ export function blockerEvidenceCandidates(evidence: unknown): string[] {
   return out;
 }
 
+function projectFile(root: string, file: string): boolean {
+  try {
+    const relative = path.relative(fs.realpathSync(root), fs.realpathSync(file));
+    return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) &&
+      !path.isAbsolute(relative) && fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * True when the blocker carries at least one evidence path that exists relative
  * to `root` (or an absolute path). Without a root only the syntactic path is
@@ -148,7 +158,7 @@ export function blockerEvidenceExists(entry: unknown, options: BlockerClassifica
         ? path.join(os.homedir(), candidate.slice(2))
         : candidate;
       const abs = path.isAbsolute(expanded) ? expanded : path.resolve(root, expanded);
-      return fs.existsSync(abs);
+      return projectFile(root, abs);
     } catch {
       return false;
     }
@@ -296,11 +306,13 @@ export function hasBootChainProof(equivalence: unknown, evidence: unknown): bool
 
 function resolveT3Artifact(root: string, variantDir: string, rel: unknown): string | null {
   if (typeof rel !== 'string' || !rel.trim()) return null;
-  const raw = rel.trim();
-  if (path.isAbsolute(raw)) return fs.existsSync(raw) ? raw : null;
+  let raw = rel.trim();
+  // Absolute Linux log references in a WSL variant live under the same UNC share.
+  const share = /^(\\\\(?:wsl\.localhost|wsl\$)\\[^\\]+)\\/i.exec(root)?.[1];
+  if (share && raw.startsWith('/')) raw = path.win32.join(share, raw);
   for (const base of [root, variantDir]) {
     const abs = path.resolve(base, raw);
-    if (fs.existsSync(abs)) return abs;
+    if (projectFile(root, abs)) return abs;
   }
   return null;
 }
@@ -329,6 +341,7 @@ export function t3VariantIssues(
   const issues: string[] = [];
   const relVariant = `logs/hm2b/${runId}/driver-batch/mini-native/variant.json`;
   const absVariant = path.join(root, relVariant);
+  if (!projectFile(root, absVariant)) return [`缺本轮独立 mini-native 变体记录（${relVariant}）`];
   const variantDir = path.dirname(absVariant);
   let variant: Facts | null = null;
   try {
@@ -434,6 +447,34 @@ export function missingT2Proof(
     String(row.verdict).toUpperCase() === 'PASS')) missing.push('HAL 序列审查');
   if (burn && (!burn.boot_version || Number((burn.shell_probe as Facts)?.bytes) === 0)) missing.push('启动记录');
   return missing;
+}
+
+/** Independent of board verdicts. Count only the same objects across both
+ * migration steps, the HAL review and, once available, the H-06 registry. */
+export function migratedDrivers(port: Facts, build: Facts | undefined, inventory: Facts[], registered?: string[]): string[] {
+  const reviewed = new Set(records(port.hal_seq).filter(r => r.verdict === 'PASS')
+    .map(r => driverName(r) || inferDriverNameFromPath(String(r.native ?? ''))));
+  const passing = (rows: unknown) => new Set(records(rows).filter(r => r.verdict === 'PASS' && r.obj && r.nm_output)
+    .map(r => String(r.obj).replaceAll('\\', '/')));
+  const objects = passing(port.purity);
+  const linked = new Set<string>();
+  for (const obj of build ? passing(build.purity_objects) : objects) {
+    if (!objects.has(obj)) continue;
+    const driver = /\/drv\/([a-z0-9_]+)\/[^/]+\.o$/i.exec(obj)?.[1] ?? inferDriverNameFromPath(obj);
+    if (driver) linked.add(driver);
+  }
+  const names = (facts: Facts) => {
+    const list = (facts.migration_coverage as Facts | undefined)?.drivers;
+    return new Set(Array.isArray(list) ? list : []);
+  };
+  const ported = names(port);
+  const built = build ? names(build) : ported;
+  const mounted = registered ? new Set(registered) : null;
+  return [...new Set(inventory.filter(row => {
+    const name = driverName(row);
+    return name && ported.has(name) && built.has(name) && (!mounted || mounted.has(name)) && linked.has(name) &&
+      (row.class === 'C0' || reviewed.has(name));
+  }).map(driverName))].sort();
 }
 
 export function coverageWarnings(facts: Record<string, Facts>): string[] {

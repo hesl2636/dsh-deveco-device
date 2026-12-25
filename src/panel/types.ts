@@ -303,6 +303,8 @@ export interface DriverBatchOverlay {
 }
 
 export interface DriverMatrixState {
+  /** Same drivers verified by both migration steps and registered at integration. */
+  migrated?: number;
   source: 'inventory' | 'platform-master' | 'none';
   total: number;
   verified: number;

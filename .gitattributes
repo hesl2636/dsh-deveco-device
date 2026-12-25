@@ -2,3 +2,5 @@
 tests/fixtures/review-legacy/** binary
 assets/drvport/manifest.json text eol=lf
 *.sha256 text eol=lf
+scripts/drvport-overlay/** text eol=lf
+assets/driver-batch/** text eol=lf

@@ -120,7 +120,7 @@ export function buildInlineParallelTriggerHint(
     `- 如需并行加速，可替代 \`tasks/migrate-driver-port.md\` 的单线程写法调用 \`oh_drvport_parallel\`（action="run", step_id="${nextStepId}", mode="${recMode}"）在当前批内拆片执行；复杂驱动或遇到异常时建议直接由主控串行完成。`,
     '- 负载均衡建议：体量特别大的重度驱动（如 `display`）建议单独划为独立分片，避免与大量其他驱动捆绑造成长尾拖慢。',
     recMode === 'scoped_write'
-      ? '- **写域与波次后必验规约**：严格按 `C0 → C1 → C2 → C3` 批间顺序推进（同波次严禁跨批混派；`write_paths` 必须带 `.drvport/evidence/fetch.json` 实际 SDK 前缀）。**因分片无 Shell 权限，每波次返回后主控必须逐款补跑 `nm -u`、`hal-seq` 差异、`node .drvport/platforms/<platform>/tools/native-static-check.mjs` 与增量 `.o` 编译验证，全部通过再开下一批**；单驱动确属硬件/厂商缺陷时仅隔离回滚该款并留痕 `SKIP`，全部批次收束后再统一合入并提交一次 `hm2b submit`。'
+      ? '- **写域与波次后必验规约**：严格按 `C0 → C1 → C2 → C3` 批间顺序推进（同波次严禁跨批混派；`write_paths` 必须带 `.drvport/evidence/fetch.json` 实际 SDK 前缀）。**因分片无 Shell 权限，每波次返回后主控必须逐款补跑 `nm -u`、`hal-seq` 差异、`node .drvport/platforms/<platform>/tools/native-static-check.mjs` 与增量 `.o` 编译验证，全部通过再开下一批**；板测受限仍保留驱动并完成迁移，按台账仅隔离确认无法迁移的款，全部批次收束后再统一合入并提交一次 `hm2b submit`。'
       : '- 将目标驱动或模块均分给多个 `readonly` 分片并发分析，主控复核证据落盘后汇总产出并只提交一次 `hm2b submit`。',
   ].join('\n');
 }
@@ -176,7 +176,7 @@ export function buildAiBurnRecoveryHint(input: AiBurnRecoveryHintInput): string 
 
 function stepReminder(nextStepId: string): string | null {
   if (nextStepId === 'driver-port') {
-    return '[DSH 步骤契约提示 — `driver-port`] 默认按 `C0 → C1 → C2 → C3` 单代理逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；个别驱动确属硬件/厂商源码缺陷硬阻塞时隔离回滚该款并留痕记后续 `SKIP`，勿调用全局 `hm2b pause`。';
+    return '[DSH 步骤契约提示 — `driver-port`] 默认按 `C0 → C1 → C2 → C3` 单代理逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；全量按清单逐一完成源码、链接和 H-06 注册，匹配的 VE、WRI、SDMC、I2S 由执行器生成并重编。board_limited 只限制板测，保留并继续迁移该款。probe_repair 按对应计划修复后 --compile，勿调用全局 `hm2b pause`。';
   }
   if (nextStepId === 'build') {
     return '[DSH 步骤契约提示 — `build`] 编译前务必核查**最新 `$SDK/.config`** 对照板级 `pinmux.c` 无引脚复用冲突（如 `GPAI0/PSADC0` 覆盖 `PA.0 UART0_TX`、`DVP/GMAC0/UART3/CAP0` 碰撞 `PE.0–PE.10`），并确认未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。';

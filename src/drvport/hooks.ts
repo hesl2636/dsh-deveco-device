@@ -394,12 +394,12 @@ function buildStepContinuationHints(stepId: string, sessionId: string, target: D
   const recMode = RECOMMENDED_PARALLEL_STEPS[stepId];
   if (parallelSettings.enabled && recMode) {
     hints.push(
-      `[DSH 可选并发加速提示：当前会话已显式开启并发模式（上限 ${parallelSettings.maxConcurrency}）。在 \`${stepId}\` 批内如有多款驱动/模块可调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）拆片加速，复杂驱动仍建议主控串行；因分片无 Shell 权限，每波返回后主控**必须**逐款补跑 \`nm -u\`、\`hal-seq\`、\`native-static-check.mjs\` 与增量 \`.o\` 编译验证再开下一批。单驱动遇硬件/厂商源码硬阻塞时仅隔离跳过该款并留痕、勿调用全局 pause。]`,
+      `[DSH 可选并发加速提示：当前会话已显式开启并发模式（上限 ${parallelSettings.maxConcurrency}）。在 \`${stepId}\` 批内如有多款驱动/模块可调用 \`oh_drvport_parallel\`（action="run", step_id="${stepId}", mode="${recMode}"，\`write_paths\` 须含 \`.drvport/evidence/fetch.json\` 实际 SDK 前缀）拆片加速，复杂驱动仍建议主控串行；因分片无 Shell 权限，每波返回后主控**必须**逐款补跑 \`nm -u\`、\`hal-seq\`、\`native-static-check.mjs\` 与增量 \`.o\` 编译验证再开下一批。板测受限仍须继续迁移，仅隔离台账确认 hardware_blocked 的款并留痕，勿调用全局 pause。]`,
     );
   }
   if (stepId === 'driver-port' && !parallelSettings.enabled) {
     hints.push(
-      '[DSH 默认单代理逐款验收提示：以 `logs/hm2b/<run_id>/driver-batch/ledger.json` 与 `[DSH_NEXT]` 工作单为准逐款推进（`$Q=logs/hm2b/<run_id>/driver-batch`）：读取 `$Q/plans/<driver>.md`、`$Q/static/<driver>/map.txt` 后补齐源码/回调/登记，执行 `node "$Q/main.mjs" --compile` 自动增量编译并取下一款；`deferred` 款用 `--requeue <driver>` 重新入队，只有通过 `classifyBlocker` 的硬件 blocker（kind+reason+可回查 evidence）才能隔离，占位/残余/未完成/覆盖缺口必须重写，切勿全局 pause。]',
+      '[DSH 默认单代理逐款验收提示：以 `logs/hm2b/<run_id>/driver-batch/ledger.json` 与 `[DSH_NEXT]` 工作单为准逐款推进（`$Q=logs/hm2b/<run_id>/driver-batch`）：读取 `$Q/plans/<driver>.md`、`$Q/static/<driver>/map.txt` 后补齐源码/回调/登记，执行 `node "$Q/main.mjs" --compile` 自动增量编译并取下一款；`deferred` 款用 `--requeue <driver>` 重新入队，按全清单逐款迁移，board_limited 仍须迁移，probe_repair 先修复并重编。只有通过 `classifyBlocker` 的硬件 blocker（kind+reason+可回查 evidence）才能隔离，占位/残余/未完成/覆盖缺口必须重写，切勿全局 pause。]',
     );
   }
   if (stepId === 'build') {
@@ -769,7 +769,7 @@ export async function handleTurnStopping(params: {
       hints.push(
         `[防卡死续推指令 — 步骤 \`${stepId}\` 连续第 ${stallCount + 1}/${perStepCap} 次零进展唤醒]`,
         `检测到你上一轮未执行有效工具推进、未调用 \`hm2b submit\` 且未调用 \`hm2b pause\` 就结束了回复，导致 run 停在 \`running\` 态空转。请立即执行实际动作，严禁只发文字说明就停住：`,
-        `1. 若本步仍可推进：按 Plan A 与下方 \`[DSH 逐款续推]\` / \`[DSH_NEXT]\` 工作单执行（\`$Q=logs/hm2b/<run_id>/driver-batch\`）。\`action=author\` 时读 \`$Q/plans/<driver>.md\` 与 \`$Q/static/<driver>/map.txt\` 补齐源码/回调/登记后执行 \`node "$Q/main.mjs" --compile\`；\`action=compile\` 直接执行 \`--compile\` 自动编译并取下一款；\`deferred\` 款用 \`node "$Q/main.mjs" --requeue <driver>\` 重新入队。仅通过共享硬件 blocker 判定（kind+reason+可回查 evidence）的款可隔离，占位/残余/未完成/覆盖缺口必须重写；勿调用全局 pause。整步收束后提交 \`node .hm2b/bin/hm2b.js submit --step ${stepId}\`；`,
+        `1. 若本步仍可推进：按 Plan A 与下方 \`[DSH 逐款续推]\` / \`[DSH_NEXT]\` 工作单执行（\`$Q=logs/hm2b/<run_id>/driver-batch\`）。\`action=author\` 时读 \`$Q/plans/<driver>.md\` 与 \`$Q/static/<driver>/map.txt\` 补齐源码/回调/登记后执行 \`node "$Q/main.mjs" --compile\`；\`action=compile\` 直接执行 \`--compile\` 自动编译并取下一款；\`deferred\` 款用 \`node "$Q/main.mjs" --requeue <driver>\` 重新入队。清单中每款可用驱动均须完成迁移并注册，board_limited 仍须迁移，probe_repair 先修复再编译。仅通过共享硬件 blocker 判定（kind+reason+可回查 evidence）的款可隔离，占位/残余/未完成/覆盖缺口必须重写；勿调用全局 pause。整步收束后提交 \`node .hm2b/bin/hm2b.js submit --step ${stepId}\`；`,
         `2. 仅当确属阻塞整条流水线的全局人工事项（如整板断连/需物理按键进入 BROM/需用户决策）无法继续时，**必须立即执行** \`node .hm2b/bin/hm2b.js pause --session-id ${JSON.stringify(sessionId)} --wait-for-user --reason-code <hardware_missing|code_failure|user_decision> --note "<明确原因>"\` 后再停止。`,
       );
     }
@@ -1622,7 +1622,7 @@ export function registerDrvportHooks(ctx: Context): () => void {
           ...(argDistro ? { distroOverride: argDistro } : {}),
           ...(effectiveDir ? { linuxWorkdirOverride: effectiveDir } : {}),
         });
-        if (workerAgentId && (submitStep === 'driver-port' || submitStep === 'build')) {
+        if (workerAgentId && (submitStep === 'driver-port' || submitStep === 'build' || submitStep === '__unknown__')) {
           const error = await runDriverBatch(submitTarget, workerAgentId, exec.signal, { prepareStep: submitStep });
           if (error) return { kind: 'deny', reason: error,
             info: { name: 'DrvportBatchError', code: 'DRVPORT_BATCH_PREPARATION', reason: error } };

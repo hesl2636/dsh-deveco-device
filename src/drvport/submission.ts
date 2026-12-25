@@ -2,7 +2,7 @@ import type { AntiFraudVerdict } from './anti-fraud.js';
 import {
   boardResults, classifyBlocker, coverageWarnings, driverName, hasBootChainProof, hasConsumerFallback,
   hasRegistryFixture, inferDriverNameFromPath, isCoverageGap, isPlannedSkip, mismatchedPairs,
-  missingLevels, missingT2Proof, records, SOFTWARE_INCOMPLETE_RE, t3VariantIssues, type Facts,
+  migratedDrivers, missingLevels, missingT2Proof, records, SOFTWARE_INCOMPLETE_RE, t3VariantIssues, type Facts,
 } from './coverage.js';
 
 export interface SubmissionEvidence {
@@ -13,6 +13,8 @@ export interface SubmissionEvidence {
   plans: string[];
   targetDrivers?: string[];
   integrationText?: string;
+  registryDrivers?: string[];
+  fullRoster?: boolean;
   missingSymbols?: string[];
   missingCommands?: string[];
   adapter?: string;
@@ -176,6 +178,25 @@ export function validateSubmission(step: string, data: SubmissionEvidence): Anti
   if (step === 'consume' && (data.adapter || hasConsumerFallback(JSON.stringify(f.notes ?? '')))) {
     return block('DRVPORT_INCOMPLETE_CONSUME_BLOCKED', '原生接口仍转发到 RT：' + (data.adapter || '见 consume.notes') +
       '。请接入真实原生实现或 H-06 分发，核查消费面和头文件并重新构建。');
+  }
+  if (data.fullRoster && ['driver-port', 'build', 'integrate', 'closeout'].includes(step)) {
+    const port = data.facts['driver-port'] ?? {};
+    const unavailable = (port.migration_coverage as Facts | undefined)?.unavailable;
+    const excluded = new Set(records(port.blocked_drivers).filter(b =>
+      Array.isArray(unavailable) && unavailable.includes(driverName(b)) &&
+      classifyBlocker(b, blockerOptions(data)).hardware).map(driverName));
+    const required = data.inventory.map(driverName).filter(n => !excluded.has(n));
+    const integrate = data.facts.integrate ?? {};
+    const expected = new Set(Array.isArray(integrate.expected_names) ? integrate.expected_names : []);
+    const registered = step === 'integrate' || step === 'closeout'
+      ? (data.registryDrivers ?? []).filter(name => expected.has(name)) : undefined;
+    const migrated = migratedDrivers(port, step === 'driver-port' ? undefined : data.facts.build ?? {}, data.inventory, registered);
+    const missing = required.filter(n => !migrated.includes(n));
+    if (missing.length) {
+      return block('DRVPORT_MIGRATION_INCOMPLETE', '本轮 ' + step + ' 缺项 ' + missing.join('、') +
+        '。核对逐款计划、对象、HAL' + (step === 'driver-port' ? '' : '、map') +
+        (registered ? '和 H-06 实际注册日志。' : '，执行 --prepare 后继续。'));
+    }
   }
   if (step === 'closeout') {
     if (data.staleFinal) return block('DRVPORT_STALE_FINAL', '终态表属于其他 run，请从本轮证据重新收集。');

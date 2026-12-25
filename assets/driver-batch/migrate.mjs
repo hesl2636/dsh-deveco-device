@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, execute, exists, facts, firstToken, hardwareBlockedSet, json, local, read, tool, write } from './common.mjs';
+import { check, execute, exists, facts, firstToken, json, local, read, sha, tool, write } from './common.mjs';
+import { dependencies, migrationPolicy } from './migration-policy.mjs';
 import { rowStatus } from './ledger.mjs';
 
 function outputDir(sdk) {
@@ -100,6 +101,12 @@ export async function inspect(ctx, plan, build = null, options = {}) {
   const { compile: mayCompile = false, readOnly = false, skipCompile = null, compileInfo = null } = options;
   const trustCompile = options.trustCompile instanceof Set ? options.trustCompile : new Set();
   const { sdk, rows } = plan;
+  // SCons compares content, so regenerating an identical header need not touch
+  // the object. Carry the actual input/output digests across build and cases.
+  const receiptPath = 'logs/hm2b/' + ctx.id + '/driver-batch/migration.json';
+  const previous = json(receiptPath, []);
+  const receipts = new Map((Array.isArray(previous) ? previous : [])
+    .filter(r => r.status === 'verified' && r.compiled).map(r => [r.driver, r.compiled]));
   const { checkPurity } = await tool('native-purity');
   const { extractHalCalls } = await tool('tools-lib');
   const { compareSeqs, judgeFuncSet } = await tool('hal-seq-diff');
@@ -113,7 +120,7 @@ export async function inspect(ctx, plan, build = null, options = {}) {
   const linked = new Set([...map.matchAll(/0x0*[1-9a-fA-F]\w*\s+0x0*[1-9a-fA-F]\w*\s+(\S+\.o)\s*$/gm)].map(m => m[1]));
   const dirs = (fs.existsSync(sdk + '/output') ? fs.readdirSync(sdk + '/output', { withFileTypes: true }) : [])
     .filter(d => d.isDirectory() && !/bootloader|native/i.test(d.name)).map(d => sdk + '/output/' + d.name);
-  const blocked = hardwareBlockedSet(port);
+  const { excluded: blocked, board, problems } = options.policy ?? migrationPolicy(plan, port);
   const compileEnabled = ctx.step === 'driver-port' && mayCompile && !readOnly;
   const results = [];
 
@@ -127,6 +134,7 @@ export async function inspect(ctx, plan, build = null, options = {}) {
       compile: { needed: false, attempted: false, ok: null, log: null },
       plan: ctx.dir + '/plans/' + n + '.md', missing: [], files: [],
     };
+    if (!isolated && board.has(n)) row.board_limit = board.get(n);
     results.push(row);
     const add = (code, message) => {
       if (!row.codes.includes(code)) row.codes.push(code);
@@ -135,6 +143,7 @@ export async function inspect(ctx, plan, build = null, options = {}) {
     // A compile attempted in an earlier round of this same invocation stays
     // recorded on the re-analyzed row (so a failure is not mistaken for
     // "never compiled" and retried in a tight loop).
+    if (problems.has(n)) add('probe_repair', problems.get(n));
     const priorCompile = compileInfo?.get(n);
     if (priorCompile?.attempted) {
       Object.assign(row.compile, priorCompile);
@@ -267,8 +276,17 @@ export async function inspect(ctx, plan, build = null, options = {}) {
       // A row verified on an unchanged source_sig is trusted: SCons may decide
       // an object is up-to-date even when a touched source mtime is newer, so
       // do not let mtime-only changes force recompiles / compile_missing.
-      const stale = (o, files) => !o || !exists(o) ||
-        (!trustCompile.has(n) && files.some(f => fs.statSync(f).mtimeMs > fs.statSync(o).mtimeMs));
+      const prior = receipts.get(n);
+      const inputs = [...new Set([...targets, sdk + '/.config', ...dependencies(sdk, n),
+        sdk + '/bsp/artinchip/include/drv/aic_drv_dsh_ab_native.h'])];
+      const signature = () => Object.fromEntries(inputs.map(f => [f, exists(f) ? sha(f) : null]));
+      const sameInputs = prior && JSON.stringify(prior.sources) === JSON.stringify(signature());
+      const stale = (o, files) => {
+        if (!o || !exists(o)) return true;
+        if (sameInputs && prior.objects[o] === sha(o)) return false;
+        if (!prior && trustCompile.has(n)) return false;
+        return files.some(f => fs.statSync(f).mtimeMs > fs.statSync(o).mtimeMs);
+      };
       const headers = (r.files ?? []).filter(f => f.endsWith('.h'));
       const needsCompile = () => stale(obj, r.wave === 'C0' ? [r.native] : [r.native, ...headers]) || stale(testObj, [r.test, ...headers]);
       const authorBlocked = row.codes.some(code => code !== 'compile_missing' && code !== 'compile_failed');
@@ -313,6 +331,10 @@ export async function inspect(ctx, plan, build = null, options = {}) {
         continue;
       }
 
+      if (ctx.step === 'driver-port' && !isolated && !row.issues.length && exists(testObj)) {
+        row.compiled = { sources: signature(), objects: { [obj]: sha(obj), [testObj]: sha(testObj) } };
+      }
+
       // ---- object purity ----
       try {
         const raw = nm(sdk, obj);
@@ -335,7 +357,12 @@ export async function inspect(ctx, plan, build = null, options = {}) {
         try {
           const rel = path.relative(sdk, obj).replaceAll('\\', '/');
           if (!linked.has(rel) && !linked.has(obj) && !linked.has(path.resolve(obj))) add('link_missing', '本次 map 缺有效链接段');
-          if (!build.purity_objects?.some(p => p && p.obj && local(p.obj) === obj && p.verdict === 'PASS')) add('build_purity', '补 build.purity_objects');
+          const entries = (build.purity_objects ?? []).filter(p => p?.obj && local(p.obj) === obj);
+          if (!isolated && !entries.length && options.collectPurity && row.purity?.verdict === 'PASS' && !row.issues.length) {
+            row.add_build_purity = true;
+          } else if (!entries.length || entries.some(p => p.verdict !== 'PASS')) {
+            add('build_purity', '补 build.purity_objects');
+          }
         } catch (error) { add('build_purity', '构建纯度/链接核对失败：' + error.message); }
       }
     } catch (error) {
@@ -344,11 +371,12 @@ export async function inspect(ctx, plan, build = null, options = {}) {
     row.status = rowStatus(row, isolated);
   }
 
+  const verified = results.filter(r => r.status === 'verified').length;
   if (readOnly) {
-    console.log('源码和构建复核 ' + (results.length - results.filter(r => r.issues.length).length) + '/' + results.length + '（只读，未写入文件）');
+    console.log('源码和构建复核 ' + verified + '/' + results.length + '（只读，未写入文件）');
   } else {
     const pathName = write(ctx.dir + '/migration.json', results);
-    console.log('源码和构建复核 ' + (results.length - results.filter(r => r.issues.length).length) + '/' + results.length + '，逐款结果 ' + pathName);
+    console.log('源码和构建复核 ' + verified + '/' + results.length + '，逐款结果 ' + pathName);
   }
   return results;
 }
@@ -363,7 +391,7 @@ export function linkReport(ctx, plan, file) {
   const port = facts('driver-port', ctx.id, true);
   // Only valid hardware blockers (existing evidence + hardware semantics) may
   // omit their planned commands; software gaps (display/dce/spinor) stay required.
-  const blocked = hardwareBlockedSet(port);
+  const blocked = migrationPolicy(plan, port).excluded;
   const commands = plan.rows.flatMap(r => r.probe && !blocked.has(r.driver)
     ? [r.probe, ...(r.extra ?? [])].flatMap(p => [p.a, p.b]) : []).map(cmd => String(cmd ?? '').trim()).filter(Boolean);
   check(commands.length, '构建缺少可运行的对照组');

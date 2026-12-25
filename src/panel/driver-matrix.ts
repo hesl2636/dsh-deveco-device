@@ -12,7 +12,7 @@
 import {
   HARDWARE_BLOCKER_KINDS, SOFTWARE_INCOMPLETE_RE, boardResults, classifyBlocker, coverageWarnings,
   driverName, hasBootChainProof, inferDriverNameFromPath, isCoverageGap, isPlannedSkip,
-  looksLikeHardwareReason, mismatchedPairs, missingLevels, missingT2Proof, records,
+  looksLikeHardwareReason, migratedDrivers, mismatchedPairs, missingLevels, missingT2Proof, records,
 } from '../drvport/coverage.js';
 export { inferDriverNameFromPath } from '../drvport/coverage.js';
 import type {
@@ -989,8 +989,12 @@ export function buildDriverMatrix(
   const source: DriverMatrixState['source'] =
     inventory.length > 0 ? 'inventory' : Object.keys(masterData).length > 0 ? 'platform-master' : 'none';
 
+  const expected = stepStrictlyDone.has('integrate') ? stepFacts.integrate?.expected_names : null;
+  const migration = dpFacts && buildFacts?.migration_coverage && Array.isArray(expected)
+    ? migratedDrivers(dpFacts, buildFacts, inventory, expected).length : undefined;
   return {
     source,
+    ...(migration !== undefined ? { migrated: migration } : {}),
     total: items.length,
     verified: items.filter((d) => d.stage === 'verified').length,
     built: items.filter((d) => d.stage === 'built').length,

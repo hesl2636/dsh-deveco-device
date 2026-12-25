@@ -1016,7 +1016,7 @@ it('closeout re-validates hardware blockers: a software gap can never become a h
   } finally { process.chdir(ORIGINAL_CWD); }
   // A real evidence-backed hardware blocker (spi) remains a recorded SKIP.
   const hardware = make({ status: 'blocked', reason: '该板缺少 SPI NOR 硬件', evidence: 'logs/diag.md',
-    blocker: { driver: 'spi', reason: '该板缺少 SPI NOR 硬件', evidence: 'logs/diag.md' } });
+    blocker: { driver: 'spi', kind: 'board_variant', reason: '该板缺少 SPI NOR 硬件', evidence: 'logs/diag.md' } });
   hardware.write('logs/diag.md', 'the board lacks SPI NOR');
   process.chdir(hardware.root);
   try {
@@ -1025,6 +1025,13 @@ it('closeout re-validates hardware blockers: a software gap can never become a h
   const out = hardware.read('.drvport/native-final-state.json');
   expect(out.drivers).toHaveLength(2);
   expect(out.drivers.find((d: any) => d.driver === 'spi')).toMatchObject({
-    verdict: 'SKIP', status_basis: 'env_limited_recorded', evidence: ['logs/diag.md'] });
+    verdict: 'SKIP', kind: 'board_variant', status_basis: 'env_limited_recorded', evidence: ['logs/diag.md'] });
   expect(out.drivers.find((d: any) => d.driver === 'dma').verdict).toBe('PASS');
+  hardware.write('.drvport/evidence/driver-port.json', {
+    step: 'driver-port', run_id: 'R1', platform: 'd21x', facts: { blocked_drivers: [] },
+  });
+  process.chdir(hardware.root);
+  try {
+    expect(() => verify.closeout(ctx, hardware.read(dir + '/plan.json'))).toThrow(/板测限制与本轮迁移记录不符/);
+  } finally { process.chdir(ORIGINAL_CWD); }
 });

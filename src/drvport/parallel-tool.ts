@@ -116,7 +116,7 @@ function formatWaveResult(res: ParallelWaveResult): string {
     if (hardBlocked.length > 0 && otherIncomplete.length === 0) {
       lines.push(
         '',
-        `本波次包含硬件/厂商源码受限硬阻塞分片（${hardBlocked.map((w) => w.shardId).join(', ')}），请立即隔离并仅清理上述受限分片的半成品改动、登记为后续 SKIP 证据；**保留并直接推进其余正常完成分片**（${completedIds.join(', ') || '无'}），切勿回滚整波或因单驱动硬件/厂商缺陷调用全局 hm2b pause。`,
+        `本波次包含硬件/厂商源码受限硬阻塞分片（${hardBlocked.map((w) => w.shardId).join(', ')}），请核对逐款台账，board_limited 只限制板测，保留改动并继续迁移该款，只有 hardware_blocked 可隔离留证；**保留并直接推进其余正常完成分片**（${completedIds.join(', ') || '无'}），切勿回滚整波或因单驱动硬件/厂商缺陷调用全局 hm2b pause。`,
       );
     } else {
       const retryIds = res.workers
@@ -124,7 +124,7 @@ function formatWaveResult(res: ParallelWaveResult): string {
         .map((w) => w.shardId);
       lines.push(
         '',
-        `本波次未全部完成。已保留正常完成分片（${completedIds.join(', ') || '无'}），请先核查阻塞/失败分片（${retryIds.join(', ') || '父任务已取消'}）：属外部硬件或厂商源码硬阻塞的驱动直接隔离留痕记 SKIP，其余异常分片按需清理脏文件后单独重跑。`,
+        `本波次未全部完成。已保留正常完成分片（${completedIds.join(', ') || '无'}），请先核查阻塞/失败分片（${retryIds.join(', ') || '父任务已取消'}）：仅隔离台账确认 hardware_blocked 的款，板测受限仍须迁移，其余异常分片按需清理脏文件后单独重跑。`,
       );
     }
   } else if (res.auditWarnings.length > 0) {

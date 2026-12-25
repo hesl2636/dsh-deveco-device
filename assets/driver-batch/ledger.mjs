@@ -1,3 +1,4 @@
+import { dependencies } from './migration-policy.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,7 @@ export const STATUSES = ['pending', 'needs_author', 'needs_compile', 'compile_fa
 export const COMPILE_CODES = new Set(['compile_missing', 'compile_failed']);
 // Primary failure class when a row has several codes.
 export const FAILURE_PRIORITY = [
-  'hardware_blocker', 'missing_files', 'registration', 'missing_callbacks', 'missing_chain', 'static_check', 'hal_mismatch',
+  'hardware_blocker', 'probe_repair', 'missing_files', 'registration', 'missing_callbacks', 'missing_chain', 'static_check', 'hal_mismatch',
   'compile_failed', 'link_missing', 'build_purity', 'purity', 'compile_missing', 'config_missing', 'inspect_error',
 ];
 const WAVE_ORDER = { C0: 0, C1: 1, C2: 2, C3: 3 };
@@ -68,7 +69,14 @@ export function sourceSignature(ctx, plan, row) {
     baseline: row.baseline, chain: row.chain, probe: row.probe, extra: row.extra, registration: row.registration,
   };
   put('plan', JSON.stringify(planRow));
-  const files = new Set();
+  const files = new Set(dependencies(plan.sdk, row.driver));
+  const blockerFile = '.drvport/evidence/driver-port.json';
+  if (exists(blockerFile)) {
+    const port = JSON.parse(fs.readFileSync(blockerFile, 'utf8'));
+    const limits = port.run_id === ctx.id ? port.facts?.blocked_drivers : null;
+    const entry = Array.isArray(limits) && limits.find(b => b?.driver === row.driver);
+    if (entry) put('blocker', JSON.stringify(entry));
+  }
   for (const f of [row.orig, row.native, row.test, ...(row.files ?? []),
     ctx.dir + '/plans/' + row.driver + '.md', 'logs/ab-plan/' + row.driver + '.md',
     ctx.dir + '/registrations.json', '.drvport/native-ab-registrations.json']) if (f) files.add(f);
@@ -243,6 +251,7 @@ export function makeLedger({
         (!['verified', 'hardware_blocked', 'pending'].includes(status) && attempts >= maxAttempts),
       failure_class, codes, issues: status === 'verified' ? [] : rowIssues, source_sig: sig,
       artifacts, files: [...new Set(row.files ?? r.files ?? [])], missing: [...new Set(row.missing ?? [])],
+      board_limit: row.board_limit ?? null,
       blocker, next_action: 'none', last_attempt_at, last_progress_at, updated_at: now,
     };
   }

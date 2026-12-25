@@ -1161,6 +1161,9 @@ export function createDrvportPanelComponent(React: ReactLike, api: PanelClientAp
               `上板PASS ${dm.verified}${dm.terminalPass ? ` · 终态PASS ${dm.terminalPass}` : ''} · 进行中 ${dm.inProgress}${dm.skipped ? ` · 受限跳过 ${dm.skipped}` : ''} · 阻塞 ${dm.blocked} · 待开始 ${dm.pending}`,
             ),
           ),
+          dm.migrated !== undefined
+            ? h('div', { style: styles.muted }, `迁移核验并注册 ${dm.migrated}/${dm.total} 款（板测另计）`)
+            : null,
           dm.levels && (dm.incomplete || dm.levels.l1 || dm.levels.l2 || dm.levels.l3)
             ? h('div', { style: styles.muted }, `各层通过款数  L1 输出 ${dm.levels.l1} · L2 快照 ${dm.levels.l2} · L3 事件 ${dm.levels.l3}`)
             : null,

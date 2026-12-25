@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import {
-  active, check, exists, facts, hardwareBlockers, json, local, sha, timestamp, upgradeLegacyAbHeader, write,
+  active, check, exists, facts, json, local, sha, timestamp, upgradeLegacyAbHeader, write,
 } from './common.mjs';
+import { migrationPolicy, migrationProof, fullMigration, repairGeneratedInit } from './migration-policy.mjs';
+import { installMeasuredProbes } from './probe-recipes.mjs';
 import { makePlan, handoff } from './plan.mjs';
 import { inspect, linkReport } from './migrate.mjs';
 import { collect, compare, closeout } from './verify.mjs';
@@ -56,6 +58,7 @@ function printWorkOrder(ctx, ledger, { prefix = '' } = {}) {
   console.log((prefix ? prefix + ' ' : '') + '逐款队列（' + ledger.step + '）：已核验 ' + (c.verified ?? 0) + '/' + (c.total ?? 0) +
     ' · 待实现 ' + (c.needs_author ?? 0) + ' · 待编译 ' + (c.needs_compile ?? 0) + ' · 编译失败 ' + (c.compile_failed ?? 0) +
     ' · 延后 ' + (c.deferred ?? 0) + ' · 硬件受限 ' + (c.hardware_blocked ?? 0));
+  if (ledger.board_limited?.length) console.log('板测受限，仍执行迁移核验：' + ledger.board_limited.join('、'));
   const next = ledger.next;
   if (next) {
     console.log('下一项 ' + next.driver + '（attempt ' + next.attempt + '/' + next.max_attempts + '，action=' + next.action +
@@ -84,7 +87,11 @@ function printWorkOrder(ctx, ledger, { prefix = '' } = {}) {
  */
 async function drive(ctx, plan, { compile, readOnly, countAttempts, maxAttempts, build = null, inspectCtx = ctx }) {
   const port = facts('driver-port', ctx.id, true);
-  const blockers = hardwareBlockers(port);
+  const policy = migrationPolicy(plan, port);
+  const blockers = policy.excluded;
+  if (policy.reopened.size) {
+    console.log('SDK 存在可用测量路径，已恢复排程 ' + [...policy.reopened].join('、') + '。核对对应工作单，修复后重新采集。');
+  }
   const prev = readLedger(ctx.dir, ctx.id);
   const prevBy = prev?.drivers ?? {};
   const skip = new Set();
@@ -99,11 +106,12 @@ async function drive(ctx, plan, { compile, readOnly, countAttempts, maxAttempts,
   const trustCompile = new Set();
   for (const r of plan.rows) {
     const p = prevBy[r.driver];
-    if (p && p.status === 'verified' && p.source_sig && p.source_sig === sourceSignature(ctx, plan, r)) trustCompile.add(r.driver);
+    if (prev?.step === ctx.step && p && p.status === 'verified' && p.source_sig && p.source_sig === sourceSignature(ctx, plan, r)) trustCompile.add(r.driver);
   }
   let rows = [];
   for (let round = 0; round < 6; round++) {
     rows = await inspect(inspectCtx, plan, build, {
+      policy, collectPurity: !!build && !readOnly && fullMigration(plan),
       compile: compile && !readOnly, readOnly, skipCompile: new Set([...skip, ...attempted]), compileInfo, trustCompile,
     });
     const fresh = rows.filter(r => r.compile?.attempted && !attempted.has(r.driver));
@@ -114,21 +122,13 @@ async function drive(ctx, plan, { compile, readOnly, countAttempts, maxAttempts,
     }
   }
   const ledger = makeLedger({ ctx, plan, rows, prev, maxAttempts, countAttempts, blockers, attempted });
+  ledger.board_limited = [...policy.board.keys()].filter(n => !blockers.has(n));
   return { rows, ledger };
 }
 
 async function driverPort(ctx, plan, { mode, maxAttempts }) {
   const review = mode === 'review';
   const prepare = mode === 'prepare';
-  if (review) {
-    if (exists(ctx.dir + '/plan.json')) {
-      // Never rewrite SDK headers, plans or logs from a read-only review.
-    }
-  } else {
-    ctx.ensureActive();
-    upgradeLegacyAbHeader(ctx, plan);
-    handoff(ctx, plan);
-  }
   let release = null;
   if (!review) {
     try { release = acquireLock(ctx, { waitMs: prepare ? 20000 : 3000 }); }
@@ -142,6 +142,13 @@ async function driverPort(ctx, plan, { mode, maxAttempts }) {
     }
   }
   try {
+    if (!review) {
+      ctx.ensureActive();
+      upgradeLegacyAbHeader(ctx, plan);
+      if (installMeasuredProbes(ctx, plan).length) plan = makePlan(ctx);
+      repairGeneratedInit(ctx, plan);
+      handoff(ctx, plan);
+    }
     const { rows, ledger } = await drive(ctx, plan, { compile: !review, readOnly: review, countAttempts: !review, maxAttempts });
     if (review) {
       const held = inspectLock(ctx);
@@ -158,8 +165,8 @@ async function driverPort(ctx, plan, { mode, maxAttempts }) {
 
     const draft = json('.drvport/evidence/driver-port.json', null);
     const port = draft?.run_id === ctx.id ? (draft.facts ?? {}) : {};
-    const hw = hardwareBlockers(port);
-    const selected = rows.filter(r => !hw.has(r.driver));
+    const hw = migrationPolicy(plan, port).board;
+    const selected = rows.filter(r => !r.hardware_blocked);
     const ready = selected.filter(r => !r.issues.length);
     const pending = selected.filter(r => r.issues.length);
     const fields = {
@@ -179,6 +186,7 @@ async function driverPort(ctx, plan, { mode, maxAttempts }) {
     }
 
     if (prepare) {
+      const coverage = migrationProof(plan, rows);
       const draftPath = '.drvport/evidence/driver-port.json';
       check(draft && draft.run_id === ctx.id && draft.step === 'driver-port' && draft.facts,
         '未找到本轮 driver-port 证据草稿 ' + draftPath + '；请先写入草稿再执行 --prepare');
@@ -187,9 +195,9 @@ async function driverPort(ctx, plan, { mode, maxAttempts }) {
       const rawBlocked = Array.isArray(port.blocked_drivers) ? port.blocked_drivers : [];
       const dropped = rawBlocked.filter(b => !hw.has(b?.driver));
       if (dropped.length) {
-        port.blocked_drivers = rawBlocked.filter(b => hw.has(b?.driver));
-        console.log('已从 blocked_drivers 移除软件类或证据无效的限制：' + dropped.map(b => b.driver).join('、'));
+        console.log('已从 blocked_drivers 移除软件类、已恢复或证据无效的限制：' + dropped.map(b => b?.driver).join('、'));
       }
+      if (Array.isArray(port.blocked_drivers) || hw.size) port.blocked_drivers = [...hw.values()];
       // Merge per driver: keep manual entries, add missing ready rows, refresh non-PASS ones.
       const mergeBy = (existing, incoming, keyOf) => {
         const out = Array.isArray(existing) ? [...existing] : [];
@@ -203,6 +211,7 @@ async function driverPort(ctx, plan, { mode, maxAttempts }) {
       };
       if (fields.purity.length || Array.isArray(port.purity)) port.purity = mergeBy(port.purity, fields.purity, p => String(p.obj ?? ''));
       if (fields.hal_seq.length || Array.isArray(port.hal_seq)) port.hal_seq = mergeBy(port.hal_seq, fields.hal_seq, h => String(h.driver ?? h.orig ?? ''));
+      if (fullMigration(plan)) port.migration_coverage = coverage;
       draft.facts = port;
       draft.recorded_at = timestamp();
       ctx.ensureActive();
@@ -265,11 +274,13 @@ async function buildStep(ctx, plan, { mode, maxAttempts }) {
     }
 
     if (prepare) {
-      const blockers = hardwareBlockers(facts('driver-port', ctx.id, true));
-      const unresolved = rows.filter(r => r.issues.length && !blockers.has(r.driver));
+      const unresolved = rows.filter(r => r.issues.length && !r.hardware_blocked);
       const problems = [];
       if (!report?.pass) problems.push('当前 ELF 未完成注册：' + (report?.missing ?? []).join(' '));
       if (sha(file) !== build.elf_sha256) problems.push('当前 ELF 与本轮 build 证据 elf_sha256 不符');
+      if (fullMigration(plan) && (!build.map || !build.image || !exists(build.image) || sha(build.image) !== build.sha256)) {
+        problems.push('全量迁移需要本轮 map 和摘要一致的主镜像');
+      }
       if (build.map && (!exists(build.map) || sha(build.map) !== build.map_sha256)) problems.push('构建 map 缺失或摘要不符');
       if (unresolved.length) {
         problems.push('构建仍有 ' + unresolved.length + ' 款未通过：' +
@@ -282,6 +293,13 @@ async function buildStep(ctx, plan, { mode, maxAttempts }) {
       const dest = '.drvport/evidence/build.json';
       const draft = json(dest);
       check(draft?.run_id === ctx.id && draft.facts?.elf_sha256 === build.elf_sha256, '构建记录已改变');
+      const coverage = migrationProof(plan, rows);
+      if (fullMigration(plan)) {
+        check(draft.facts.map_sha256 === build.map_sha256 && draft.facts.sha256 === build.sha256, '构建记录已改变');
+        draft.facts.purity_objects = [...(draft.facts.purity_objects ?? []),
+          ...rows.filter(r => r.add_build_purity && !r.hardware_blocked).map(r => r.purity)];
+        draft.facts.migration_coverage = coverage;
+      }
       // Preserve any additional commands registered for product and specialist testing.
       const previous = draft.facts.ab_coexist;
       report.commands = [...new Set([...report.commands, ...(previous?.commands ?? [])])];
@@ -333,6 +351,21 @@ async function requeue(driver) {
   }
   try {
     const fresh = readLedger(dir, id) ?? ledger;
+    // A ledger-only requeue used to be undone on the very next inspect.
+    // Only edit an active driver-port draft, never a submitted earlier step.
+    const draftPath = '.drvport/evidence/driver-port.json';
+    const draft = json(draftPath, null);
+    const limits = draft?.run_id === id && draft.step === 'driver-port' ? draft.facts?.blocked_drivers : null;
+    if (Array.isArray(limits) && limits.some(r => r.driver === driver)) {
+      check(step === 'driver-port', '该限制来自已提交的 driver-port，请先回到 driver-port 后重新入队');
+      ensureActive();
+      draft.facts.blocked_drivers = limits.filter(r => r.driver !== driver);
+      draft.recorded_at = timestamp();
+      write(draftPath, draft);
+    }
+    fresh.board_limited = (fresh.board_limited ?? []).filter(n => n !== driver);
+    fresh.drivers[driver].board_limit = null;
+    fresh.drivers[driver].blocker = null;
     requeueDriver(fresh, driver);
     fresh.updated_at = timestamp();
     ensureActive();
@@ -410,11 +443,19 @@ async function run() {
     const checkCtx = { ...ctx, dir: dir + '/cases' };
     check(linkReport(checkCtx, plan, build.elf).pass, '请先在 build 补齐本轮双侧注册');
     const migration = await inspect(checkCtx, plan, build);
+    const policy = migrationPolicy(plan, facts('driver-port', ctx.id));
+    if (fullMigration(plan)) {
+      check(!policy.reopened.size, '已提交的板测限制与 SDK 能力不符，返回 driver-port 重核 ' + [...policy.reopened].join('、'));
+      const unresolved = migration.filter(r => !r.hardware_blocked && r.issues.length);
+      check(!unresolved.length, '板测前迁移复核失败，请修复并重编 ' +
+        unresolved.map(r => r.driver + ' ' + r.issues.join(' ')).join('、'));
+      migrationProof(plan, migration);
+    }
     try {
       // Step-scoped ledger only; the root ledger stays at the driver-port/build state.
       const ledger = makeLedger({
         ctx: { ...ctx, step: 'cases' }, plan, rows: migration, prev: readLedger(dir, ctx.id), maxAttempts: 3,
-        countAttempts: false, blockers: hardwareBlockers(facts('driver-port', ctx.id, true)), attempted: new Set(),
+        countAttempts: false, blockers: policy.excluded, attempted: new Set(),
       });
       ctx.ensureActive();
       write(dir + '/cases/ledger.json', ledger);

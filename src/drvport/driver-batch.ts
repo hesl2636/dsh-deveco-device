@@ -7,7 +7,9 @@ import type { DrvportExecutionTarget } from '../wsl/target.js';
 // Keep the verbatim hm2b pack intact. Stage the companion in the active run's
 // log directory so the same command works inside WSL, locally and after resume.
 const MINIMUM_BATCH_ASSETS = [
-  'common.mjs', 'plan.mjs', 'migrate.mjs', 'serial.mjs', 'verify.mjs', 'main.mjs', 'aic_drv_dsh_ab_native.h',
+  'probe-recipes.mjs', 'probe-i2s-driver.h', 'port-i2s.c', 'port-sdmc.c',
+  ...['ve', 'wri', 'sdmc', 'i2s'].flatMap(n => ['port-' + n + '.h', 'probe-' + n + '.h']),
+  'common.mjs', 'ledger.mjs', 'migration-policy.mjs', 'probes.mjs', 't3.mjs', 'plan.mjs', 'migrate.mjs', 'serial.mjs', 'verify.mjs', 'main.mjs', 'aic_drv_dsh_ab_native.h',
 ];
 
 const BOOTSTRAP = String.raw`
@@ -21,8 +23,9 @@ const id = (latest.runs?.[sid] ?? latest).active_run_id;
 if (!id || !/^[a-zA-Z0-9_-][\w.-]+$/.test(id)) process.exit(0);
 const state = read('.hm2b/runs/' + id + '/state.json');
 const step = state.current_step_id;
+if (mode === '--prepare' && !['driver-port','build'].includes(step)) process.exit(0);
 if (state.run_id !== id || state.session_id !== sid || state.platform !== 'd21x' || state.status !== 'running' ||
-    !['driver-port','build','cases','green-compare','closeout'].includes(step) || (expected && step !== expected)) process.exit(0);
+    !['driver-port','build','cases','green-compare','closeout'].includes(step) || (expected && expected !== '__unknown__' && step !== expected)) process.exit(0);
 const dir = 'logs/hm2b/' + id + '/driver-batch';
 // Re-install/refresh the companion on every entry, including resume and --review.
 fs.mkdirSync(dir, { recursive:true });
@@ -71,6 +74,7 @@ export interface DriverBatchLedger {
   drivers?: Record<string, Record<string, unknown>>;
   deferred?: string[];
   hardware_blocked?: string[];
+  board_limited?: string[];
 }
 
 /**
@@ -82,7 +86,7 @@ export function listDriverBatchAssets(): string[] {
   const dir = path.join(resolveAssetsDir(), 'driver-batch');
   try {
     const names = fs.readdirSync(dir)
-      .filter((name) => /\.(?:mjs|h)$/i.test(name) && !/\.test\./i.test(name) && !/^readme/i.test(name))
+      .filter((name) => /\.(?:mjs|h|c)$/i.test(name) && !/\.test\./i.test(name) && !/^readme/i.test(name))
       .sort();
     if (names.length) return names;
   } catch {
@@ -127,7 +131,7 @@ export function readDriverBatchLedger(
 
 function nextActionHint(next: DriverBatchNext): string {
   if (next.action === 'compile') {
-    return '执行 node "$Q/main.mjs" --compile 自动增量编译并就绪款（Q=logs/hm2b/<run_id>/driver-batch）';
+    return '执行 node "$Q/main.mjs" --compile 自动增量编译就绪款（Q=logs/hm2b/<run_id>/driver-batch）';
   }
   if (next.action === 'requeue') {
     return `执行 node "$Q/main.mjs" --requeue ${next.driver ?? '<driver>'} 重新入队`;
@@ -150,6 +154,7 @@ export function formatLedgerSummary(ledger: DriverBatchLedger): string {
   if (Number(counts.compile_failed)) bits.push(`编译失败 ${counts.compile_failed}`);
   if (Number(counts.deferred)) bits.push(`延后 ${counts.deferred}`);
   if (Number(counts.hardware_blocked)) bits.push(`硬件受限 ${counts.hardware_blocked}`);
+  if (ledger.board_limited?.length) bits.push('仅板测受限（继续核验迁移）' + ledger.board_limited.join('、'));
   let line = bits.join('，');
   const next = ledger.next ?? null;
   if (next && next.driver) {
@@ -162,7 +167,9 @@ export function formatLedgerSummary(ledger: DriverBatchLedger): string {
     }
     line += `；下一步：${nextActionHint(next)}`;
   } else {
-    line += '；当前无待处理款（next=null）；请核对 deferred/hardware_blocked 后提交本步';
+    line += ledger.deferred?.length
+      ? `；当前仅余延后款，先修复 ${ledger.deferred[0]}，执行 node "$Q/main.mjs" --requeue ${ledger.deferred[0]} 后继续 --compile，禁止提交`
+      : '；当前无待处理款（next=null）；请核对 deferred/hardware_blocked 后提交本步';
     if (Array.isArray(ledger.deferred) && ledger.deferred.length) line += `；deferred：${ledger.deferred.join('、')}`;
     if (Array.isArray(ledger.hardware_blocked) && ledger.hardware_blocked.length) {
       line += `；hardware_blocked：${ledger.hardware_blocked.join('、')}`;
@@ -201,7 +208,7 @@ export function appendLedgerContinuation(text: string, ledger: DriverBatchLedger
 
 export async function runDriverBatch(
   target: DrvportExecutionTarget, sessionId?: string, signal?: AbortSignal,
-  options: { reviewStep?: string; prepareStep?: 'driver-port' | 'build' } = {},
+  options: { reviewStep?: string; prepareStep?: 'driver-port' | 'build' | '__unknown__' } = {},
 ): Promise<string | null> {
   if (!sessionId || signal?.aborted) return null;
   try {
@@ -213,7 +220,7 @@ export async function runDriverBatch(
     const result = await execArgvInTarget(target,
       ['node', '--input-type=module', '-', sessionId, review ?? '', mode], {
         input: BOOTSTRAP.replace('ASSET_CONTENTS', () => JSON.stringify(assets)),
-        signal, timeoutMs: review ? 60000 : 1800000,
+        signal, timeoutMs: mode === '--review' ? 60000 : 1800000,
       });
     let ledger: DriverBatchLedger | null = null;
     const marker = /\[DSH_BATCH_RUN\]\s*(\{[^\n]*\})/.exec(result.stdout ?? '');

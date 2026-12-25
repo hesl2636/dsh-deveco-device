@@ -152,7 +152,7 @@ export function blockerEvidence(entry) {
 
 export function existingEvidence(entry) {
   return blockerEvidence(entry).some(p => {
-    try { return fs.statSync(path.resolve(p)).isFile(); } catch { return false; }
+    try { return fs.statSync(local(fs.realpathSync(p))).isFile(); } catch { return false; }
   });
 }
 
@@ -245,7 +245,7 @@ export function upgradeLegacyAbHeader(ctx, plan) {
   if (!exists(asset) || !exists(header)) return false;
   const src = read(asset);
   const current = read(header);
-  if (current === src) return false;
+  if (current.replaceAll('\r\n', '\n') === src.replaceAll('\r\n', '\n')) return false;
   if (!isLegacyAbHeader(current)) return false;
   ctx.ensureActive();
   write(ctx.dir + '/previous-header.h', current);
