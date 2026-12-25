@@ -197,7 +197,16 @@ DSH 在执行 `hm2b submit` 前核对已落盘的证据。先保存文件，再�
 - `ledger.verified` 仅表示**当前步骤的源码/静态/编译/纯度等检查通过**，不等于上板验收；`cases/green-compare`
   与 `build`/`burn` 的真实证据另行门禁，驱动矩阵明确区分「执行器在途」与「已验收」。
 
-> 本轮真实数据上的边界说明：接管时 16/38 已过 T2 源级检查；加入 5 款 T1 legacy 登记与 3 条结构化硬件限制后，
+#### D21x 全量迁移与板测
+
+D21x 全量以移植全部 38 款驱动为目标。执行器对每款检查真实对象、纯度、HAL（C0 收编除外）和构建链接段，并在 `migration_coverage.drivers` 记录通过名单。`integrate` 与 `closeout` 还会核对本轮的 H-06 注册日志。重复注册和初始化失败的行不能补足数量。指定子集的 `--drivers` 任务仍按选定范围执行。
+
+- `board_limited` 只影响板测。CAP 缺脉冲源或 SPI 缺对端时，仍须完成驱动迁移与真实注册。NAND 板上有 NOR 驱动源码时仍须迁移。硬件隔离需要 SDK 与板级证据。
+- `--auto`、`--compile`、`--prepare` 会在编译前匹配 Luban-Lite 原版驱动的源码摘要与当前配置，在改写计划指定的位置补齐缺少的 VE/WRI 原生头、SDMC/I2S 原生驱动及四款的测试文件。旧版已知错误探针会备份后替换，手工登记、未知实现和只读复核均保留原件。SDK 与模板不匹配时由 DSH 按工作单适配。
+- VE 使用内存 JPEG 解码，WRI 在清除前只读采样，SDMC 对已枚举的 AIC8800 SDIO 设备持锁读取 CCCR，I2S 经内部 DMA 环回核对样本。缺少设备、超时、无事件、回读不一致仍会失败。`probe_repair` 会把无效测量路径交回 DSH，工作单给出 SDK 依据和修复方法。修复后执行 `--compile`，提交准备时清除已失效的受限声明。自动调整生成的 TLV320 初始化顺序时，原件保存在本轮 `driver-batch/previous/`，自定义初始化由工作单处理。
+- 板测独立计数。T1 的真实读回与事件、T2 的构建启动与 HAL、T3 的独立 mini-native 启动链要求均保留。存在 SKIP 时不得标记 `final: true`。
+
+> 此前试点接管时 16/38 已过 T2 源级检查；加入 5 款 T1 legacy 登记与 3 条结构化硬件限制后，
 > 合成 run 达到 23 verified（16 T2 + 5 T1 + qspi/spinand 源级）+ 12 needs_author + 3 hardware_blocked。
 > 12 款 T1 仍需真实探针/配置（见 [`docs/REAL-PILOT.md`](./docs/REAL-PILOT.md)），T3 仍须独立变体 + 真板启动链。
 > 审计与修复清单见 [`docs/D21X-38-REAL-AUDIT.md`](./docs/D21X-38-REAL-AUDIT.md)。

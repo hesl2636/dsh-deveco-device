@@ -147,7 +147,8 @@ const FAKE_STRINGS = [
   'const file = process.argv[2];',
   'let content = "";',
   'try { content = fs.readFileSync(file, "latin1"); } catch {}',
-  'console.log("FAKE_STRINGS " + file + " " + content.length);',
+  'const symbols = /SYMS:([^\\n]+)/.exec(content)?.[1] ?? "";',
+  'for (const name of symbols.split(",").filter(Boolean)) console.log(name);',
 ].join('\n');
 
 interface ExecResult { code: number; stdout: string; stderr: string; }
@@ -289,6 +290,196 @@ function workspace(options: {
 }
 
 const OBJ = (name: string, file = 'drv_' + name + '.o') => 'sdk/output/d21x_native/bsp/artinchip/drv/' + name + '/' + file;
+
+it('installs and audits four SDK-specific probes before compiling and preserves authored callbacks', async () => {
+  const names = ['wri', 've', 'i2s', 'sdmc'];
+  const ws = workspace({ drivers: names });
+  const config = ['PRJ_CHIP="d21x"', 'AIC_USING_VE=y', 'LPKG_MPP=y', 'AIC_USING_I2S0=y',
+    'AIC_SDMC1_IS_SDIO=y', 'AIC_USING_SDMC1=y', 'AIC_WLAN_AIC8800D40L=y',
+    ...names.map(n => 'AIC_' + n.toUpperCase() + '_DRV=y')];
+  ws.write('sdk/.config', ws.readText('sdk/.config') + config.map(s => 'CONFIG_' + s + '\n').join(''));
+  const plans = ws.read('.drvport/native-rewrite-plans.json');
+  const test = (n: string) => 'sdk/bsp/examples/test-' + n + '/test_' + n + '_native.c';
+  const art = 'bsp/artinchip/';
+  for (const n of names) {
+    const header = art + 'include/drv/aic_drv_' + n + '_native.h';
+    plans.find((p: any) => p.driver === n).outputs.push(header);
+    ws.write('sdk/' + header, fs.readFileSync(path.resolve('assets/driver-batch/port-' + n + '.h'), 'utf8'));
+    ws.remove(test(n));
+  }
+  ws.write('.drvport/native-rewrite-plans.json', plans);
+  ws.write('sdk/bsp/artinchip/drv/wri/drv_wri.c', 'INIT_ENV_EXPORT(drv_wri_init);');
+  ws.write('sdk/bsp/artinchip/include/hal/hal_wri.h', 'int aic_wr_type_get(void);');
+  ws.write('sdk/packages/artinchip/mpp/ve/common/ve.c', 'int g_ve_ref;');
+  ws.write('sdk/packages/artinchip/mpp/ve/decoder/jpeg/jpeg_hal.c', 've_wait(&status);');
+  ws.write('sdk/packages/artinchip/mpp/ve/decoder/jpeg/mjpeg_decoder.c', 'create_jpeg_decoder();');
+  ws.write('sdk/bsp/artinchip/drv/sdmc/drv_sdmc.c', 'struct aic_sdmc { struct rt_mmcsd_host *rthost; };\n' +
+    'aicos_request_irq(host->irq, aic_sdmc_irq, 0, NULL, host);');
+  ws.write('sdk/bsp/artinchip/sys/d21x/aic_drv_irq.c', 'g_irqvector[irq_num] = irq_handler; g_irqdata[irq_num] = data;');
+  const i2s = 'g_aic_i2s_native_inited aic_i2s_native_callback aic_i2s_native_check_index struct aic_i2s_native_sound ' +
+    'snd_dev[0] tx_complete_cb rx_done_cb replay_queue_len callback_arg aic_i2s_native_loop_acquire(';
+  ws.write('sdk/bsp/artinchip/drv/i2s/drv_i2s_native.c', i2s);
+  ws.write('sdk/bsp/artinchip/drv/sdmc/drv_sdmc_native.c', 'SDMC_INT_CMD_DONE aic_sdmc_native_cmd52_done_count(');
+  ws.write(test('wri'), '#include "aic_drv_dsh_ab_native.h"\n/* WRI A/B read-only latch check */\n' +
+    'int wri_flag_event_count(void){return readl(WRI_RST_FLAG);}\nDSH_AB_EXPORT(wri, probe_original, probe_native);\n/* keep CLI */\n');
+  await ws.run({ reviewStep: 'driver-port' });
+  expect(ws.exists(test('ve'))).toBe(false);
+  expect(ws.readText(test('wri'))).toContain('wri_flag_event_count');
+  await ws.run();
+  for (const n of names) {
+    expect(ws.ledger().drivers[n].issues, n).toEqual([]);
+    expect(ws.ledger().drivers[n].status).toBe('verified');
+    expect(ws.readText(test(n))).toContain('DSH_AB_EXPORT(' + n + ',');
+  }
+  expect(ws.readText(test('wri'))).toContain('INIT_PREV_EXPORT(dsh_wri_capture_boot)');
+  expect(ws.readText(test('wri'))).toContain('/* keep CLI */');
+  expect(ws.readText(test('ve'))).toContain('dsh_native_decode_frame(decoder)');
+  expect(ws.readText(test('i2s'))).toContain('aic_i2s_native_rx_done_count(0)');
+  expect(ws.readText(test('sdmc'))).toContain('host->ops->request(host, &req)');
+  expect(ws.readText(test('sdmc'))).toContain('aic_sdmc_native_cmd52_done_count');
+  expect(ws.readText(test('sdmc'))).toContain('#define DSH_SDIO_IRQ SDMC1_IRQn');
+  expect(ws.readText(test('sdmc'))).not.toContain('g_wifi_if_sdio');
+  expect(ws.readText(test('sdmc'))).toMatch(/rt_mutex_take[\s\S]*card = host->card/);
+  const custom = testSource('ve') + '/* custom decoder */';
+  ws.write(test('ve'), custom);
+  await ws.run();
+  expect(ws.readText(test('ve'))).toBe(custom);
+}, 45000);
+
+it('keeps board-limited drivers in a full migration through object, map and registry checks', async () => {
+  const ws = workspace();
+  const names = ['cap', 've', 'wri', 'sdmc', 'i2s', 'spi', 'dce', 'spinor'];
+  const blocked_drivers = names.map(driver => {
+    ws.write('logs/scan/' + driver + '-boundary.txt', driver + ' board audit');
+    return { driver, kind: driver === 'dce' ? 'unsupported_in_sdk' : 'board_variant',
+      reason: '本板无对应测试硬件', evidence: ['logs/scan/' + driver + '-boundary.txt'] };
+  });
+  ws.write('sdk/.config', ws.readText('sdk/.config') + 'CONFIG_PRJ_CHIP="d21x"\nCONFIG_AIC_QSPI0_DEVICE_SPINAND=y\n');
+  ws.write('sdk/bsp/artinchip/sys/d12x/Kconfig.chip', 'config AIC_DCE_DRV\n');
+  ws.write('sdk/bsp/artinchip/sys/d12x/include/aic_soc.h', '#define DCE_BASE 2\n');
+  ws.write('sdk/bsp/artinchip/drv/ce/drv_ce.c', '#ifdef AIC_DCE_DRV\n#endif\n');
+  ws.write('sdk/bsp/artinchip/drv/dce/drv_dce.c', '/* handled by ce */\n');
+  ws.write('sdk/bsp/artinchip/sys/d21x/Kconfig.chip', 'config AIC_CE_DRV\n');
+  ws.write('sdk/bsp/artinchip/sys/d21x/include/aic_soc.h', '#define CE_BASE 1\n');
+  ws.evidence('driver-port', { batch: 'union', blocked_drivers: blocked_drivers.filter(b => b.driver !== 'dce') });
+  ws.remove('sdk/bsp/artinchip/drv/cap/drv_cap_native.c');
+  const { guardHm2bSubmit } = await import('../src/drvport/anti-fraud.js');
+  const currentSubmit = () => guardHm2bSubmit({ target: ws.target, sessionId: 's1', toolName: 'bash',
+    toolInput: { command: 'node .hm2b/bin/hm2b.js submit' } });
+  expect((await currentSubmit()).code).toBe('DRVPORT_MIGRATION_INCOMPLETE');
+  const pending = await ws.run({ prepareStep: 'driver-port' });
+  expect(pending).toContain('cap');
+  expect(ws.ledger().counts).toMatchObject({ verified: 36, hardware_blocked: 1, needs_author: 1 });
+  expect(ws.ledger().next.driver).toBe('cap');
+  expect(ws.ledger().board_limited.sort()).toEqual(['cap','i2s','sdmc','spi','spinor','ve','wri']);
+  ws.write('sdk/bsp/artinchip/drv/cap/drv_cap_native.c', nativeSource('cap'));
+  expect(await ws.run({ prepareStep: 'driver-port' })).toBeNull();
+  expect(ws.ledger().counts.verified).toBe(37);
+  const port = ws.read('.drvport/evidence/driver-port.json').facts;
+  expect(port.purity).toHaveLength(37);
+  expect(port.blocked_drivers).toHaveLength(8);
+  expect(port.blocked_drivers.find((b: any) => b.driver === 'dce').kind).toBe('unsupported_in_sdk');
+  expect(await currentSubmit()).toEqual({ blocked: false });
+  const plan = ws.read(dir + '/plan.json');
+  const syms = plan.rows.flatMap((r: any) => r.probe ? [r.probe.a, r.probe.b] : []);
+  const image = 'sdk/output/d21x_native/images/fw.img';
+  const map = 'sdk/output/d21x_native/images/fw.map';
+  const elf = 'sdk/output/d21x_native/images/fw.elf';
+  ws.write(image, 'current');
+  ws.write(elf, ws.elf(syms));
+  ws.state('build');
+  const build = (omit?: string) => {
+    ws.write(map, port.purity.map((r: any) =>
+      (omit && r.obj.includes('/drv/' + omit + '/') ? ' 0x0000' : ' 0x4000') +
+      ' 0x10 ' + r.obj.slice(4)).join('\n'));
+    ws.evidence('build', { image, sha256: sha256File(ws.file(image)), elf, elf_sha256: sha256File(ws.file(elf)),
+      map, map_sha256: sha256File(ws.file(map)), purity_objects: [] });
+  };
+  // Recreating an identical test source does not invalidate an SCons object.
+  const touched = ws.file('sdk/bsp/examples/test-ve/test_ve_native.c');
+  const newer = new Date(Date.now() + 60000);
+  fs.utimesSync(touched, newer, newer);
+  build('cap');
+  expect(await ws.run({ prepareStep: 'build' })).toContain('cap');
+  expect(ws.read('.drvport/evidence/build.json').facts.purity_objects).toHaveLength(0);
+  build();
+  expect(await ws.run({ prepareStep: 'build' })).toBeNull();
+  const result = ws.read('.drvport/evidence/build.json').facts;
+  expect(result.purity_objects).toHaveLength(37);
+  expect(result.migration_coverage.drivers).toEqual(port.migration_coverage.drivers);
+  expect(result.ab_coexist.commands).toContain('ab_cap_b');
+  const strings = result.ab_coexist.strings_log;
+  const original = ws.readText(strings);
+  ws.write(strings, original.replace('ab_cap_b', 'ab_cap_b_other'));
+  expect((await currentSubmit()).code).toBe('DRVPORT_AB_COEXIST_FAILED');
+  ws.write(strings, original);
+  expect(await currentSubmit()).toEqual({ blocked: false });
+  ws.state('integrate');
+  const registered = port.migration_coverage.drivers;
+  const registry = 'logs/integrate/registry.txt';
+  ws.evidence('integrate', { registry, registry_count: 37, expected_names: registered });
+  const submit = () => guardHm2bSubmit({ target: ws.target, sessionId: 's1', toolName: 'bash',
+    toolInput: { command: 'node .hm2b/bin/hm2b.js submit --step integrate' } });
+  const log = registered.map((d: string) => '[aic_native_dev] ' + d + ' refcnt=0 inited=1');
+  ws.write(registry, [...log.slice(1), log[1], log[0].replace('inited=1', 'inited=0')].join('\n'));
+  expect((await submit()).reason).toContain(registered[0]);
+  ws.write(registry, log.join('\n'));
+  expect(await submit()).toEqual({ blocked: false });
+  expect((await ws.main(['--requeue','spi'])).code).toBe(1);
+  expect(ws.read('.drvport/evidence/driver-port.json').facts.blocked_drivers).toHaveLength(8);
+}, 120000);
+
+it('reopens unsupported-in-sdk claims against SDK capabilities and keeps requeue effective', async () => {
+  const ws = workspace({ drivers: ['dma','ve','wri','sdmc','i2s'] });
+  ws.write('sdk/.config', ws.readText('sdk/.config') +
+    'CONFIG_AIC_SDMC1_IS_SDIO=y\nCONFIG_AIC_I2S_CODEC_TLV320=y\nCONFIG_AIC_I2S_CODEC_TLV320_I2C="i2c1"\n');
+  ws.write('sdk/packages/artinchip/mpp/include/mpp_decoder.h', 'int mpp_decoder_decode(void *dec);');
+  ws.write('sdk/bsp/artinchip/hal/wri/hal_wri.c', 'readl(WRI_RST_FLAG);');
+  ws.write('sdk/bsp/artinchip/drv/wri/drv_wri.c', 'aic_clr_reboot_reason();');
+  const bad = (d: string, calls: string) => ws.write('sdk/bsp/examples/test-' + d + '/test_' + d + '_native.c',
+    testSource(d).replace('int probe_original(struct dsh_sample *out) {', 'int probe_original(struct dsh_sample *out) {\n' + calls));
+  bad('wri','wri_flag_event_count(); readl(WRI_RST_FLAG);');
+  bad('ve','ctl(IOC_VE_GET_CLIENT); ctl(IOC_VE_PUT_CLIENT); ve_irq_event_count();');
+  bad('sdmc','sdmc_probe_card_present(); rt_device_read(); aic_sdmc_native_send_cmd();');
+  bad('i2s','aic_i2c_native_bus_find("i2c1");');
+  const init = 'sdk/bsp/artinchip/aic_native_init.c';
+  const wiring = [
+    '/* Generated wiring: */',
+    '#define AIC_NATIVE_INTEGRATOR_LEVEL(name, initexpr, level) INIT(name, level)',
+    '#define AIC_NATIVE_INTEGRATOR(name, initexpr) AIC_NATIVE_INTEGRATOR_LEVEL(name, initexpr, 3)',
+    'AIC_NATIVE_INTEGRATOR(i2s,    aic_i2s_native_init);',
+  ].join('\r\n');
+  ws.write(init, wiring);
+  ws.write('sdk/bsp/artinchip/drv/i2s/drv_i2s_native.c', nativeSource('i2s') + 'int check(void) { return !register_codec; }');
+  ws.write('sdk/bsp/peripheral/codec/tlv320aic3101/tlv320aic3101.c', 'INIT_DEVICE_EXPORT(rt_hw_tlv320_init);');
+  ws.write('sdk/bsp/examples/test-audio/test_i2s_loopback.c', 'hal_i2s_enable_loopback(&i2s_ctrl);');
+  ws.write('logs/limits.txt', 'review');
+  ws.evidence('driver-port', { blocked_drivers: ['ve','wri','i2s','sdmc'].map(driver => ({
+    driver, kind: 'unsupported_in_sdk', evidence: 'logs/limits.txt',
+    reason: driver === 'sdmc' ? '本板无 SD 卡块设备' : driver === 'i2s' ? '本板无对应 codec' : '本板无对应硬件',
+  })) });
+  await ws.run({ reviewStep: 'driver-port' });
+  expect(ws.readText(init)).toEqual(wiring);
+  const before = sha256File(ws.file(init));
+  await ws.run();
+  expect(ws.readText(init)).toContain('AIC_NATIVE_INTEGRATOR_LEVEL(i2s, aic_i2s_native_init, 4);');
+  expect(ws.readText(dir + '/previous/' + before + '-aic_native_init.c')).toEqual(wiring);
+  for (const driver of ['ve','wri','i2s','sdmc']) {
+    expect(ws.ledger().drivers[driver].codes, driver).toContain('probe_repair');
+  }
+  expect((await ws.main(['--requeue','ve'])).code).toBe(0);
+  expect(ws.read('.drvport/evidence/driver-port.json').facts.blocked_drivers.map((b: any) => b.driver)).not.toContain('ve');
+  await ws.run();
+  expect(ws.ledger().drivers.ve.codes).toContain('probe_repair');
+  ws.write('sdk/bsp/examples/test-ve/test_ve_native.c', testSource('ve'));
+  await ws.run();
+  expect(ws.ledger().drivers.ve.status).toBe('verified');
+  for (const d of ['wri', 'sdmc', 'i2s']) ws.write('sdk/bsp/examples/test-' + d + '/test_' + d + '_native.c', testSource(d));
+  expect(await ws.run({ prepareStep: 'driver-port' })).toBeNull();
+  expect(ws.read('.drvport/evidence/driver-port.json').facts.blocked_drivers).toEqual([]);
+  expect(ws.ledger().counts.verified).toBe(5);
+}, 45000);
+
 
 // ===========================================================================
 // §8.2: 38-driver queue, compile all ready rows, re-analyze, preserve verified,

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execArgvInTarget } from '../wsl/bridge.js';
 import type { DrvportExecutionTarget } from '../wsl/target.js';
 import { parseJsonLine } from './status.js';
+import { blockerEvidenceCandidates } from './coverage.js';
 import { validateSubmission, type SubmissionEvidence } from './submission.js';
 
 export interface AntiFraudVerdict {
@@ -1472,7 +1473,7 @@ function previous(id) {
     return ev.facts;
   }
 }
-if (['driver-port', 'cases', 'green-compare', 'closeout'].includes(step)) {
+if (['driver-port', 'build', 'integrate', 'cases', 'green-compare', 'closeout'].includes(step)) {
   const inv = parse(artifact('.drvport/native-inventory.json', 2 * 1024 * 1024));
   out.inventory = array(inv.drivers || inv.units || inv.items).filter(Boolean).map(r => ({
     driver: r.driver || r.name || r.id, verify: r.verify || r.layer, class: r.class
@@ -1495,6 +1496,19 @@ if (['driver-port', 'cases', 'green-compare', 'closeout'].includes(step)) {
     const final = parse(artifact(file, 2 * 1024 * 1024));
     out.finalRows = array(final.drivers || final.rows || final.items || final);
     out.staleFinal = !!(final.run_id && (current.run_id || out.runId) && final.run_id !== (current.run_id || out.runId));
+  }
+}
+if (['driver-port', 'build', 'integrate', 'closeout'].includes(step)) {
+  if (step === 'integrate') out.facts.build = previous('build');
+  const master = out.runId && parse(artifact('.hm2b/runs/' + out.runId + '/platform.json', 2 * 1024 * 1024))
+    .evidence?.nativeSurvey?.masterData;
+  const target = new Set(array(out.targetDrivers));
+  out.fullRoster = (Object.keys(master || {}).length === 38 || out.inventory.length === 38) &&
+    (target.size === 0 || target.size === 38);
+  if (out.fullRoster && (step === 'integrate' || step === 'closeout')) {
+    const log = artifact(out.facts.integrate?.registry) || '';
+    out.registryDrivers = [...new Set([...log.matchAll(/\[aic_native_dev\]\s+([a-z0-9_]+)\s+refcnt=\d+\b([^\r\n]*)/gi)]
+      .filter(m => /\binited=1\b/.test(m[2])).map(m => m[1].toLowerCase()))];
   }
 }
 if (step === 'build' && current.facts?.ab_coexist?.pass === true) {
@@ -1664,6 +1678,13 @@ if (step === 'build' || step === 'burn') {
     return null;
   };
 
+  // A defconfig is a template. Its mtime can be newer than both resolved
+  // configurations (especially after a savedefconfig). Only use it as fallback.
+  if (cfgCandidates.some(c => c.rank > 1)) {
+    for (let i = cfgCandidates.length - 1; i >= 0; i--) {
+      if (cfgCandidates[i].rank === 1) cfgCandidates.splice(i, 1);
+    }
+  }
   if (step === 'burn') {
     cfgCandidates.sort((a, b) => (b.rank - a.rank) || (b.mtimeMs - a.mtimeMs));
   } else {
@@ -1717,6 +1738,29 @@ if (step === 'build' || step === 'burn') {
 
 process.stdout.write(JSON.stringify(out));
 `;
+
+/** The probe runs on Linux. All filesystem reads by the submit guard run
+ * on the host, including the variant.json and its boot/capture logs. */
+export function bindProbeToHost(data: SubmissionEvidence, target: DrvportExecutionTarget): void {
+  if (target.mode !== 'wsl') return;
+  const linuxRoot = data.root || target.linuxWorkdir;
+  if (!path.posix.isAbsolute(linuxRoot)) throw new Error('WSL 项目根路径无效');
+  data.root = target.uncPath;
+  const toProjectPath = (candidate: string) => {
+    if (!path.posix.isAbsolute(candidate)) return candidate;
+    const rel = path.posix.relative(linuxRoot, candidate);
+    return rel && !rel.startsWith('../') && rel !== '..' ? rel : '';
+  };
+  for (const entries of [data.facts['driver-port']?.blocked_drivers,
+    data.facts.cases?.scenario_gaps, data.finalRows]) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (entry && typeof entry === 'object' && entry.evidence) {
+        entry.evidence = blockerEvidenceCandidates(entry.evidence).map(toProjectPath).filter(Boolean);
+      }
+    }
+  }
+}
 
 export function evaluateAntiFraudProbe(
   requestedStep: string,
@@ -1863,6 +1907,7 @@ export async function guardHm2bSubmit(params: {
     maxOutputBytes: 12 * 1024 * 1024,
   });
   const probe = res.exitCode === 0 ? parseJsonLine(res.stdout) as AntiFraudProbeData | null : null;
+  if (probe) bindProbeToHost(probe, params.target);
   const verdict = probe ? evaluateAntiFraudProbe(step, probe, commandText) : {
     blocked: true,
     code: 'DRVPORT_PROBE_FAILED',

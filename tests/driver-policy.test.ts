@@ -528,7 +528,7 @@ describe('ledger continuation helpers and bootstrap recovery', () => {
     for (const optional of ['t3.mjs']) {
       if (fs.existsSync(path.join(process.cwd(), 'assets', 'driver-batch', optional))) expect(assets).toContain(optional);
     }
-    expect(assets.every((name) => /\.(?:mjs|h)$/i.test(name))).toBe(true);
+    expect(assets.every((name) => /\.(?:mjs|h|c)$/i.test(name))).toBe(true);
   });
 
   it('re-installs assets on resume and returns actionable back-to-driver-port guidance when plan.json is missing', async () => {

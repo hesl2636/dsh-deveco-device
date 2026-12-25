@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { extractHm2bSubmitStep, guardHm2bSubmit } from '../src/drvport/anti-fraud.js';
+import { classifyBlocker } from '../src/drvport/coverage.js';
+import { bindProbeToHost, extractHm2bSubmitStep, guardHm2bSubmit } from '../src/drvport/anti-fraud.js';
 import { buildDriverMatrix } from '../src/panel/driver-matrix.js';
 import type { PipelineStepItem } from '../src/panel/types.js';
 import { buildInlineStepContractHint } from '../src/wsl/tools.js';
@@ -28,8 +29,26 @@ function workspace() {
     toolName: 'oh_wsl_exec',
     toolInput: { command: 'node ".hm2b/bin/hm2b.js" submit ' + (step ? '--step ' + step : '') },
   });
-  return { write, evidence, submit };
+  return { root, write, evidence, submit };
 }
+
+it('resolves Linux evidence inside the WSL project on the host for every blocker stage', () => {
+  const { root, write } = workspace();
+  write('logs/board.txt', 'board inspection');
+  const make = (file: string) => ({ driver: 'cap', kind: 'hardware_missing', reason: '无脉冲源', evidence: file });
+  const port = make('/work/project/logs/board.txt');
+  const gap = make('logs/board.txt');
+  const final = make('/work/project/logs/board.txt');
+  const outside = make('/work/project-other/logs/board.txt');
+  const dir = make('/work/project/logs');
+  const data = { root: '/work/project', inventory: [], plans: [], finalRows: [final, outside, dir],
+    facts: { 'driver-port': { blocked_drivers: [port] }, cases: { scenario_gaps: [gap] } } };
+  bindProbeToHost(data, { mode: 'wsl', linuxWorkdir: '/work/project', distro: 'Ubuntu',
+    uncPath: root, hostWorkspaceDir: root, source: 'binding' });
+  expect(data.root).toBe(root);
+  for (const entry of [port, gap, final]) expect(classifyBlocker(entry, { root }).hardware).toBe(true);
+  for (const entry of [outside, dir]) expect(classifyBlocker(entry, { root }).hardware).toBe(false);
+});
 
 const steps: PipelineStepItem[] = ['driver-port', 'build', 'integrate', 'consume', 'cases', 'green-compare', 'diagnose', 'closeout']
   .map((id) => ({ id, title: id, status: 'done', stage: 'validation', gateStatus: 'pass' }));

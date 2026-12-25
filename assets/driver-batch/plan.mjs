@@ -6,6 +6,8 @@ import {
   parseExportMacros, registrationEntriesFor,
 } from './probes.mjs';
 
+import { dependencies, recovery } from './migration-policy.mjs';
+
 const { check, exists, json, local, read, write } = common;
 
 // All probes are finite, task-context measurements. Volatile values (time,
@@ -22,7 +24,7 @@ const measurements = {
   psadc: '已启用的非冲突通道采样三次，读回通道号/转换值，观测三次转换完成事件',
   pwm: '已配置通道内部计数，读回周期配置，等待并观测一个周期结束事件，不驱动外部负载',
   rtc: '临时五秒闹钟并恢复，读回设置的相对间隔，等待并观测真实闹钟回调事件',
-  sdmc: '只读卡状态，读回卡类型，观测一次真实命令完成中断/状态事件，禁止写卡',
+  sdmc: '按主机模式只读卡状态或 SDIO 寄存器，读回真实响应，观测一次命令完成中断/状态事件，禁止写卡',
   tsen: '单次转换，读回模式位/转换值，观测一次转换完成事件',
   uart: '非控制台 UART 内部环回一个字节，读回实际接收数据，等待并观测 RX 完成事件',
   ve: '内存样本单帧解码并校验，读回实际帧宽/校验值，等待并观测帧完成事件',
@@ -274,12 +276,15 @@ export function handoff(ctx, plan) {
   const header = sdk + '/bsp/artinchip/include/drv/aic_drv_dsh_ab_native.h';
   const src = fs.readFileSync(new URL('./aic_drv_dsh_ab_native.h', import.meta.url), 'utf8');
   if (!exists(header)) write(header, src);
-  check(read(header) === src, '同名头文件内容不同，已保留原件 ' + header);
+  check(read(header).replaceAll('\r\n', '\n') === src.replaceAll('\r\n', '\n'), '同名头文件内容不同，已保留原件 ' + header);
   for (const r of rows) {
     const name = r.driver;
     const file = 'logs/ab-plan/' + name + '.md';
     const generated = [MARKER, '# ' + name + ' ' + r.wave + ' ' + r.layer + ' ' + ctx.id,
-      r.action, r.note, r.hardware, '参考 ' + (r.reference || r.orig), '原侧基线命令（仅供选参） ' + r.baseline.join(' / '),
+      r.action, r.note, r.hardware,
+      recovery[name] && '本板迁移与恢复检查\n' + recovery[name],
+      ...dependencies(sdk, name).filter(exists).map(f => '已检测到可核对的 SDK 文件 ' + f),
+      '硬件场景受限仍须交付源码、纯度、HAL、链接和注册证据。按实际设备能力执行对应场景，禁止降级验收。', '参考 ' + (r.reference || r.orig), '原侧基线命令（仅供选参） ' + r.baseline.join(' / '),
       '核对本次 map 中的对象，nm -u 纯度，HAL 序列（C0 收编除外），启动戳和 version。',
       r.chain && '在 mini-native 真实启动链成功读回后记录一行 ' + r.chain + ' <读回字节数>，并保存独立变体的构建/启动证据。',
       r.probe && [

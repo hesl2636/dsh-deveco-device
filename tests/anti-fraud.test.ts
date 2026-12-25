@@ -387,7 +387,7 @@ struct aic_pinmux aic_pinmux_config[] = {
     fs.writeFileSync(imgPath, 'fake');
     fs.writeFileSync(
       path.join(root, '.drvport', 'evidence', 'build.json'),
-      JSON.stringify({ facts: { image: imgPath } }),
+      JSON.stringify({ facts: { image: imgPath, defconfig: path.join(sdk, 'board_defconfig') } }),
     );
     fs.writeFileSync(
       path.join(boardDir, 'pinmux.c'),
@@ -401,6 +401,11 @@ struct aic_pinmux aic_pinmux_config[] = {
     const newTime = new Date('2026-12-22T09:30:00Z');
     const target = { mode: 'local' as const, linuxWorkdir: root, hostWorkspaceDir: root, source: 'local' as const };
 
+    // A newly saved template must not shadow either effective configuration.
+    const template = path.join(sdk, 'board_defconfig');
+    fs.writeFileSync(template, header + 'CONFIG_AIC_USING_UART3=y\nCONFIG_AIC_USING_DVP=y\n');
+    const newest = new Date('2026-12-22T12:30:00Z');
+    fs.utimesSync(template, newest, newest);
     // A: stale bad out/.config + newer clean $SDK/.config -> build ALLOWED, burn BLOCKED (image still built bad!)
     fs.writeFileSync(outCfg, `${header}CONFIG_AIC_USING_UART3=y\nCONFIG_AIC_USING_DVP=y\n`);
     fs.utimesSync(outCfg, oldTime, oldTime);

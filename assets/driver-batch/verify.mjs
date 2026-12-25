@@ -376,6 +376,7 @@ export function closeout(ctx, plan) {
   const progress = json(ctx.dir + '/progress.json');
   const migration = json(ctx.dir + '/cases/migration.json');
   const build = facts('build', ctx.id);
+  const port = facts('driver-port', ctx.id, true);
   const excluded = plan.rows.filter(r => r.layer === 'T3' && progress.rows[r.driver]?.status === 'blocked').map(r => r.driver);
   // Independent mini-native evidence replaces the old main-boot-log DSH_CHAIN
   // marker check for every T3 driver (docs §4.2); missing/invalid evidence fails.
@@ -389,8 +390,15 @@ export function closeout(ctx, plan) {
       const blocker = item.blocker ?? { driver, reason: item.reason, evidence: item.evidence,
         ...(item.kind !== undefined ? { kind: item.kind } : {}) };
       check(hardwareBlocked(blocker), driver + ' 的阻塞原因不是可回查的硬件限制，须重新入队处理');
-      return { driver, layer, verdict: 'SKIP', reason: item.reason, purity: proof?.purity?.verdict ?? 'pending',
-        equivalence: 'N/A', status_basis: 'env_limited_recorded', evidence: evidenceList(item.evidence) };
+      if (plan.rows.length === 38 || Array.isArray(port.blocked_drivers)) {
+        const current = common.hardwareBlockers(port).get(driver);
+        check(current && current.reason === blocker.reason && common.classifyBlocker(current).kind === common.classifyBlocker(blocker).kind &&
+          JSON.stringify(evidenceList(current.evidence)) === JSON.stringify(evidenceList(blocker.evidence)),
+          driver + ' 的板测限制与本轮迁移记录不符，须回到 cases 重新采集');
+      }
+      return { driver, layer, verdict: 'SKIP', reason: blocker.reason,
+        kind: common.classifyBlocker(blocker).kind, purity: proof?.purity?.verdict ?? 'pending',
+        equivalence: 'N/A', status_basis: 'env_limited_recorded', evidence: evidenceList(blocker.evidence) };
     }
     check(item?.status === 'collected' && !item.issues?.length && proof?.purity?.verdict === 'PASS', driver + ' 未完成');
     const baseEvidence = [proof.purity.nm_output, proof.hal_seq?.judge_log, ctx.dir + '/cases/migration.json',
@@ -473,10 +481,18 @@ export function closeout(ctx, plan) {
     });
   }
   const out = { schema: 'drvport.native-final-state/v1', run_id: ctx.id, recorded_at: timestamp(), drivers };
-  const draft = write(ctx.dir + '/native-final-state.json', out);
   const dest = '.drvport/native-final-state.json';
+  // Refresh only an unchanged, executor-generated table. The original run's
+  // copy is kept, and manual edits never get overwritten on resume or reuse.
+  const old = exists(dest) ? read(dest) : null;
+  let owner;
+  try { owner = JSON.parse(old)?.run_id; } catch { /* preserve manual content */ }
+  const generated = typeof owner === 'string' && /^[a-zA-Z0-9_-][\w.-]+$/.test(owner)
+    ? 'logs/hm2b/' + owner + '/driver-batch/native-final-state.json' : null;
+  const publishTable = old === null || (generated && exists(generated) && read(generated) === old);
   ctx.ensureActive();
-  if (!exists(dest)) write(dest, out);
+  const draft = write(ctx.dir + '/native-final-state.json', out);
+  if (publishTable) write(dest, out);
   const goal = '.drvport/GOAL.md';
   if (exists(goal)) {
     const text = read(goal);
@@ -495,5 +511,5 @@ export function closeout(ctx, plan) {
     }).join('\n');
     if (text !== updated) write(goal, updated);
   }
-  console.log('已汇总逐款验收表 ' + draft + '，合并已有表并核对 GOAL 与收官材料。');
+  console.log('已汇总逐款验收表 ' + draft + (publishTable ? '，已同步本轮终态表。' : '，已保留手工表，请合并并核对。'));
 }
