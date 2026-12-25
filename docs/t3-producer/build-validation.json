@@ -1,201 +1,161 @@
 {
-  "recorded": {
-    "file": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/variant.json",
-    "variant": {
-      "schema": "dsh.mini-native/v1",
-      "run_id": "RT3-BUILD-VALIDATION",
-      "variant": "mini-native",
-      "variant_id": "mini-native-20261224T023332Z",
-      "defconfig": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig",
-      "defconfig_name": "d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig",
-      "defconfig_sha256": "537c81ed5d659815388e08e5b182e41e51dea5c234c09020a3a255897db5d8ca",
-      "image": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x_d211db_v3_nand_page_2k_block_128k_v1.0.0.img",
-      "image_sha256": "3573641d2e7ee2ba1075af0fdce59a03f0944c3e9a154b25e34d53575199479a",
-      "image_size": 32555520,
-      "elf": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.elf",
-      "elf_sha256": "0ada8e7919e7a6016f38960f065f9ef569a7e557906a7b10e1c51717998283b5",
-      "map": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.map",
-      "map_sha256": "cbbd8252250508ca2b0796a8e389bf8ff81f77119c8f13577d9cee2de95e95c4",
-      "boot_version": "Dec 24 2026 10:33:32",
-      "built_at": "2026-12-24T02:38:59Z",
-      "drivers": [
-        "qspi",
-        "spinand"
-      ],
-      "commands": {
-        "qspi": "dsh_t3_chain_qspi",
-        "spinand": "dsh_t3_chain_spinand"
-      },
-      "boot_log": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/boot.log",
-      "boot_log_sha256": "1b4416bf6862b39b758d49319a7f6c4c40e6964faa3aab62dda7c46fdff4c504",
-      "serial": {
-        "port": "COM7",
-        "baud": 115200
-      },
-      "captures": {
-        "qspi": {
-          "log": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/qspi.log",
-          "sha256": "8dbb0ab48c8beba3abd51b3caaae6df4775767ff92094c8ae8600ca887625968",
-          "bytes": 4,
-          "line": "DSH_CHAIN qspi mini-native 4"
-        },
-        "spinand": {
-          "log": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/spinand.log",
-          "sha256": "d656e049326f94806df73efb650d2c0ad224436e6364d12ee74a885142c14430",
-          "bytes": 4,
-          "line": "DSH_CHAIN spinand mini-native 4"
-        }
-      },
-      "main_build": {
-        "image_sha256": "627b4a00369fa8932194be9e28f974891434a3ea8ee90da036ba2ad6a9cd21a0",
-        "elf_sha256": "0b7a6fda6cc569ffbdc0c41b5fd6aefb4a773ab4cb0b2dc9c398dc43695f6b05"
-      },
-      "recorded_at": "2026-12-24T02:40:17Z",
-      "simulated": true
+  "schema": "dsh.t3-build-validation/v2",
+  "note": "BUILD-LEVEL ONLY. Real variant artifacts (image/ELF/map/defconfig + hashes) from a real current-round build; boot log / captures are SIMULATED text (variant.json simulated=true) and can never pass a default closeout. No board flash or serial capture was performed for this file.",
+  "recorded_at": "2026-12-24T10:09:54.860Z",
+  "root": "/root/work/d21x-t3-r2",
+  "artifact_dir": "/root/work/d21x-t3-r2/artifacts/t3-mini-native",
+  "run_id": "RT3-BUILD-VALIDATION-mini-native-20261224T100457Z",
+  "variant_id": "mini-native-20261224T100457Z",
+  "boot_version": "Dec 24 2026 18:04:57",
+  "drivers": [
+    "qspi",
+    "spinand"
+  ],
+  "artifact_hashes": {
+    "image": "99be4b4a27b5fa1107b398f9b6fff9a17d1fe0082aedd17632777158878e5598",
+    "elf": "bd6bf7213f0483880149cdbe4e0ae3c470126d2ff06d365aedfd431c6a87bd14",
+    "map": "6794be014975ef0bc2693fa4f30a091b627f86566edaad69207ca9a93e68250a",
+    "defconfig": "6cd1c3ce2bb1383a8f03673be9db52abadb223a9950d3fa1e1af795d26a64fd4"
+  },
+  "checks": {
+    "recorded_file": "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/variant.json",
+    "recorded_variant_id": "mini-native-20261224T100457Z",
+    "recorded_image_sha256": "99be4b4a27b5fa1107b398f9b6fff9a17d1fe0082aedd17632777158878e5598",
+    "recorded_elf_sha256": "bd6bf7213f0483880149cdbe4e0ae3c470126d2ff06d365aedfd431c6a87bd14",
+    "recorded_main_build": {
+      "image_sha256": "4d56393d8ab1de75bc4999bafdb0434c9d5010f2c4c9aa218ea004cf06d81adc",
+      "elf_sha256": "387dc7cbe25794c92bd0c7b68422c49da776aea87b2d67a04981c917c429aa3e"
     },
-    "sha256": "387f803c84730f1534d4ffe0a5f0fc21811ec81c3bf2da18c125eb2dbf958756",
-    "missingT3": [
-      "spi",
-      "spinor"
+    "real_artifacts_recorded": true,
+    "simulated_flag_present": true,
+    "default_closeout_rejects_simulated": true,
+    "strict_without_exclude_fails_uncovered": true,
+    "offline_allowSimulated_qspi_spinand_pass": true,
+    "offline_readback": true,
+    "offline_evidence": [
+      "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/variant.json",
+      "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/boot.log",
+      "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/captures/qspi.log",
+      "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/captures/spinand.log"
+    ],
+    "default_issues": [
+      "变体记录标注为 simulated（离线构建验证），不能用于 T3 真板 PASS"
     ]
   },
-  "validation": {
-    "ok": true,
-    "variant_file": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/variant.json",
-    "variant": {
-      "schema": "dsh.mini-native/v1",
-      "run_id": "RT3-BUILD-VALIDATION",
-      "variant": "mini-native",
-      "variant_id": "mini-native-20261224T023332Z",
-      "defconfig": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/target/configs/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig",
-      "defconfig_name": "d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig",
-      "defconfig_sha256": "537c81ed5d659815388e08e5b182e41e51dea5c234c09020a3a255897db5d8ca",
-      "image": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x_d211db_v3_nand_page_2k_block_128k_v1.0.0.img",
-      "image_sha256": "3573641d2e7ee2ba1075af0fdce59a03f0944c3e9a154b25e34d53575199479a",
-      "image_size": 32555520,
-      "elf": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.elf",
-      "elf_sha256": "0ada8e7919e7a6016f38960f065f9ef569a7e557906a7b10e1c51717998283b5",
-      "map": "/root/work/d21x-t3/code/luban-lite-d21x/luban/luban-lite/output/d21x_d211db-v3-nand_rt-thread_liteos_native_mini_native/images/d21x.map",
-      "map_sha256": "cbbd8252250508ca2b0796a8e389bf8ff81f77119c8f13577d9cee2de95e95c4",
-      "boot_version": "Dec 24 2026 10:33:32",
-      "built_at": "2026-12-24T02:38:59Z",
-      "drivers": [
-        "qspi",
-        "spinand"
-      ],
-      "commands": {
-        "qspi": "dsh_t3_chain_qspi",
-        "spinand": "dsh_t3_chain_spinand"
-      },
-      "boot_log": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/boot.log",
-      "boot_log_sha256": "1b4416bf6862b39b758d49319a7f6c4c40e6964faa3aab62dda7c46fdff4c504",
-      "serial": {
-        "port": "COM7",
-        "baud": 115200
-      },
-      "captures": {
-        "qspi": {
-          "log": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/qspi.log",
-          "sha256": "8dbb0ab48c8beba3abd51b3caaae6df4775767ff92094c8ae8600ca887625968",
-          "bytes": 4,
-          "line": "DSH_CHAIN qspi mini-native 4"
-        },
-        "spinand": {
-          "log": "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/spinand.log",
-          "sha256": "d656e049326f94806df73efb650d2c0ad224436e6364d12ee74a885142c14430",
-          "bytes": 4,
-          "line": "DSH_CHAIN spinand mini-native 4"
-        }
-      },
-      "main_build": {
-        "image_sha256": "627b4a00369fa8932194be9e28f974891434a3ea8ee90da036ba2ad6a9cd21a0",
-        "elf_sha256": "0b7a6fda6cc569ffbdc0c41b5fd6aefb4a773ab4cb0b2dc9c398dc43695f6b05"
-      },
-      "recorded_at": "2026-12-24T02:40:17Z",
-      "simulated": true
+  "all_ok": true,
+  "recorded_variant_excerpt": {
+    "schema": "dsh.mini-native/v1",
+    "run_id": "RT3-BUILD-VALIDATION-mini-native-20261224T100457Z",
+    "variant_id": "mini-native-20261224T100457Z",
+    "image_sha256": "99be4b4a27b5fa1107b398f9b6fff9a17d1fe0082aedd17632777158878e5598",
+    "elf_sha256": "bd6bf7213f0483880149cdbe4e0ae3c470126d2ff06d365aedfd431c6a87bd14",
+    "boot_version": "Dec 24 2026 18:04:57",
+    "drivers": [
+      "qspi",
+      "spinand"
+    ],
+    "commands": {
+      "qspi": "dsh_t3_chain_qspi",
+      "spinand": "dsh_t3_chain_spinand"
     },
-    "issues": [],
-    "drivers": {
+    "main_build": {
+      "image_sha256": "4d56393d8ab1de75bc4999bafdb0434c9d5010f2c4c9aa218ea004cf06d81adc",
+      "elf_sha256": "387dc7cbe25794c92bd0c7b68422c49da776aea87b2d67a04981c917c429aa3e"
+    },
+    "simulated": true,
+    "boot_log_sha256": "2b4fe44c02dc730c974a9ed74421e6f1d8413504fe6226cbed0484a6dbd8e331",
+    "captures": {
       "qspi": {
-        "passed": true,
-        "issues": [],
-        "evidence": [
-          "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/variant.json",
-          "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/boot.log",
-          "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/qspi.log"
-        ],
-        "chain": "DSH_CHAIN qspi mini-native <n>",
-        "command": "dsh_t3_chain_qspi",
+        "sha256": "24b850a4211bfb0ab822b5c3fd99529f05af44c9a755798e55ced673477b0cef",
         "bytes": 4,
-        "readback_line": "DSH_CHAIN qspi mini-native 4"
-      },
-      "spi": {
-        "passed": false,
-        "skipped": true,
-        "issues": [],
-        "evidence": [],
-        "chain": "DSH_CHAIN spi mini-native ",
-        "command": "dsh_t3_chain_spi"
+        "line": "DSH_CHAIN qspi mini-native 4"
       },
       "spinand": {
-        "passed": true,
-        "issues": [],
-        "evidence": [
-          "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/variant.json",
-          "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/boot.log",
-          "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/spinand.log"
-        ],
-        "chain": "DSH_CHAIN spinand mini-native <n>",
-        "command": "dsh_t3_chain_spinand",
+        "sha256": "75509e52b2e03422eeac6e5033ef090484b0cebf1afc845bc4f205d464abbc1a",
         "bytes": 4,
-        "readback_line": "DSH_CHAIN spinand mini-native 4"
-      },
+        "line": "DSH_CHAIN spinand mini-native 4"
+      }
+    }
+  },
+  "offline_result_excerpt": {
+    "ok": true,
+    "issues": [],
+    "drivers": {
       "spinor": {
         "passed": false,
         "skipped": true,
-        "issues": [],
-        "evidence": [],
-        "chain": "DSH_CHAIN spinor mini-native ",
-        "command": "dsh_t3_chain_spinor"
-      }
-    },
-    "evidence": [
-      "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/variant.json",
-      "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/boot.log",
-      "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/qspi.log",
-      "logs/hm2b/RT3-BUILD-VALIDATION/driver-batch/mini-native/captures/spinand.log"
-    ]
-  },
-  "strictWithoutExclude": {
-    "ok": false,
-    "issues": [],
-    "drivers": {
+        "chain_marker": "DSH_CHAIN spinor",
+        "evidence": []
+      },
       "qspi": {
         "passed": true,
-        "issues": []
-      },
-      "spi": {
-        "passed": false,
-        "issues": [
-          "变体记录未覆盖 T3 驱动 spi（缺独立变体读回）"
+        "skipped": false,
+        "bytes": 4,
+        "readback_line": "DSH_CHAIN qspi mini-native 4",
+        "chain_marker": "DSH_CHAIN qspi",
+        "evidence_contains": "DSH_CHAIN qspi mini-native 4",
+        "evidence": [
+          "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/variant.json",
+          "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/boot.log",
+          "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/captures/qspi.log"
         ]
       },
+      "spi": {
+        "passed": false,
+        "skipped": true,
+        "chain_marker": "DSH_CHAIN spi",
+        "evidence": []
+      },
       "spinand": {
         "passed": true,
-        "issues": []
-      },
-      "spinor": {
-        "passed": false,
-        "issues": [
-          "变体记录未覆盖 T3 驱动 spinor（缺独立变体读回）"
+        "skipped": false,
+        "bytes": 4,
+        "readback_line": "DSH_CHAIN spinand mini-native 4",
+        "chain_marker": "DSH_CHAIN spinand",
+        "evidence_contains": "DSH_CHAIN spinand mini-native 4",
+        "evidence": [
+          "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/variant.json",
+          "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/boot.log",
+          "logs/hm2b/RT3-BUILD-VALIDATION-mini-native-20261224T100457Z/driver-batch/mini-native/captures/spinand.log"
         ]
       }
     }
   },
-  "closeoutWithoutSimulatedFlag": {
+  "default_result_excerpt": {
     "ok": false,
     "issues": [
       "变体记录标注为 simulated（离线构建验证），不能用于 T3 真板 PASS"
     ]
+  },
+  "strict_result_excerpt": {
+    "ok": false,
+    "drivers": {
+      "spinor": {
+        "passed": false,
+        "issues": [
+          "变体记录标注为 simulated（离线构建验证），不能用于 T3 真板 PASS",
+          "变体记录未覆盖 T3 驱动 spinor（缺独立变体读回）"
+        ]
+      },
+      "qspi": {
+        "passed": false,
+        "issues": [
+          "变体记录标注为 simulated（离线构建验证），不能用于 T3 真板 PASS"
+        ]
+      },
+      "spi": {
+        "passed": false,
+        "issues": [
+          "变体记录标注为 simulated（离线构建验证），不能用于 T3 真板 PASS",
+          "变体记录未覆盖 T3 驱动 spi（缺独立变体读回）"
+        ]
+      },
+      "spinand": {
+        "passed": false,
+        "issues": [
+          "变体记录标注为 simulated（离线构建验证），不能用于 T3 真板 PASS"
+        ]
+      }
+    }
   }
 }

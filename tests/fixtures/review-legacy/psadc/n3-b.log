@@ -1,0 +1,13 @@
+
+[hub 21:21:07] >>> test_psadc_native -n 3
+test_psadc_native -n 3
+[PSADC][I] ArtInChip PSADC loaded
+Reference voltage: 3.0000 V
+Will get 3 data from 1 channels in IRQ mode
+
+Cnt Ch0_ADC Ch0_Vol Time(us)
+  1    1142  0.83 V       18
+  2    1139  0.83 V       12
+  3    1139  0.83 V       12
+aic /> 
+aic /> 

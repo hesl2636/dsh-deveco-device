@@ -1,3 +1,4 @@
 *.tar.gz binary
+tests/fixtures/review-legacy/** binary
 assets/drvport/manifest.json text eol=lf
 *.sha256 text eol=lf

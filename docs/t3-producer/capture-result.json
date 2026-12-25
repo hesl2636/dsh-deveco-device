@@ -1,0 +1,32 @@
+{
+  "schema": "dsh.t3-capture-result/v1",
+  "recorded_at": "2026-12-24T10:21:37.682Z",
+  "variant_id": "mini-native-20261224T100457Z",
+  "boot_version": "Dec 24 2026 18:04:57",
+  "serial": {
+    "port": "COM7",
+    "baud": 115200
+  },
+  "version_checked": true,
+  "version_stamp": "Dec 24 2026 18:08:41",
+  "probe_boot_version": "Dec 24 2026 18:04:57",
+  "main_burn_stamp": "Dec 24 2026 16:33:49",
+  "boot_log": {
+    "sha256": "f71853b6ebaef5559ce3e4d6a074518c8d26990d6b80a6900a97bc138c1f3620",
+    "bytes": 704896
+  },
+  "captures": {
+    "qspi": {
+      "log": "captures/qspi.log",
+      "sha256": "548ddbe357ef46e932c5c1da69adf53d5f5d80f371dd9dce0ed1c3ee993dc5a3",
+      "bytes": 4,
+      "line": "DSH_CHAIN qspi mini-native 4"
+    },
+    "spinand": {
+      "log": "captures/spinand.log",
+      "sha256": "67aebb4e6f4d93118c9a0cbe1dc72c27b7a9595a99e8157cb5544aeffa92969b",
+      "bytes": 4,
+      "line": "DSH_CHAIN spinand mini-native 4"
+    }
+  }
+}

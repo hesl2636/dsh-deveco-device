@@ -1,0 +1,12 @@
+
+[hub 21:21:04] >>> test_psadc -n 3
+test_psadc -n 3
+Reference voltage: 3.0000 V
+Will get 3 data from 1 channels in IRQ mode
+
+Cnt Ch0_ADC Ch0_Vol Time(us)
+  1    1141  0.83 V       20
+  2    1138  0.83 V       14
+  3    1138  0.83 V       13
+aic /> 
+aic /> 

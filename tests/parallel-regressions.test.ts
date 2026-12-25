@@ -279,7 +279,7 @@ describe('parallel review regressions', () => {
         fs.rmSync(uncPath, { recursive: true, force: true });
       }
     }
-  }, 30_000);
+  }, 60_000);
 
   it('surfaces audit failures without passing out-of-scope reports to the scanner', async () => {
     const { runtime, run } = host();

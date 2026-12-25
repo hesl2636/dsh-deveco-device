@@ -1478,6 +1478,23 @@ describe('CLI entry and safety invariants', () => {
     expect(conflict.stderr).toContain('一次只能选择');
   });
 
+  it('shipped asset passes node --check and is directly importable by Node (shebang stays valid)', () => {
+    // Guards the real file on disk: the Vitest pre-transform (vitest.config.ts
+    // stripDriverBatchShebang) rewrites only the transformed copy, so a broken
+    // on-disk shebang/asset must still fail here. The shebang must stay: the
+    // loader fix must not be "delete the first line of aiburn.mjs".
+    expect(fs.readFileSync(cli, 'utf8')).toMatch(/^#!\/usr\/bin\/env node\r?\n/);
+    const check = execFileSync(process.execPath, ['--check', cli], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    expect(check).toBe('');
+    const env = { ...process.env, NODE_NO_WARNINGS: '1' };
+    const imported = execFileSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `const m = await import(${JSON.stringify(pathToFileURL(cli).href)}); process.stdout.write(typeof m.parseArgs + ':' + typeof m.runCheck + ':' + typeof m.isMainModule);`,
+    ], { encoding: 'utf8', timeout: 15000, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    expect(imported).toBe('function:function:function');
+  });
+
   it('is not the main module when imported and does not run any CLI side effect on import', () => {
     expect(aiburn.isMainModule()).toBe(false);
     expect(aiburn.isMainModule(path.resolve('assets/driver-batch/aiburn.mjs'), pathToFileURL(path.resolve('assets/driver-batch/aiburn.mjs')).href)).toBe(true);

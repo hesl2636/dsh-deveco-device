@@ -230,13 +230,13 @@
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-ab.mjs",
-      "sha256": "524aaa06b35643989049a62d6d77ca6551433cae69de4b47711bee233687e73a",
-      "bytes": 3961,
+      "sha256": "2ec38732f445db4689eb75a5c1e4530d115155739313ae27aa5998bbe2eb5538",
+      "bytes": 6916,
       "mode": "0644"
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-ab.mjs.sha256",
-      "sha256": "2e1dcf25c6929748ee3555355fbffebb43d36c09258bc7870b778f3d359ee70b",
+      "sha256": "602580b1d6b37fa34045f78404cc4b8b5b73172168eb477a7d4efb21ef0337d1",
       "bytes": 85,
       "mode": "0644"
     },
@@ -254,25 +254,25 @@
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-cases.mjs",
-      "sha256": "0e40cff96d7de4805aca5ce846653fd60811ea5a760c73ec75a05235c2ba5850",
-      "bytes": 1695,
+      "sha256": "e34d26bbfe8f366b432594e573eeea986e284b8a2399ff5159d07b2bc710d4c5",
+      "bytes": 4580,
       "mode": "0644"
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-cases.mjs.sha256",
-      "sha256": "3f8e450b3dadb2f1ef2d50bdac79cdf0e13a6bb8ec17c4a6614fec32bcf030c9",
+      "sha256": "231f2af5a02a7f4ecb38b061c59dbef45a1fcb3e0f5e80ace7666fe27560d187",
       "bytes": 88,
       "mode": "0644"
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-closeout.mjs",
-      "sha256": "5300888b0f61b8d394d8d82c547ac50857d81cd6e677e3cac20f7bc0a31a73af",
-      "bytes": 15284,
+      "sha256": "81e3923472fb26c8a26a39b62c478ceb2ebab564c4153b9b09947303d8e307e3",
+      "bytes": 20144,
       "mode": "0644"
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-closeout.mjs.sha256",
-      "sha256": "ae6aed58d5fb0871145d53758496b1b2abd26bd660d64aa114646fb3691a8dff",
+      "sha256": "fed776f40c2ed4384250e23d22015d597c9d6992d2ecc2b24faf3b4b5e95ef35",
       "bytes": 91,
       "mode": "0644"
     },
@@ -290,13 +290,13 @@
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-driver-port.mjs",
-      "sha256": "5c712690d942d9b59cf461632c428f31f0c52561f429a787b22f868bedc92b79",
-      "bytes": 16047,
+      "sha256": "a79fad6ca9d6b92f819ad82cccb13201bef65dae88776220db896c5a7274b943",
+      "bytes": 17095,
       "mode": "0644"
     },
     {
       "path": ".drvport/platforms/d21x/checks/gate-native-driver-port.mjs.sha256",
-      "sha256": "6c0ca77e75e207128e7dffa6e0c965d9a014d87ad573fbc6e0c6953db1cb5aec",
+      "sha256": "739a0f2fefdbd12b8b2dcefffc7ec74e1bb36f41dfe9b166f390874c7f822ef7",
       "bytes": 65,
       "mode": "0644"
     },
@@ -2720,8 +2720,8 @@
     },
     {
       "path": "knowledge-base/atomic/native/evidence/closeout.md",
-      "sha256": "df572af7f21e92b0756c117735362aef49cc4555200481d6d73fcf49d8ff89b6",
-      "bytes": 5446,
+      "sha256": "512d26e814bd3c8520dfb2970f4df1a83689a980e1efad07f3df36843fa90348",
+      "bytes": 6481,
       "mode": "0644"
     },
     {
@@ -3572,8 +3572,8 @@
     },
     {
       "path": "tasks/deliver-closeout.md",
-      "sha256": "a88b754ebb9eef4fbf747e2c5c9d680e282d7b7f0f8861ab210298e98c17ab0e",
-      "bytes": 10049,
+      "sha256": "ea0408ef21239e9ba941adab66a23a01d23fb3ca26bacc3677fdc24086fff4ec",
+      "bytes": 11504,
       "mode": "0644"
     },
     {

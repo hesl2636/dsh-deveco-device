@@ -34,11 +34,12 @@ const DRIVER_RE = /^[a-z][a-z0-9_]*$/;
 const CHAIN_PREFIX = 'DSH_CHAIN';
 const BOOT_PREFIX = 'DSH_MINI_NATIVE_BOOT';
 const SERIAL_PORT_RE = /^[A-Za-z0-9_.:/-]+$/;
-const DEFCONFIG_NAME = 'd21x_d211db-v3-nand_rt-thread_liteos_mini_native_defconfig';
+const DEFCONFIG_NAME = 'd21x_d211db-v3-nand_rt-thread_liteos_native_mini_native_defconfig';
 
 export const chainCommand = driver => 'dsh_t3_chain_' + driver;
 export const chainSymbol = driver => '__fsym_' + chainCommand(driver);
 export const chainPrefix = driver => CHAIN_PREFIX + ' ' + driver + ' mini-native ';
+export const chainMarker = driver => CHAIN_PREFIX + ' ' + driver;
 
 function normalize(value) {
   return String(value).replaceAll('\\', '/');
@@ -290,7 +291,11 @@ export function recordVariant(ctx, plan, artifactDir, options = {}) {
     throw new Error('manifest.boot_version 须为非空单行唯一构建戳');
   }
   const burn = runFacts(root, 'burn', ctx.id);
-  if (burn?.boot_version && String(burn.boot_version).trim() === bootVersion) {
+  if (!burn) throw new Error('缺本轮 burn 证据（.drvport/evidence/burn.json 同 run），无法证明变体启动戳/启动日志与主镜像不同');
+  if (!burn.boot_version || !String(burn.boot_version).trim()) throw new Error('本轮 burn 证据缺 boot_version，无法证明变体启动戳与主镜像不同');
+  if (!burn.boot_log) throw new Error('本轮 burn 证据缺 boot_log，无法证明变体启动日志不是主镜像启动日志');
+  if (!burn.serial_port) throw new Error('本轮 burn 证据缺 serial_port，无法核对变体采集串口');
+  if (String(burn.boot_version).trim() === bootVersion) {
     throw new Error('变体 boot_version 与主镜像烧录启动戳相同，不是独立构建：' + bootVersion);
   }
   if (build.boot_version && String(build.boot_version).trim() === bootVersion) throw new Error('变体 boot_version 与主构建启动戳相同');
@@ -307,6 +312,7 @@ export function recordVariant(ctx, plan, artifactDir, options = {}) {
 
   // --- serial port/baud ---
   const serialFacts = runFacts(root, 'serial', ctx.id);
+  if (!serialFacts) throw new Error('缺本轮 serial 证据（.drvport/evidence/serial.json 同 run），无法核对变体采集串口');
   let serial = manifest.serial;
   if (!serial && serialFacts?.port && serialFacts?.baud) serial = { port: serialFacts.port, baud: serialFacts.baud };
   const sProblems = serialProblems(serial, serialFacts, burn);
@@ -321,7 +327,7 @@ export function recordVariant(ctx, plan, artifactDir, options = {}) {
   const bootSha = shaBuffer(bootBuf);
   // Reusing the main image's boot log is reported explicitly before any marker
   // check, so "only the main image booted" never looks like a mere missing marker.
-  if (burn?.boot_log) {
+  {
     const mainBootAbs = path.resolve(root, String(burn.boot_log));
     if (sameAbs(mainBootAbs, bootAbs)) throw new Error('变体 boot_log 就是主镜像启动日志：' + burn.boot_log);
     if (isFile(mainBootAbs) && shaFile(mainBootAbs) === bootSha) throw new Error('变体 boot_log 内容与主镜像启动日志相同（复用主镜像启动日志）');
@@ -347,7 +353,7 @@ export function recordVariant(ctx, plan, artifactDir, options = {}) {
     const sha = shaBuffer(buf);
     const text = buf.toString('utf8');
     if (sameAbs(bootAbs, logAbs) || sha === bootSha) throw new Error(driver + ' 捕获日志与变体 boot_log 相同，读回不归属独立启动后采集');
-    if (burn?.boot_log) {
+    {
       const mainBootAbs = path.resolve(root, String(burn.boot_log));
       if (sameAbs(mainBootAbs, logAbs) || (isFile(mainBootAbs) && shaFile(mainBootAbs) === sha)) {
         throw new Error(driver + ' 捕获日志复用主镜像启动日志：' + burn.boot_log);
@@ -462,7 +468,8 @@ export function validateMiniNative(ctx, plan, build, options = {}) {
     drivers: {},
     evidence: [],
   };
-  const skipped = driver => ({ passed: false, skipped: true, issues: [], evidence: [], chain: chainPrefix(driver), command: chainCommand(driver) });
+  const skipped = driver => ({ passed: false, skipped: true, issues: [], evidence: [], chain: chainPrefix(driver),
+    chain_marker: chainMarker(driver), command: chainCommand(driver) });
   if (!all.length) {
     out.ok = true;
     return out;
@@ -478,7 +485,8 @@ export function validateMiniNative(ctx, plan, build, options = {}) {
     for (const driver of all) {
       out.drivers[driver] = exclude.has(driver)
         ? skipped(driver)
-        : { passed: false, issues: [message], evidence: [], chain: chainPrefix(driver), command: chainCommand(driver) };
+        : { passed: false, issues: [message], evidence: [], chain: chainPrefix(driver),
+            chain_marker: chainMarker(driver), command: chainCommand(driver) };
     }
     out.ok = false;
     out.evidence = [];
@@ -528,6 +536,26 @@ export function validateMiniNative(ctx, plan, build, options = {}) {
   }
   const burnFacts = runFacts(root, 'burn', ctx.id);
   const serialFacts = runFacts(root, 'serial', ctx.id);
+  if (!burnFacts) addGlobal('缺本轮 burn 证据（.drvport/evidence/burn.json 同 run），无法证明变体启动戳/启动日志与主镜像不同');
+  else {
+    if (!burnFacts.boot_version || !String(burnFacts.boot_version).trim()) addGlobal('本轮 burn 证据缺 boot_version，无法证明变体启动戳与主镜像不同');
+    if (!burnFacts.boot_log) addGlobal('本轮 burn 证据缺 boot_log，无法证明变体启动日志不是主镜像启动日志');
+    if (!burnFacts.serial_port) addGlobal('本轮 burn 证据缺 serial_port，无法核对变体采集串口');
+  }
+  if (!serialFacts) addGlobal('缺本轮 serial 证据（.drvport/evidence/serial.json 同 run），无法核对变体采集串口');
+  // `main_build` binds the variant record to the build it was recorded against.
+  // A main-image rebuild after the variant build must invalidate this record:
+  // otherwise an old variant could silently be paired with a newer main build.
+  if (buildFacts && variant.main_build && typeof variant.main_build === 'object' && !Array.isArray(variant.main_build)) {
+    if (HEX64.test(String(buildFacts.sha256 || '')) && variant.main_build.image_sha256 &&
+      variant.main_build.image_sha256 !== buildFacts.sha256) {
+      addGlobal('变体记录的 main_build.image_sha256 与本轮 build 镜像 ' + short(buildFacts.sha256) + ' 不符（变体可能来自旧构建，需用当前源码重建并重新记录）');
+    }
+    if (HEX64.test(String(buildFacts.elf_sha256 || '')) && variant.main_build.elf_sha256 &&
+      variant.main_build.elf_sha256 !== buildFacts.elf_sha256) {
+      addGlobal('变体记录的 main_build.elf_sha256 与本轮 build ELF ' + short(buildFacts.elf_sha256) + ' 不符（变体可能来自旧构建，需用当前源码重建并重新记录）');
+    }
+  }
   if (bootVersion && burnFacts?.boot_version && String(burnFacts.boot_version).trim() === bootVersion) {
     addGlobal('变体 boot_version 与主镜像烧录启动戳相同，不是独立构建：' + bootVersion);
   }
@@ -726,8 +754,10 @@ export function validateMiniNative(ctx, plan, build, options = {}) {
       issues,
       evidence: passed ? [out.variant_file, variant.boot_log, capLog].filter(item => typeof item === 'string') : [],
       chain: chainPrefix(driver) + '<n>',
+      chain_marker: chainMarker(driver),
       command: chainCommand(driver),
-      ...(info[driver] ? { bytes: info[driver].bytes, readback_line: info[driver].line } : {}),
+      ...(info[driver] ? { bytes: info[driver].bytes, readback_line: info[driver].line,
+        evidence_contains: info[driver].line } : {}),
     };
   }
   out.ok = global.length === 0 && all.every(driver => exclude.has(driver) || out.drivers[driver]?.passed === true);

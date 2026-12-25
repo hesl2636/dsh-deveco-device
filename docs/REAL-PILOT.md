@@ -124,6 +124,55 @@
 
 通用恢复/超时约定：单次探针总限时 200–500ms（wdt/mtop 用 1–2s 窗口）；等待用 `LOS_TaskDelay`/`aicos_mdelay` 的有限循环，超时返回非零；每条路径在退出前 `stop/disable/close` 并恢复默认配置；`out->readback` 在失败时保持 `~0UL` 由宏打印 `DSH_FAIL`。
 
+### 4.0 实现状态（2026-12-24 15:18 UTC+8，源代码已写入 WSL SDK）
+
+12 款回调均已重写为真实事件探针（修复复核 P0 第 3 项“把 API 调用次数当行为事件”）。WSL SDK `bsp/examples/test_*/test_*_native.c` 已改；`probes.mjs` 最终静态审计（`parseExportMacros` + `auditProbes`）对 12 款全部返回 `[]`；主构建 15:17:57 编出 12 个 `test_*_native.o`，15:18 链接的 `d21x.elf` 含全部 24 个 `__fsym_ab_*_{a,b}` 命令。**板上 A/B 实测结论尚未产生，本节只记录实现与预期，不是验收证据。**
+
+| 驱动 | A / B 主路径 | 真实事件源 | L2 读回（同语义） | 限时 / 恢复 | 现状 |
+| --- | --- | --- | --- | --- | --- |
+| ge | `aic_ge_open/ioctl(IOC_GE_FILLRECT)/close` / `aic_ge_native_fillrect` | `g_irqcnt[GE_IRQn]` 增量（hal_ge ISR 消费的作业完成 IRQ） | 32×32 离屏 ARGB8888 全缓冲校验后首像素 `0xFF123456` | 无改动，close | 可实测 |
+| wdt | `hal_wdt_thd_get`+`hal_wdt_remain`（旧 HAL，`wdt_status` 路径；不 open/close，因 close 会停狗） / `aic_wdt_native_get_timeout/get_timeleft` | 轮询 3 s 观测到真实 down-counter 递减的秒数 | timeout 秒数（A 取 `rst_thd` 硬件寄存器，B 取 native timeout，均 16） | 只读，不改/不喂/不复位 | 可实测（B 依赖 native `chan.timeout` 已被 `wdt_start` 置 16） |
+| uart | `rt_device_open(uart1,RDWR\|INT_RX)`+`drv_usart_irqhandler`（保存/恢复原向量）+rx_indicate / `aic_uart_native_*`+rx_indicate | 各自 rx-indicate 回调（文件作用域 volatile 计数） | 环回收到的字节 `0xA5` | 500 ms；清 loopback、close、恢复 ISR | 可实测 |
+| pwm | `rt_device_control(PWM_CMD_GET)` / `aic_pwm_native_get` | `g_irqcnt[PWM_IRQn]` 增量（PWM3 已运行时临时开 `PWM_PRD_EVENT`，紧轮询到首个事件） | `period`（PWM3 现配置，不改 period/pulse/enable） | 紧轮询上限 2e7 次；原样写回 INTCTL/ETSEL | 可实测（不改硬件配置） |
+| display | `aicfb_ioctl(AICFB_GET_LAYER_CONFIG)` / `aic_display_native_get_layer_config` | `g_irqcnt[DE_IRQn]` 增量（1 ms 轮询 ≤100 ms 等 VBLANK） | layer0 `scale_size.width` | 只读；不调用 `timing_enable` | 可实测（依赖旧 DE 时序/ISR 在跑、aicfb 已注册） |
+| audio | `sound0` rt_audio：configure 48k/2ch/16b + `rt_device_set_tx_complete` + 写 1 块 192B 静音 / `aic_audio_native_configure/getcaps/start/tx_complete_count` | A：tx_complete 回调计数（ISR）；B：`aic_audio_native_tx_complete_count()` 增量 | `samplerate`=48000（GETCAPS） | 紧轮询上限 1e7 次；stop/close | 可实测（静音，无需扬声器）；A 侧不再用 `AUDIO_CTL_GETBUFFERINFO`（RT audio 框架无此 case，恒返回 RT_EOK 且不填结构 → 旧探针 block_size=0 误失败），改为写 1 块 `RT_AUDIO_REPLAY_MP_BLOCK_SIZE`=192B，回调在 `drv_audio_start→rt_audio_tx_complete→_audio_send_replay_frame` 中同步触发 1 次 |
+| i2s | `i2s0_sound` rt_audio + tx_complete 回调 + 写 192B 静音 / `aic_i2s_native_configure/getcaps/start/tx_complete_count` | A：tx_complete 回调计数；B：`aic_i2s_native_tx_complete_count(0)` 增量 | `samplebits`=16（GETCAPS） | 紧轮询；stop/close | **阻塞（缺 codec/TLV320）**：`CONFIG_AIC_USING_I2C1` 未开（仅 I2C3），codec 探测失败；旧 `rt_hw_i2s_sound_init` 因 `!register_codec` 直接返回、`i2s0_sound` 未注册 → A 干净 DSH_FAIL；native `aic_i2s_native_init` 在 codec 注册后仍会走未初始化的 codec handle（原 `ab_i2s_b` 在 `aic_i2c_native_bus_find` 里 load access fault）→ B 先 `aic_i2c_native_bus_find("i2c1")<0` 即返回 DSH_FAIL，不再触碰驱动。native 亦无 loopback API |
+| mtop | `rt_device_init/open/set_rx_indicate/set_period/enable/close` / `aic_mtop_native_*` | `g_mtop_dsh_events`（ISR interval 回调，A/B 各自注册） | `readl(MTOP_BASE+MTOP_CTL)&MTOP_EN`=1（真实监视使能位） | ≤3 s；close；B 先 `hal_mtop_init(handle)` 补回 A close 掉的时钟 | 可实测 |
+| wri | `aic_get_reboot_reason()` + `readl` / `aic_wri_native_init` + `aic_wri_native_get_reboot_reason()` + `readl` | `popcount(readl(WRI_RST_FLAG)&0x1FFF)` 锁存复位原因位 | `readl(WRI_VERSION)` 硬件版本（`reason` 仅校验非 INVALID） | 只读，不写 WRI、不重启 | **风险**：`drv_wri_init()` 启动时已 W1C 清 `WRI_RST_FLAG`，若读到 0 则 DSH_FAIL，需按硬件限制处理 |
+| ve | `drv_ve_open/control/close` / `aic_ve_native_*` | `g_irqcnt[VE_IRQn]` 增量（读 `AVC_EN_REG`） | `readl(VE_BASE+0x10)`（`AVC_EN_REG`） | 只读 | **阻塞**：VE HAL 只有 open/close/control(WAIT/RESET/GET/PUT)，无 job/帧宽 API，无法产生完成 IRQ；返回 DSH_FAIL |
+| cap | `rt_device_find("cap0")`+watermark+rx_indicate / `aic_cap_native_open(0,cb)`+watermark | 各自 capture batch 回调计数 | 首样本 `pulsewidth_us` | ≤500 ms；close；清 rx_indicate | **阻塞**：`CONFIG_AIC_USING_CAP0-2` 均未开（仅 `RT_USING_INPUT_CAPTURE=y`、`AIC_CAP_DRV_TEST=y`），且 PE.6 无注入脉冲；运行时 DSH_FAIL |
+| sdmc | 旧块设备只读 1 块 / `aic_sdmc_native_send_cmd(CMD13,R1)` | `g_irqcnt[SDMC1_IRQn]` 增量（仅当块设备已枚举） | `readl(SDMC1_BASE+SDMC_HINFO)` | 只读、不写卡 | **阻塞**：SDMC1 为 SDIO、无卡（启动 `/sdcard` 挂载失败、无 `sd1/mmc1` 块设备）；运行时 DSH_FAIL |
+
+说明：`g_irqcnt[]` 为 BSP `aic_drv_irq.c` 的 IRQ 分发计数（`vectors.S:158` / `drv_irq_call_isr` 中递增），在回调中按 `extern volatile uint32_t g_irqcnt[]` 读取并取差值。`cap/ve/sdmc` 的阻塞是配置/硬件/SDK 能力事实，未伪造事件；`wri` 的启动清零风险在板上跑过 `ab_wri_a/b` 后按 DSH_FAIL 如实归类。
+
+#### 4.0.1 板端实测结果与最终处置（2026-12-24 17:56 UTC+8，串口 `live.log`）
+
+`ab_*` 结果为当前最终镜像上的实际输出（同一命令 `A`/`B` 各一次）：
+
+| 驱动 | ab_*_a | ab_*_b | 判定 |
+| --- | --- | --- | --- |
+| ge | ok / SNAP 4279383126 / EVENT 1 | ok / SNAP 4279383126 / EVENT 1 | **PASS**（两侧一致） |
+| pwm | ok / SNAP 47999 / EVENT 2 | ok / SNAP 47999 / EVENT 2 | **PASS**（17:58 run 两侧一致；脉冲事件数随采样窗口波动为 1~2，属真实 IRQ 计数，SNAP 恒 47999） |
+| uart | ok / SNAP 165 / EVENT 1 | ok / SNAP 165 / EVENT 1 | **PASS**（165=0xA5 环回字节） |
+| mtop | ok / SNAP 1 / EVENT 1 | ok / SNAP 1 / EVENT 1 | **PASS**（MTOP_EN=1） |
+| wdt | ok / SNAP 16 / EVENT 1 | ok / SNAP 16 / EVENT 1 | **PASS**（16 s 超时，真实 32 kHz 计数增量） |
+| display | ok / SNAP 50 / EVENT 1 | ok / SNAP 50 / EVENT 1 | **PASS**（两侧 `disp_prop.bright`=50 + DE VBLANK IRQ） |
+| audio | ok / SNAP 48000 / EVENT 1 | ok / SNAP 48000 / EVENT 1 | **PASS**（samplerate + tx_complete 回调） |
+| i2s | DSH_FAIL rc=-1 | DSH_FAIL rc=-1 | **BLOCKED**：TLV320AIC3101 在 i2c1，`CONFIG_AIC_USING_I2C1` 未开 → 旧 `i2s0_sound` 未注册、native codec 句柄未初始化；B 已先 gate `aic_i2c_native_bus_find("i2c1")<0` 干净失败（此前会 load access fault） |
+| wri | DSH_FAIL rc=-1 | DSH_FAIL rc=-1 | **BLOCKED**：`drv_wri_init()` 启动时 W1C 清 `WRI_RST_FLAG`，只读无常驻锁存（仅 `hal_wri.c` 私有 `g_last_reboot.reg_val`）；归 `unsupported_in_sdk`（需驱动 getter 才能测） |
+| sdmc | DSH_FAIL rc=-1 | DSH_FAIL rc=-1 | **BLOCKED**：SDMC1 为 SDIO、无卡（无 `sd1/mmc1` 块设备） |
+| cap | DSH_FAIL rc=-1 | DSH_FAIL rc=-1 | **BLOCKED**：`CONFIG_AIC_USING_CAP0-2` 全未开、PE.6 无脉冲 |
+| ve | DSH_FAIL rc=-1 | DSH_FAIL rc=-1 | **BLOCKED**：VE HAL 无 job/帧宽 API，无法产生完成 IRQ |
+
+调试期间修复的关键缺陷（均已落地在 WSL SDK，未 commit）：
+- **`aic_native_dev_ctl.c:78` 的 `OK_OR_IO(rc)`**：原宏 `return __rc == 0 ? EOK : EIO;` 成功也 `return`，导致其后 `OUT_U32(arg, timeout)` / `*p = timeout` 全为不可达死代码，编译后 `GET_TIMEOUT`/`GET_TIMELEFT`/所有 `QUERY` 输出都不写回（wdt 的 `rst_thd 0s`、selftest QUERY 0、rtc 等同类）。改成 `if (__rc != 0) return AIC_NATIVE_DEV_EIO;` 后所有输出 store 生效（反汇编已确认）。
+- **audio A**：删掉 `AUDIO_CTL_GETBUFFERINFO`（RT audio 框架无此 case、返回 RT_EOK 不填结构 → `block_size==0` 误失败），改为直接写 1 块 `RT_AUDIO_REPLAY_MP_BLOCK_SIZE`(192B) 静音；回调在 `drv_audio_start→rt_audio_tx_complete→_audio_send_replay_frame` 内同步触发。
+- **i2s**：如上，仅加 `aic_i2c_native_bus_find("i2c1")` gate（+A 侧同样的 GETBUFFERINFO 修正），使 B 干净 DSH_FAIL 不再崩溃。
+- **display**：`test-display` 先 include `<sys/ioctl.h>`，`_IOWR` 取 32 位 `_IOC` 编码（如 `0xc05c4623`），而 `drv_fb.c`/`aic_common.h` 的 ioctl 表是 16 位 `(type<<8)|nr`（`0x4623`）；且旧表无 `AICFB_GET_LAYER_CAPABILITY`（只有 native 有 `get_layer_capability`，UI=4096/VI=2048 也不等于面板 1024）。最终两侧改用 `AICFB_GET_DISP_PROP & 0xFFFF`（0x4661，旧表有）→ `aic_display_native_get_display_prop`，读回 `.bright`（两侧 init 均 50）。
+- **wdt**：`hal_wdt_remain` 整秒量化在 1 s 喂狗周期内多为 16，改为读原始 32 kHz 计数 `WDT_REG_CNT`（`WDT_BASE+0x004`）增量；`LOS_TaskDelay(20)`=20 ms 仅 ≈640 counts，阈值必须 ≤300（此前 `>=800` 永不成立）。
+
+未决/边界：`pwm` 的 A 侧 EVENT 偶发 2（B 为 1）但 SNAP 一致（47999）；`i2s/wri/sdmc/cap/ve` 五款按阻塞归类（非伪造通过）。**以上 `PASS` 仅表示 probe 两侧在真实硬件上返回一致且事件>0；是否作为最终验收结论由 lead 的 cases/ledger 汇总决定。**
+
 ### 4.1 audio（T1，needs probe，PENDING-HW）
 - **为何不能 legacy**：旧 `aplay`/`arecord` 依赖 WAV 文件与声卡，输出（wav 头信息/播放进度）随文件与硬件而变；`test_i2s_loopback` 是无限循环且属 i2s；native `test_audio_native smoke` 用 `tx_complete` 计数，旧侧无同类计数。
 - **A（旧）**：`rt_device_find("sound0")` → `rt_device_open(snd_dev, RT_DEVICE_OFLAG_WRONLY)` → 填 `struct rt_audio_caps`（`main_type=AUDIO_TYPE_OUTPUT`、`sub_type=AUDIO_DSP_PARAM`、`samplerate=48000`、`channels=2`、`samplebits=16`）→ `rt_device_control(snd_dev, AUDIO_CTL_CONFIGURE, &caps)` → `rt_device_control(snd_dev, AUDIO_CTL_START, &replay)` → 4 次 `rt_device_write(snd_dev, 0, silence_period, 1024)` → `rt_device_control(..., AUDIO_CTL_STOP)` → `rt_device_close`。

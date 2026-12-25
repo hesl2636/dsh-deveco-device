@@ -19,6 +19,10 @@ export const SCENARIO_RE = /^[a-z][a-z0-9_-]*$/;
 export const PROTOCOLS = ['dsh', 'legacy'];
 export const EXTRA_SCENARIOS = ['boundary', 'timeout', 'repeat'];
 
+// Shared generation contract appended to every default T1 measurement text
+// (review P0-3: completion events must be observed, not API-call counts).
+export const PROBE_EVENT_CONTRACT = '两侧使用相同输入与同语义硬件状态；out->events 必须是实际观测到的真实完成事件（硬件完成/中断/状态事件）计数，禁止用 API 调用成功次数、返回值或本地累加器代替；out->readback 必须是同语义实测值，不得是调用状态码、常量或寄存器基址。须验证：无事件（DSH_EVENT 为 0 或缺失）→失败；两侧事件数不同→L3 FAIL；回读错误（DSH_FAIL 或 L2 快照不一致）→L2 FAIL；真实成功且两侧 readback 与 events 均一致→PASS';
+
 export function commandToken(command) {
   return typeof command === 'string' ? command.trim().split(/\s+/)[0] : '';
 }
@@ -117,7 +121,8 @@ export function normalizeProbeEntries(driver, rawEntries, options = {}) {
   const probes = [];
   const issues = [];
   const seen = new Set();
-  const defaultMeasure = options.defaultMeasure ?? '只读设备状态，读回稳定字段，统计一次完成事件';
+  const defaultMeasure = options.defaultMeasure ??
+    '只读设备状态，读回稳定实测字段，观测一次真实完成事件；' + PROBE_EVENT_CONTRACT;
   const list = Array.isArray(rawEntries) ? rawEntries : [];
   if (!Array.isArray(rawEntries)) {
     issues.push('registration: ' + driver + ' 的 probes 不是数组');
@@ -354,7 +359,8 @@ export function parseCFunctions(source) {
     if (close < 0) continue;
     if (functions.has(name)) continue;
     const body = text.slice(open + 1, close);
-    functions.set(name, { name, prefix, params: m[2], body, normalized: normalizeCode(body) });
+    functions.set(name, { name, prefix, params: m[2], body, normalized: normalizeCode(body),
+      start: m.index, bodyStart: open, bodyEnd: close });
   }
   return functions;
 }
@@ -459,7 +465,451 @@ function isConstExpr(expr, body, depth = 0) {
   return false;
 }
 
-function auditCallbackPair(probe, callbacks, functions, protocol) {
+// ---------------------------------------------------------------------------
+// Event-source / readback taint audit for DSH callbacks (review P0 item 3).
+//
+// Counting successful API calls (`done++` after open/ioctl/close, a fixed
+// two-read config loop, ...) is NOT a completion event: it reports the same
+// number for "hardware did nothing" and "hardware completed". The audit below
+// accepts out->events only when the expression is rooted in an observed
+// source (ISR/volatile counter, event/count/status getter, register read, API
+// output parameter, or an event/status field of an API-filled snapshot) and
+// rejects local accumulators, API return/status codes and constants.
+// out->readback must come from a measured value (register read, API output
+// parameter / snapshot field, measured getter), never from a constant, an API
+// status code, a local accumulator, an uninitialized local or a static
+// register-base/address metadata field.
+//
+// This is intentionally a small conservative data-flow pass, not a C parser.
+// ---------------------------------------------------------------------------
+
+const EVENT_TOKENS = new Set(['count', 'counts', 'cnt', 'counter', 'counters', 'complete', 'completed',
+  'completion', 'completions', 'event', 'events', 'evt', 'irq', 'irqs', 'isr', 'intr', 'interrupt',
+  'interrupts', 'vsync', 'vblank', 'hblank', 'flag', 'flags', 'status', 'stat', 'done', 'tick', 'ticks',
+  'timeleft', 'remain', 'remaining', 'delta', 'elapsed', 'overflow', 'edge', 'edges', 'pulse', 'pulses',
+  'frame', 'frames', 'read', 'reads', 'recv', 'receive', 'received']);
+const EVENT_SUBSTRINGS = ['count', 'counter', 'complete', 'irq', 'vsync', 'vblank', 'timeleft', 'overflow',
+  'status', 'flag'];
+const ACTION_TOKENS = new Set(['init', 'deinit', 'uninit', 'open', 'close', 'release', 'configure', 'set',
+  'enable', 'disable', 'start', 'stop', 'control', 'ioctl', 'write', 'send', 'reset', 'clear', 'clr',
+  'request', 'free', 'alloc', 'register', 'unregister', 'suspend', 'resume', 'feed', 'kick', 'arm',
+  'disarm', 'create', 'delete', 'destroy', 'remove', 'add', 'del', 'put', 'lock', 'unlock', 'bind',
+  'unbind', 'attach', 'detach', 'update', 'modify', 'apply', 'prepare', 'setup', 'teardown', 'flush',
+  'drain', 'wait', 'delay', 'sleep', 'print', 'log', 'probe', 'toggle', 'select', 'mux', 'mute', 'unmute',
+  'assert', 'deassert', 'claim', 'finish', 'abort', 'cancel', 'restart', 'reboot', 'erase', 'burn',
+  'save', 'load', 'store', 'power', 'poweron', 'poweroff']);
+const HANDLE_TOKENS = new Set(['handle', 'find', 'lookup', 'client', 'host', 'ctx', 'context', 'ptr',
+  'instance', 'object', 'device', 'dev']);
+const BASE_ADDRESS_FIELD_RE = /^(?:reg_?base|base|base_?addr|addr|address|paddr|phys|phys_?addr|iobase|io_?base|mmio_?base|map_?base|hw_?base|register_?base)$/i;
+const C_TYPE_WORDS = new Set(['const', 'volatile', 'static', 'extern', 'register', 'unsigned', 'signed',
+  'long', 'short', 'int', 'char', 'void', 'bool', '_Bool', 'size_t', 'uintptr_t', 'uint8_t', 'uint16_t',
+  'uint32_t', 'uint64_t', 'int8_t', 'int16_t', 'int32_t', 'int64_t', 'u8', 'u16', 'u32', 'u64', 's8',
+  's16', 's32', 's64', 'struct', 'enum', 'union', 'in', 'out']);
+const DECL_KEYWORDS = new Set(['return', 'if', 'else', 'for', 'while', 'switch', 'case', 'default', 'goto',
+  'break', 'continue', 'do', 'typedef', 'sizeof']);
+const DECL_TYPE_TOKEN = '(?:struct\\s+[A-Za-z_]\\w*|enum\\s+[A-Za-z_]\\w*|union\\s+[A-Za-z_]\\w*|[A-Za-z_]\\w*)';
+const DECL_QUALIFIERS = '(?:(?:const|volatile|static|register|extern|unsigned|signed|long|short)\\s+)*';
+const DECL_PREFIX_RE = new RegExp('^(' + DECL_QUALIFIERS + DECL_TYPE_TOKEN + '\\s+(?!\\s*[=;,)])' + ')');
+const DECL_STMT_RE = new RegExp('(?:^|(?<=[;{}]))\\s*(' + DECL_QUALIFIERS + DECL_TYPE_TOKEN + '\\s+(?!\\s*[=;,)])' + '[^;]*);', 'g');
+
+function nameTokens(name) {
+  return String(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase().split('_').filter(Boolean);
+}
+
+function looksLikeEventName(name) {
+  const tokens = nameTokens(name);
+  if (tokens.some(t => EVENT_TOKENS.has(t))) return true;
+  const compact = String(name).toLowerCase();
+  return EVENT_SUBSTRINGS.some(s => compact.includes(s));
+}
+
+function isActionName(name) {
+  return nameTokens(name).some(t => ACTION_TOKENS.has(t));
+}
+
+function isHwReadCall(name) {
+  const n = String(name).toLowerCase();
+  return /^(?:read[lwbq]?|__raw_read[lwbq]?|ioread\d*|mmio_read\w*)$/.test(n) ||
+    /^hal_/.test(n) ||
+    /(?:^|_)read_(?:reg|regs|hw|raw|status|flag|cnt|counter|count)(?:_|$)/.test(n) ||
+    /(?:^|_)(?:reg|mmio|hw)_read(?:_|$)/.test(n);
+}
+
+function looksLikeHandleCall(name) {
+  const tokens = nameTokens(name);
+  if (tokens.some(t => HANDLE_TOKENS.has(t))) return true;
+  return /handle/i.test(String(name));
+}
+
+function argsHaveAddressOf(args) {
+  return /&(?!&)\s*[A-Za-z_]\w*/.test(String(args ?? ''));
+}
+
+function classifyCall(name, args) {
+  if (IGNORED_CALLS.has(name)) return { kind: 'ignored', name };
+  const action = isActionName(name);
+  if (!action && isHwReadCall(name)) return { kind: 'hw', name };
+  if (looksLikeEventName(name) && (!action || nameTokens(name).some(t => t === 'get' || t === 'read' || t === 'recv' || t === 'receive'))) {
+    return { kind: 'event', name };
+  }
+  if (action) return { kind: 'status', name };
+  if (argsHaveAddressOf(args)) return { kind: 'status', name };
+  if (looksLikeHandleCall(name)) return { kind: 'handle', name };
+  return { kind: 'value', name };
+}
+
+function matchParen(text, open) {
+  let depth = 0;
+  let i = open;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      const quote = c;
+      i++;
+      while (i < text.length) {
+        if (text[i] === '\\') { i += 2; continue; }
+        if (text[i] === quote) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')') { depth--; if (depth === 0) return i; }
+    i++;
+  }
+  return -1;
+}
+
+function parseCalls(text) {
+  const calls = [];
+  const re = /\b([A-Za-z_]\w*)\s*\(/g;
+  let m;
+  while ((m = re.exec(text))) {
+    if (C_KEYWORDS.has(m[1])) continue;
+    const open = m.index + m[0].length - 1;
+    const close = matchParen(text, open);
+    if (close < 0) continue;
+    calls.push({ name: m[1], args: text.slice(open + 1, close), start: m.index, end: close + 1 });
+    re.lastIndex = m.index + m[0].length; // keep scanning nested calls too
+  }
+  return calls;
+}
+
+function stripCasts(text) {
+  let value = String(text ?? '');
+  let prev;
+  do {
+    prev = value;
+    value = value.replace(/\(\s*(?:const\s+|volatile\s+)?(?:struct\s+[A-Za-z_]\w*|enum\s+[A-Za-z_]\w*|union\s+[A-Za-z_]\w*|[A-Za-z_]\w*_t|u8|u16|u32|u64|s8|s16|s32|s64|unsigned|signed|long|short|int|char|void|bool|size_t|uintptr_t)(?:\s+[A-Za-z_]\w*)*\s*\*+\s*\)/g, ' ');
+  } while (value !== prev);
+  value = value.replace(/\(\s*(?:const\s+)?(?:unsigned\s+long|unsigned\s+int|unsigned|signed\s+int|signed|int|long|short|char|u?int(?:8|16|32|64)_t|size_t|uintptr_t|bool)\s*\)/g, ' ');
+  return value;
+}
+
+function splitTopLevel(text, separator) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth = Math.max(0, depth - 1);
+    else if (c === separator && depth === 0) { parts.push(text.slice(start, i)); start = i + 1; }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function parseDeclarators(rest) {
+  const out = [];
+  for (const part of splitTopLevel(rest, ',')) {
+    const m = /^\s*(?:\*\s*(?:const\s+|volatile\s+)*)*([A-Za-z_]\w*)\s*(\[[^\]]*\])?\s*(?:=\s*([\s\S]*))?$/.exec(part);
+    if (!m) continue;
+    out.push({ name: m[1], array: Boolean(m[2]), init: m[3] === undefined ? null : m[3].trim() });
+  }
+  return out;
+}
+
+function looksLikePrototype(rest) {
+  return /^(?:\*\s*)*[A-Za-z_]\w*\s*\(/.test(String(rest ?? '').trim());
+}
+
+/** Extract local variable declarations (name + initializer) from a C body. */
+function parseLocalDeclarations(body) {
+  const text = String(body ?? '');
+  const out = [];
+  DECL_STMT_RE.lastIndex = 0;
+  let m;
+  while ((m = DECL_STMT_RE.exec(text))) {
+    const stmt = m[1];
+    const first = /^\s*([A-Za-z_]\w*)/.exec(stmt)?.[1] ?? '';
+    if (DECL_KEYWORDS.has(first)) continue;
+    const prefix = DECL_PREFIX_RE.exec(stmt);
+    if (!prefix) continue;
+    const rest = stmt.slice(prefix[0].length);
+    if (!rest.trim() || looksLikePrototype(rest)) continue;
+    const decls = parseDeclarators(rest);
+    if (!decls.length) continue;
+    const stmtStart = m.index + m[0].indexOf(m[1]);
+    const stmtEnd = stmtStart + m[1].length;
+    for (const d of decls) out.push({ ...d, stmtStart, stmtEnd });
+  }
+  return out;
+}
+
+function freshFlags() {
+  return { eventMeasured: false, valueMeasured: false, apiStatus: false, accumulator: false,
+    hasCallSource: false, badBaseAddr: false, handle: false, uninitialized: false, constant: false };
+}
+
+function mergeFlags(into, from) {
+  for (const key of Object.keys(into)) if (from[key]) into[key] = true;
+}
+
+function parseFileScope(rawText, functions) {
+  let text = String(rawText ?? '');
+  // Blank preprocessor lines, then mask whole function definitions so only
+  // top-level declarations remain for the variable scan.
+  text = text.replace(/^[ \t]*#(?:[^\n]*\\\n)*[^\n]*/gm, m => ' '.repeat(m.length));
+  const spans = [];
+  for (const fn of [...functions.values()].sort((a, b) => a.start - b.start)) {
+    const before = text.slice(0, fn.start);
+    const boundary = Math.max(before.lastIndexOf(';'), before.lastIndexOf('}'), before.lastIndexOf('{'));
+    spans.push([Math.max(0, boundary + 1), fn.bodyEnd + 1]);
+  }
+  let masked = '';
+  let pos = 0;
+  for (const [s, e] of spans) {
+    if (s < pos) continue;
+    masked += text.slice(pos, s) + ' '.repeat(Math.max(0, e - s));
+    pos = e;
+  }
+  masked += text.slice(pos);
+  const vars = new Map();
+  for (const chunk of masked.split(';')) {
+    const stmt = chunk.trim();
+    if (!stmt || stmt.includes('#') || /^\s*typedef\b/.test(stmt)) continue;
+    const first = /^([A-Za-z_]\w*)/.exec(stmt)?.[1] ?? '';
+    if (DECL_KEYWORDS.has(first)) continue;
+    const prefix = DECL_PREFIX_RE.exec(stmt);
+    if (!prefix) continue;
+    const rest = stmt.slice(prefix[0].length);
+    if (!rest.trim() || looksLikePrototype(rest)) continue;
+    const quals = prefix[0];
+    for (const d of parseDeclarators(rest)) {
+      if (vars.has(d.name)) continue;
+      vars.set(d.name, { name: d.name, volatile: /\bvolatile\b/.test(quals), atomic: /\b_Atomic\b/.test(quals),
+        const: /\bconst\b/.test(quals), array: d.array, init: d.init, incrementers: new Set() });
+    }
+  }
+  for (const info of vars.values()) {
+    const esc = escapeRegExp(info.name);
+    const incRe = new RegExp('(?<![.\\w>])' + esc + '\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*' + esc + '\\b|(?<![.\\w>])' + esc + '\\s*(?:\\+=|-=|\\|=|&=|\\^=|<<=|>>=)');
+    const selfRe = new RegExp('(?<![.\\w>])' + esc + '\\s*=\\s*(?!=)([^;]*)\\b' + esc + '\\b');
+    for (const [name, fn] of functions) {
+      if (incRe.test(fn.body) || selfRe.test(fn.body)) info.incrementers.add(name);
+    }
+  }
+  return { vars };
+}
+
+function buildCallbackContext(fn, functions, fileScope) {
+  const body = fn.body;
+  const locals = new Map();
+  for (const d of parseLocalDeclarations(body)) {
+    if (locals.has(d.name)) continue;
+    locals.set(d.name, { name: d.name, init: d.init, array: d.array, stmtStart: d.stmtStart, stmtEnd: d.stmtEnd,
+      addrApi: [], assigns: [], inc: false, compound: false, selfAssign: false });
+  }
+  for (const c of parseCalls(body)) {
+    if (IGNORED_CALLS.has(c.name)) continue;
+    for (const am of c.args.matchAll(/&(?!&)\s*([A-Za-z_]\w*)/g)) {
+      const info = locals.get(am[1]);
+      if (info) info.addrApi.push(c.name);
+    }
+  }
+  for (const info of locals.values()) {
+    const esc = escapeRegExp(info.name);
+    const plain = new RegExp('(?<![.\\w>])' + esc + '\\s*=\\s*(?!=)([^;]+);', 'g');
+    for (const m of body.matchAll(plain)) {
+      if (m.index >= info.stmtStart && m.index < info.stmtEnd) continue;
+      const rhs = m[1].trim();
+      info.assigns.push(rhs);
+      if (new RegExp('\\b' + esc + '\\b').test(rhs)) info.selfAssign = true;
+    }
+    if (new RegExp('(?<![.\\w>])' + esc + '\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*' + esc + '\\b').test(body)) info.inc = true;
+    if (new RegExp('(?<![.\\w>])' + esc + '\\s*(?:\\+=|-=|\\*=|\\/=|%=|\\|=|&=|\\^=|<<=|>>=)').test(body)) info.compound = true;
+  }
+  const fieldAssigns = new Map();
+  for (const m of body.matchAll(/\b([A-Za-z_]\w*)\s*(?:\.|->)\s*([A-Za-z_]\w*)\s*=\s*(?!=)([^;]+);/g)) {
+    if (m[1] === 'out') continue;
+    const key = m[1] + '.' + m[2];
+    if (!fieldAssigns.has(key)) fieldAssigns.set(key, []);
+    fieldAssigns.get(key).push(m[3].trim());
+  }
+  return { fn, body, locals, fieldAssigns, fileScope, localCache: new Map(), globalCache: new Map(),
+    evaluating: new Set(), globalEvaluating: new Set() };
+}
+
+function evalExpr(expr, ctx, depth = 0) {
+  const res = freshFlags();
+  if (depth > 8) return res;
+  const text = stripCasts(String(expr ?? ''));
+  const calls = parseCalls(text);
+  for (const c of calls) {
+    const cls = classifyCall(c.name, c.args);
+    if (cls.kind === 'ignored') continue;
+    res.hasCallSource = true;
+    if (cls.kind === 'hw' || cls.kind === 'event') { res.eventMeasured = true; res.valueMeasured = true; }
+    else if (cls.kind === 'value') res.valueMeasured = true;
+    else if (cls.kind === 'handle') res.handle = true;
+    else if (cls.kind === 'status') res.apiStatus = true;
+  }
+  let blanked = text;
+  for (const c of [...calls].sort((a, b) => b.start - a.start)) {
+    blanked = blanked.slice(0, c.start) + ' '.repeat(c.end - c.start) + blanked.slice(c.end);
+  }
+  blanked = blanked.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, m => ' '.repeat(m.length));
+  const consumed = [];
+  for (const m of blanked.matchAll(/\b([A-Za-z_]\w*)\s*((?:(?:\.|->)\s*[A-Za-z_]\w*)+)/g)) {
+    const base = m[1];
+    if (C_TYPE_WORDS.has(base)) continue;
+    const fields = m[2].split(/\.|->/).map(s => s.trim()).filter(Boolean);
+    mergeFlags(res, evalFieldAtom(base, fields, ctx, depth));
+    consumed.push([m.index, m.index + m[0].length]);
+  }
+  let rest = blanked;
+  for (const [s, e] of consumed.sort((a, b) => b[0] - a[0])) rest = rest.slice(0, s) + ' '.repeat(e - s) + rest.slice(e);
+  // A field reached directly through a call result (e.g. get_handle()->status):
+  // calls were blanked above, so any leftover `->field`/`.field` is call-rooted.
+  for (const m of rest.matchAll(/(?:->|\.)\s*([A-Za-z_]\w*)/g)) {
+    mergeFlags(res, evalFieldAtom('<call>', [m[1]], ctx, depth));
+  }
+  rest = rest.replace(/(?:->|\.)\s*[A-Za-z_]\w*/g, m => ' '.repeat(m.length));
+  for (const m of rest.matchAll(/\b([A-Za-z_]\w*)\b/g)) {
+    const name = m[1];
+    if (C_TYPE_WORDS.has(name)) continue;
+    if (/^(?:true|false|NULL)$/.test(name)) continue;
+    if (/^[A-Z][A-Z0-9_]*$/.test(name)) { res.constant = true; continue; }
+    if (ctx.locals.has(name)) mergeFlags(res, evalLocal(name, ctx, depth + 1));
+    else if (ctx.fileScope.vars.has(name)) mergeFlags(res, evalGlobal(name, ctx, depth + 1));
+    else res.uninitialized = true;
+  }
+  return res;
+}
+
+function evalFieldAtom(base, fields, ctx, depth) {
+  const res = freshFlags();
+  const leaf = fields[fields.length - 1];
+  if (BASE_ADDRESS_FIELD_RE.test(leaf)) { res.badBaseAddr = true; return res; }
+  let snapshot = false;
+  let baseRes = null;
+  if (base === '<call>') snapshot = true;
+  else if (ctx.locals.has(base)) {
+    baseRes = evalLocal(base, ctx, depth + 1);
+    snapshot = Boolean(baseRes.hasCallSource || baseRes.valueMeasured || baseRes.eventMeasured || baseRes.handle);
+  } else if (ctx.fileScope.vars.has(base)) snapshot = true;
+  else if (/^[A-Z][A-Z0-9_]*$/.test(base)) snapshot = true;
+  if (baseRes) {
+    if (baseRes.accumulator) res.accumulator = true;
+    if (baseRes.apiStatus) res.apiStatus = true;
+    if (baseRes.hasCallSource || baseRes.handle) res.hasCallSource = true;
+  }
+  const fallback = () => {
+    const key = base + '.' + leaf;
+    const exprs = ctx.fieldAssigns.get(key) ?? (fields.length > 1 ? ctx.fieldAssigns.get(base + '.' + fields.join('.')) : undefined) ?? [];
+    for (const e of exprs) mergeFlags(res, evalExpr(e, ctx, depth + 1));
+  };
+  if (snapshot) {
+    res.valueMeasured = true;
+    if (looksLikeEventName(leaf)) res.eventMeasured = true;
+    return res;
+  }
+  fallback();
+  if (looksLikeEventName(leaf) && (res.valueMeasured || res.eventMeasured)) res.eventMeasured = true;
+  if (!res.valueMeasured && !res.eventMeasured && !res.apiStatus && !res.accumulator) res.uninitialized = true;
+  return res;
+}
+
+function evalLocal(name, ctx, depth = 0) {
+  if (ctx.localCache.has(name)) return ctx.localCache.get(name);
+  if (ctx.evaluating.has(name) || depth > 12) return freshFlags();
+  const info = ctx.locals.get(name);
+  if (!info) return freshFlags();
+  ctx.evaluating.add(name);
+  const res = freshFlags();
+  if (info.addrApi.length) {
+    res.hasCallSource = true;
+    res.valueMeasured = true;
+    res.eventMeasured = true; // output parameter filled by an API call (e.g. count/status)
+  }
+  if (info.inc || info.compound || info.selfAssign) res.accumulator = true;
+  if (info.init !== null) mergeFlags(res, evalExpr(info.init, ctx, depth + 1));
+  for (const e of info.assigns) mergeFlags(res, evalExpr(e, ctx, depth + 1));
+  if (!res.valueMeasured && !res.eventMeasured && !res.apiStatus && !res.accumulator && !res.hasCallSource &&
+      !res.badBaseAddr && !res.handle) {
+    if (info.init === null && info.assigns.length === 0) res.uninitialized = true;
+    else if (isConstExpr(name, ctx.body)) res.constant = true;
+  }
+  ctx.evaluating.delete(name);
+  ctx.localCache.set(name, res);
+  return res;
+}
+
+function evalGlobal(name, ctx, depth = 0) {
+  if (ctx.globalCache.has(name)) return ctx.globalCache.get(name);
+  if (ctx.globalEvaluating.has(name) || depth > 12) return freshFlags();
+  ctx.globalEvaluating.add(name);
+  const info = ctx.fileScope.vars.get(name);
+  const res = freshFlags();
+  const esc = escapeRegExp(name);
+  if (info) {
+    if (info.volatile || info.atomic) { res.eventMeasured = true; res.valueMeasured = true; }
+    if (info.incrementers.size) {
+      if (info.incrementers.has(ctx.fn.name)) res.accumulator = true; // incremented inside the probe itself
+      else { res.eventMeasured = true; res.valueMeasured = true; } // ISR / helper counter
+    }
+    if (looksLikeEventName(name) && !res.accumulator) { res.eventMeasured = true; res.valueMeasured = true; }
+  }
+  const plain = new RegExp('(?<![.\\w>])' + esc + '\\s*=\\s*(?!=)([^;]+);', 'g');
+  for (const m of ctx.body.matchAll(plain)) mergeFlags(res, evalExpr(m[1], ctx, depth + 1));
+  if (!res.eventMeasured && !res.valueMeasured && !res.apiStatus && !res.accumulator && !res.constant && !res.uninitialized) {
+    if (!info || (info.init === null && info.incrementers.size === 0)) res.constant = true;
+  }
+  ctx.globalEvaluating.delete(name);
+  ctx.globalCache.set(name, res);
+  return res;
+}
+
+function auditEventsExpr(expr, ctx) {
+  if (isConstExpr(expr, ctx.body)) return 'events 仅回填常量';
+  const res = evalExpr(expr, ctx, 0);
+  if (res.accumulator) {
+    return 'events 来自本地累加器/回调内自增计数（按 API 调用次数或返回值累加），不是真实完成事件';
+  }
+  if (res.eventMeasured) return null;
+  if (res.uninitialized && !res.apiStatus && !res.hasCallSource) return 'events 引用未初始化/未写入的本地变量，不是真实完成事件';
+  if (res.apiStatus || res.hasCallSource || res.handle || res.valueMeasured) {
+    return 'events 仅来自 API 返回值/状态码或非事件配置快照，不是真实完成事件';
+  }
+  return 'events 不是真实完成事件（须来自 volatile/ISR 计数器、事件类 getter、寄存器读或 API 输出的事件字段）';
+}
+
+function auditReadbackExpr(expr, ctx) {
+  if (isConstExpr(expr, ctx.body)) return 'readback 仅回填常量';
+  const res = evalExpr(expr, ctx, 0);
+  if (res.badBaseAddr && !res.valueMeasured && !res.eventMeasured) return 'readback 仅回填静态寄存器基址/地址字段，不是实测值';
+  if (res.accumulator) return 'readback 来自本地累加器/计数，不是实测值';
+  if (res.valueMeasured || res.eventMeasured) return null;
+  if (res.apiStatus || res.hasCallSource || res.handle) return 'readback 仅来自 API 返回值/状态码或句柄，不是实测值';
+  if (res.uninitialized) return 'readback 引用未初始化/未写入的本地变量，不是实测值';
+  return 'readback 不是实测值（须来自寄存器读、API 输出参数/快照字段或实测 getter）';
+}
+
+function auditCallbackPair(probe, callbacks, functions, protocol, fileScope) {
   const issues = [];
   const [aName, bName] = callbacks;
   const fa = functions.get(aName);
@@ -480,12 +930,27 @@ function auditCallbackPair(probe, callbacks, functions, protocol) {
   }
   if (protocol === 'dsh') {
     for (const [fn, f] of [[aName, fa], [bName, fb]]) {
+      const ctx = buildCallbackContext(f, functions, fileScope);
       const rb = fieldAssignments(f.body, 'readback');
       const ev = fieldAssignments(f.body, 'events');
       if (!fieldIsWritten(f.body, 'readback')) issues.push('回调 ' + fn + ' 未写入 out->readback');
-      else if (rb.length && rb.every(e => isConstExpr(e, f.body))) issues.push('回调 ' + fn + ' 的 readback 仅回填常量');
+      else if (!rb.length) issues.push('回调 ' + fn + ' 的 readback 不是简单赋值，无法静态审计实测来源');
+      else {
+        const found = new Set();
+        for (const e of rb) { const msg = auditReadbackExpr(e, ctx); if (msg) found.add(msg); }
+        if (found.size === rb.length && [...found].every(m => m === 'readback 仅回填常量')) {
+          issues.push('回调 ' + fn + ' 的 readback 仅回填常量');
+        } else for (const msg of found) issues.push('回调 ' + fn + ' ' + msg);
+      }
       if (!fieldIsWritten(f.body, 'events')) issues.push('回调 ' + fn + ' 未写入 out->events');
-      else if (ev.length && ev.every(e => isConstExpr(e, f.body))) issues.push('回调 ' + fn + ' 的 events 仅回填常量');
+      else if (!ev.length) issues.push('回调 ' + fn + ' 的 events 不是简单赋值，无法静态审计真实事件来源');
+      else {
+        const found = new Set();
+        for (const e of ev) { const msg = auditEventsExpr(e, ctx); if (msg) found.add(msg); }
+        if (found.size === ev.length && [...found].every(m => m === 'events 仅回填常量')) {
+          issues.push('回调 ' + fn + ' 的 events 仅回填常量');
+        } else for (const msg of found) issues.push('回调 ' + fn + ' ' + msg);
+      }
     }
   }
   return issues;
@@ -500,7 +965,9 @@ function auditCallbackPair(probe, callbacks, functions, protocol) {
 export function auditProbes({ driver, probes, source, sourceKind = 'explicit', macros = new Map() }) {
   const issues = [];
   if (!source) return issues;
-  const functions = parseCFunctions(source);
+  const text = stripComments(String(source));
+  const functions = parseCFunctions(text);
+  const fileScope = parseFileScope(text, functions);
   const hasDshOutput = /\bdsh_measure\s*\(/.test(source) || macros.size > 0;
   for (const probe of probes) {
     const protocol = probe.protocol ?? 'dsh';
@@ -510,7 +977,7 @@ export function auditProbes({ driver, probes, source, sourceKind = 'explicit', m
     else if (probe.name === driver && protocol === 'dsh' && sourceKind !== 'explicit') callbacks = ['probe_original', 'probe_native'];
     const local = [];
     if (callbacks) {
-      local.push(...auditCallbackPair(probe, callbacks, functions, protocol));
+      local.push(...auditCallbackPair(probe, callbacks, functions, protocol, fileScope));
     } else if (protocol === 'dsh' && !hasDshOutput) {
       local.push('dsh 协议缺 dsh_measure/DSH_AB_EXPORT 输出标记，需提供 a_callback/b_callback 或真实 DSH 标记');
     }
