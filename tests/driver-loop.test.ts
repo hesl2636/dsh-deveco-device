@@ -382,32 +382,50 @@ it('keeps board-limited drivers in a full migration through object, map and regi
   expect(await currentSubmit()).toEqual({ blocked: false });
   const plan = ws.read(dir + '/plan.json');
   const syms = plan.rows.flatMap((r: any) => r.probe ? [r.probe.a, r.probe.b] : []);
-  const image = 'sdk/output/d21x_native/images/fw.img';
-  const map = 'sdk/output/d21x_native/images/fw.map';
-  const elf = 'sdk/output/d21x_native/images/fw.elf';
-  ws.write(image, 'current');
+  const image = 'sdk/output/d21x_native/images/d21x_product.img';
+  const map = 'sdk/output/d21x_native/images/d21x.map';
+  const elf = 'sdk/output/d21x_native/images/d21x.elf';
+  ws.write(image, 'stale-image');
   ws.write(elf, ws.elf(syms));
+  ws.write('.hm2b/runs/R1/evidence/driver-port.json', ws.read('.drvport/evidence/driver-port.json'));
   ws.state('build');
-  const build = (omit?: string) => {
-    ws.write(map, port.purity.map((r: any) =>
+  const build = async (omit?: string) => {
+    const mapText = port.purity.map((r: any) =>
       (omit && r.obj.includes('/drv/' + omit + '/') ? ' 0x0000' : ' 0x4000') +
-      ' 0x10 ' + r.obj.slice(4)).join('\n'));
-    ws.evidence('build', { image, sha256: sha256File(ws.file(image)), elf, elf_sha256: sha256File(ws.file(elf)),
-      map, map_sha256: sha256File(ws.file(map)), purity_objects: [] });
+      ' 0x10 ' + r.obj.slice(4)).join('\n');
+    const objects = plan.rows.flatMap((r: any) => [r.native,r.test]).map((p:string) =>
+      'output/d21x_native/' + p.slice(4).replace(/\.c$/, '.o'));
+    ws.write('tools/fake-scons.mjs', FAKE_SCONS.replace('for (const rel of args)',
+      'args.push(...' + JSON.stringify(objects) + '); for (const rel of args)') + '\n' + [
+        'fs.mkdirSync("output/d21x_native/images",{recursive:true});',
+        'fs.writeFileSync("' + map.slice(4) + '",' + JSON.stringify(mapText) + ');',
+        'fs.writeFileSync("' + image.slice(4) + '","current");',
+        'fs.writeFileSync("' + elf.slice(4) + '",Buffer.from("' + ws.elf(syms).toString('base64') + '","base64"));',
+        'console.log("LINK");',
+      ].join('\n'));
+    if (ws.exists(map)) ws.remove(map);
+    expect(await ws.run()).toContain('整机已重建');
+    const linked = ws.read(dir+'/build/relink.json');
+    expect(linked.sha256).toBe(sha256File(ws.file(image)));
+    expect(ws.readText(image)).toBe('current');
+    ws.evidence('build', { ...linked, purity_objects: [] });
   };
   // Recreating an identical test source does not invalidate an SCons object.
   const touched = ws.file('sdk/bsp/examples/test-ve/test_ve_native.c');
   const newer = new Date(Date.now() + 60000);
   fs.utimesSync(touched, newer, newer);
-  build('cap');
+  await build('cap');
   expect(await ws.run({ prepareStep: 'build' })).toContain('cap');
   expect(ws.read('.drvport/evidence/build.json').facts.purity_objects).toHaveLength(0);
-  build();
+  await build();
   expect(await ws.run({ prepareStep: 'build' })).toBeNull();
   const result = ws.read('.drvport/evidence/build.json').facts;
   expect(result.purity_objects).toHaveLength(37);
   expect(result.migration_coverage.drivers).toEqual(port.migration_coverage.drivers);
   expect(result.ab_coexist.commands).toContain('ab_cap_b');
+  ws.evidence('build',{ ...result,compile_log:'logs/hm2b/Rold/build.log' });
+  expect(await ws.run({prepareStep:'build'})).toContain('历史运行');
+  ws.evidence('build',result);
   const strings = result.ab_coexist.strings_log;
   const original = ws.readText(strings);
   ws.write(strings, original.replace('ab_cap_b', 'ab_cap_b_other'));

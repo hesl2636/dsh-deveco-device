@@ -179,7 +179,7 @@ function stepReminder(nextStepId: string): string | null {
     return '[DSH 步骤契约提示 — `driver-port`] 默认按 `C0 → C1 → C2 → C3` 单代理逐款完成 `nm -u`、`hal-seq`、`native-static-check.mjs` 与增量 `.o` 编译验证再开下一款；全量按清单逐一完成源码、链接和 H-06 注册，匹配的 VE、WRI、SDMC、I2S 由执行器生成并重编。board_limited 只限制板测，保留并继续迁移该款。probe_repair 按对应计划修复后 --compile，勿调用全局 `hm2b pause`。';
   }
   if (nextStepId === 'build') {
-    return '[DSH 步骤契约提示 — `build`] 编译前务必核查**最新 `$SDK/.config`** 对照板级 `pinmux.c` 无引脚复用冲突（如 `GPAI0/PSADC0` 覆盖 `PA.0 UART0_TX`、`DVP/GMAC0/UART3/CAP0` 碰撞 `PE.0–PE.10`），并确认未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。';
+    return '[DSH 步骤契约提示 — `build`] 全量迁移执行 node "$Q/main.mjs" --auto，按 $Q/build/relink.json 对新镜像预检并冻结本轮计划，禁止导入历史产物或日志。编译前务必核查**最新 `$SDK/.config`** 对照板级 `pinmux.c` 无引脚复用冲突（如 `GPAI0/PSADC0` 覆盖 `PA.0 UART0_TX`、`DVP/GMAC0/UART3/CAP0` 碰撞 `PE.0–PE.10`），并确认未加密 SPI-NAND 未开启 `CONFIG_AIC_SPIENC_QSPI0`。';
   }
   if (nextStepId === 'integrate') {
     return '[DSH 步骤契约提示 — `integrate`] 本步为串行独占步骤（禁止 `oh_drvport_parallel` scoped_write）：`integrate` 涉及紧密耦合的共享文件与 pm/i2s/display 最小任务集校验，请由主控串行完成，确保 H-06 `aic_native_dev.c` / `aic_native_init.c` 真实编入镜像并用 `nm` 核验强符号。';

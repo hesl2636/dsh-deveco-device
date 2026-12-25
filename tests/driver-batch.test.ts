@@ -77,17 +77,40 @@ it('runs 38 tiered jobs, continues past a bad command, resumes one pair, recheck
   const {root,target,read,write,file,state,evidence} = workspace();
   write('sdk/bsp/examples/test-dma/test_dma_native.c','DSH_AB_EXPORT(dma_boundary, a_boundary, b_boundary);');
   expect(await runDriverBatch(target,'s1')).toContain('已排程 38 款');
-  const image = 'firmware.img';
+  const variant = 'd21x_d211db-v3-nand_rt-thread_liteos_native';
+  const out = 'sdk/output/' + variant;
+  const image = out + '/images/d21x_product.img';
   const hash = createHash('sha256').update('img').digest('hex');
   write(image,'img');
-  const mainElf = 'firmware.elf', mainMap = 'firmware.map', mainDef = 'firmware.defconfig';
+  const mainElf = out + '/images/d21x.elf', mainMap = out + '/images/d21x.map', mainDef = 'firmware.defconfig';
   const mainDefText = 'CONFIG_PRJ_DEFCONFIG_FILENAME="d21x_d211db-v3-nand_rt-thread_liteos_native_defconfig"\n';
   write(mainElf, 'main-elf'); write(mainMap, 'main-map'); write(mainDef, mainDefText);
   const build = { image, sha256: hash, verification_plan_sha256: 'frozen',
     elf: mainElf, elf_sha256: createHash('sha256').update('main-elf').digest('hex'),
     map: mainMap, map_sha256: createHash('sha256').update('main-map').digest('hex'),
     defconfig: mainDef, defconfig_sha256: createHash('sha256').update(mainDefText).digest('hex') };
-  evidence('build',build);
+  // Exercise the same clean-output transaction used by real full builds.
+  write('sdk/.config', mainDefText);
+  write('scons.mjs', [
+    'import fs from "node:fs";',
+    'const d="output/' + variant + '/images/";',
+    'if(fs.existsSync(d))throw Error("reused stale output");',
+    'fs.mkdirSync(d,{recursive:true});',
+    'for(const [f,v] of Object.entries({"d21x_product.img":"img","d21x.elf":"main-elf","d21x.map":"main-map"}))fs.writeFileSync(d+f,v);',
+    'console.log("LINK main");',
+  ].join('\n'));
+  write('nm.mjs','console.log("1234 T main")');
+  write('link.mjs', [
+    'import {ensureLinked} from "./' + dir + '/rebuild.mjs";',
+    'import {json} from "./' + dir + '/common.mjs";',
+    'const dir="' + dir + '";',
+    'ensureLinked({dir,id:"R1",ensureActive(){}},json(dir+"/plan.json"));',
+  ].join('\n'));
+  await promisify(execFile)(process.execPath,['link.mjs'],{cwd:root,env:{...process.env,DSH_SCONS:file('scons.mjs'),DSH_NM:file('nm.mjs')}});
+  const linked = read(dir+'/build/relink.json');
+  expect(linked.sha256).toBe(hash);
+  expect(fs.readdirSync(file(dir+'/build')).some(n => n.startsWith('previous-'))).toBe(true);
+  evidence('build',{...build,...linked});
   evidence('burn',{image, image_sha256: hash, boot_version: 'version-1', serial_port: 'COM7',
     shell_probe: {bytes: 10}, boot_log: 'logs/boot.log'});
   write('logs/boot.log', 'version-1\n' + names[2].split(' ').map(d => 'DSH_CHAIN ' + d + ' mini-native 42').join('\n'));
@@ -173,6 +196,27 @@ it('runs 38 tiered jobs, continues past a bad command, resumes one pair, recheck
     expect(commands.splice(0)).toEqual(['version','ab_wdt_a','ab_wdt_b']);
     expect(fs.existsSync(file(dir+'/retry-wdt.json'))).toBe(false);
     expect(fs.readFileSync(file('.drvport/evidence/cases.json'),'utf8')).not.toBe(casesBefore);
+    const cases = read('.drvport/evidence/cases.json');
+    write('check-cases.mjs', [
+      'import {verifyCases,checkDraft} from "./' + dir + '/run-proof.mjs";',
+      'import {json} from "./' + dir + '/common.mjs";',
+      'const ctx={dir:"' + dir + '",id:"R1",step:"cases"};',
+      'checkDraft(ctx);verifyCases(ctx,json(ctx.dir+"/plan.json"));',
+    ].join('\n'));
+    const validate = () => promisify(execFile)(process.execPath,['check-cases.mjs'],{cwd:root});
+    await validate();
+    evidence('cases',{...cases.facts,ab_runs:[]});
+    await expect(validate()).rejects.toThrow(/A\/B/);
+    evidence('cases',{...cases.facts,version_log:'logs/hm2b/previous/burn/log'});
+    await expect(validate()).rejects.toThrow(/历史运行/);
+    write('.drvport/evidence/cases.json',cases);
+    const goodProgress = read(dir+'/progress.json');
+    write(dir+'/progress.json',{...goodProgress,rows:{...goodProgress.rows,ve:{status:'retry'}}});
+    await expect(validate()).rejects.toThrow(/ve 板测未完成/);
+    write(dir+'/progress.json',goodProgress);
+    const archive = (step: string) => write('.hm2b/runs/R1/evidence/'+step+'.json',read('.drvport/evidence/'+step+'.json'));
+    for (const step of ['driver-port','serial','build','burn','cases']) archive(step);
+    evidence('driver-port',{batch:'union',blocked_drivers:[{ driver:'ve' }]});
     state('green-compare');
     expect(await runDriverBatch(target,'s1')).toContain('已生成 .drvport/evidence/green-compare.json');
     expect(read('.drvport/evidence/green-compare.json').facts.equivalence).toHaveLength(18);
@@ -180,10 +224,18 @@ it('runs 38 tiered jobs, continues past a bad command, resumes one pair, recheck
       createMiniNativeFixture: (ctx: { root: string; id: string; dir: string }, options?: Record<string, unknown>) => unknown;
     };
     createMiniNativeFixture({ root, id: 'R1', dir }, { bootVersion: 'Dec 24 2026 10:30:00' });
+    expect(read('.drvport/evidence/driver-port.json').facts).toEqual({batch:'union'});
+    archive('green-compare');
     state('closeout');
     write('.drvport/GOAL.md','| driver | batch | 纯度 | 等价 | 终态 |\n|---|---|---|---|---|\n| dma | C0 | pending | 待板上 A/B | pending |\n');
     expect(await runDriverBatch(target,'s1')).toContain('已汇总逐款验收表');
     expect(read('.drvport/native-final-state.json').drivers).toHaveLength(38);
+    evidence('closeout',{final:false});
+    expect(await runDriverBatch(target,'s1',undefined,{prepareStep:'closeout'})).toBeNull();
+    const stale = read('.drvport/native-final-state.json');
+    stale.drivers[0].verdict = 'SKIP';
+    write('.drvport/native-final-state.json',stale);
+    expect(await runDriverBatch(target,'s1',undefined,{prepareStep:'closeout'})).toContain('终态表与本轮逐款采集不一致');
     expect(fs.readFileSync(file('.drvport/GOAL.md'),'utf8')).toContain('| dma | C0 | PASS | PASS | PASS |');
   } finally { clearInterval(hub); }
 },30000);

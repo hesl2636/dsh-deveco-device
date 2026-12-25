@@ -4,7 +4,7 @@ import { check, execute, exists, facts, firstToken, json, local, read, sha, tool
 import { dependencies, migrationPolicy } from './migration-policy.mjs';
 import { rowStatus } from './ledger.mjs';
 
-function outputDir(sdk) {
+export function outputDir(sdk) {
   if (!exists(sdk + '/.config')) return null;
   const name = /^CONFIG_PRJ_DEFCONFIG_FILENAME="([\w.-]+)_defconfig"/m.exec(read(sdk + '/.config'))?.[1];
   return name?.includes('native') ? sdk + '/output/' + name : null;
@@ -27,7 +27,7 @@ function commandSpec(envName, fallback) {
   return { program: fallback, prefix: [] };
 }
 
-function nm(sdk, file, undefinedOnly = true) {
+export function nm(sdk, file, undefinedOnly = true) {
   const exe = sdk + '/toolchain/bin/riscv64-unknown-elf-nm';
   const spec = commandSpec('DSH_NM', exists(exe) ? path.resolve(exe) : 'nm');
   return execute(spec.program, [...spec.prefix, ...(undefinedOnly ? ['-u', file] : [file])]);
